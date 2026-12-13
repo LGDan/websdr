@@ -27,6 +27,7 @@ import { DisplayPanel } from './ui/controls/DisplayPanel';
 import { FrequencyPanel } from './ui/controls/FrequencyPanel';
 import { GainPanel } from './ui/controls/GainPanel';
 import { MonitorPanel } from './ui/controls/MonitorPanel';
+import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
 
 const INITIAL_RADIO: RadioConfig = {
@@ -45,8 +46,15 @@ const INITIAL_RADIO: RadioConfig = {
   squelchEnabled: false,
   squelchDb: -80,
   audioAgc: 'medium',
+  clarityBypass: false,
+  noiseBlankerEnabled: false,
+  noiseBlankerThreshold: 10,
+  autoNotchEnabled: false,
+  voiceEqEnabled: false,
+  voiceEqPresenceDb: 4.5,
   denoiseEnabled: false,
-  denoiseStrength: 0.55,
+  denoiseStrength: 0.6,
+  denoiseMix: 0.85,
   volume: 0.65,
   muted: false,
 };
@@ -250,8 +258,15 @@ export const App: React.FC = () => {
         squelchEnabled: r.squelchEnabled,
         squelchDb: r.squelchDb,
         audioAgc: r.audioAgc,
+        clarityBypass: r.clarityBypass,
+        noiseBlankerEnabled: r.noiseBlankerEnabled,
+        noiseBlankerThreshold: r.noiseBlankerThreshold,
+        autoNotchEnabled: r.autoNotchEnabled,
+        voiceEqEnabled: r.voiceEqEnabled,
+        voiceEqPresenceDb: r.voiceEqPresenceDb,
         denoiseEnabled: r.denoiseEnabled,
         denoiseStrength: r.denoiseStrength,
+        denoiseMix: r.denoiseMix,
       },
     } satisfies DspWorkerInbound);
 
@@ -655,6 +670,78 @@ export const App: React.FC = () => {
     [postToWorker],
   );
 
+  const handleChangeDenoiseMix = useCallback(
+    (denoiseMix: number) => {
+      setRadio((prev) => ({ ...prev, denoiseMix }));
+      postToWorker({ type: 'config', partial: { denoiseMix } });
+    },
+    [postToWorker],
+  );
+
+  const handleToggleClarityBypass = useCallback(() => {
+    setRadio((prev) => {
+      const clarityBypass = !prev.clarityBypass;
+      postToWorker({ type: 'config', partial: { clarityBypass } });
+      return { ...prev, clarityBypass };
+    });
+  }, [postToWorker]);
+
+  const handleToggleVoiceEq = useCallback(
+    (voiceEqEnabled: boolean) => {
+      setRadio((prev) => ({ ...prev, voiceEqEnabled }));
+      postToWorker({ type: 'config', partial: { voiceEqEnabled } });
+    },
+    [postToWorker],
+  );
+
+  const handleChangeVoicePresence = useCallback(
+    (voiceEqPresenceDb: number) => {
+      setRadio((prev) => ({ ...prev, voiceEqPresenceDb }));
+      postToWorker({ type: 'config', partial: { voiceEqPresenceDb } });
+    },
+    [postToWorker],
+  );
+
+  const handleToggleAutoNotch = useCallback(
+    (autoNotchEnabled: boolean) => {
+      setRadio((prev) => ({ ...prev, autoNotchEnabled }));
+      postToWorker({ type: 'config', partial: { autoNotchEnabled } });
+    },
+    [postToWorker],
+  );
+
+  const handleToggleNoiseBlanker = useCallback(
+    (noiseBlankerEnabled: boolean) => {
+      setRadio((prev) => ({ ...prev, noiseBlankerEnabled }));
+      postToWorker({ type: 'config', partial: { noiseBlankerEnabled } });
+    },
+    [postToWorker],
+  );
+
+  const handleChangeNoiseBlankerThreshold = useCallback(
+    (noiseBlankerThreshold: number) => {
+      setRadio((prev) => ({ ...prev, noiseBlankerThreshold }));
+      postToWorker({ type: 'config', partial: { noiseBlankerThreshold } });
+    },
+    [postToWorker],
+  );
+
+  const handleApplyVoicePreset = useCallback(() => {
+    const preset = {
+      clarityBypass: false,
+      voiceEqEnabled: true,
+      voiceEqPresenceDb: 4.5,
+      autoNotchEnabled: true,
+      noiseBlankerEnabled: true,
+      noiseBlankerThreshold: 10,
+      denoiseEnabled: true,
+      denoiseStrength: 0.65,
+      denoiseMix: 0.85,
+    };
+    setRadio((prev) => ({ ...prev, ...preset }));
+    postToWorker({ type: 'config', partial: preset });
+  }, [postToWorker]);
+
   const handleResetNoiseProfile = useCallback(() => {
     postToWorker({ type: 'resetNoiseProfile' });
   }, [postToWorker]);
@@ -833,8 +920,6 @@ export const App: React.FC = () => {
             squelchEnabled={radio.squelchEnabled}
             squelchDb={radio.squelchDb}
             audioAgc={radio.audioAgc}
-            denoiseEnabled={radio.denoiseEnabled}
-            denoiseStrength={radio.denoiseStrength}
             telemetry={telemetry}
             onToggleDemodPlay={() => void handleToggleDemodPlay()}
             onChangeVolume={handleChangeVolume}
@@ -842,8 +927,28 @@ export const App: React.FC = () => {
             onToggleSquelch={handleToggleSquelch}
             onChangeSquelch={handleChangeSquelch}
             onChangeAudioAgc={handleChangeAudioAgc}
+          />
+
+          <VoiceClarityPanel
+            bypass={radio.clarityBypass}
+            voiceEqEnabled={radio.voiceEqEnabled}
+            voiceEqPresenceDb={radio.voiceEqPresenceDb}
+            autoNotchEnabled={radio.autoNotchEnabled}
+            noiseBlankerEnabled={radio.noiseBlankerEnabled}
+            noiseBlankerThreshold={radio.noiseBlankerThreshold}
+            denoiseEnabled={radio.denoiseEnabled}
+            denoiseStrength={radio.denoiseStrength}
+            denoiseMix={radio.denoiseMix}
+            onToggleBypass={handleToggleClarityBypass}
+            onApplyVoicePreset={handleApplyVoicePreset}
+            onToggleVoiceEq={handleToggleVoiceEq}
+            onChangeVoicePresence={handleChangeVoicePresence}
+            onToggleAutoNotch={handleToggleAutoNotch}
+            onToggleNoiseBlanker={handleToggleNoiseBlanker}
+            onChangeNoiseBlankerThreshold={handleChangeNoiseBlankerThreshold}
             onToggleDenoise={handleToggleDenoise}
             onChangeDenoiseStrength={handleChangeDenoiseStrength}
+            onChangeDenoiseMix={handleChangeDenoiseMix}
             onResetNoiseProfile={handleResetNoiseProfile}
           />
 

@@ -743,6 +743,19 @@ input[type='number'] {
   color: var(--danger);
 }
 
+.clarity-bypassed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  opacity: 0.42;
+}
+
+.control-card > div:not(.card-header):not(.freq-readout-row):not(.step-row):not(.kv-row):not(.preset-row):not(.divider):not(.field-label-row):not(.mode-grid):not(.agc-grid):not(.slider-field):not(.two-col):not(.toggle-row):not(.meter-block):not(.monitor-list) {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* -------------------------------------------------------------------------- */
 /* S-Meter & Skeleton Note                                                    */
 /* -------------------------------------------------------------------------- */

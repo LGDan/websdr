@@ -36,8 +36,15 @@ function makeBaseConfig(overrides: Partial<DspPipelineConfig> = {}): DspPipeline
     squelchEnabled: true,
     squelchDb: -80,
     audioAgc: 'medium',
+    clarityBypass: false,
+    noiseBlankerEnabled: false,
+    noiseBlankerThreshold: 10,
+    autoNotchEnabled: false,
+    voiceEqEnabled: false,
+    voiceEqPresenceDb: 4.5,
     denoiseEnabled: false,
     denoiseStrength: 0.5,
+    denoiseMix: 0.85,
     ...overrides,
   };
 }

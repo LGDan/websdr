@@ -176,11 +176,25 @@ export class AudioAgc {
 }
 
 /**
- * Low-latency real-time STFT Decision-Directed Wiener Spectral Denoiser.
+ * Fast, high-accuracy Exponential Integral E1(v) for Ephraim-Malah MMSE-LSA gain.
+ */
+function expInt1(v: number): number {
+  if (v <= 1e-8) return 18.0;
+  if (v < 1) {
+    const v2 = v * v;
+    return -0.5772156649 - Math.log(v) + v - 0.25 * v2 + (v2 * v) / 18 - (v2 * v2) / 96;
+  }
+  if (v > 30) return 0;
+  const v2 = v * v;
+  return (Math.exp(-v) / v) * ((v2 + 2.334733 * v + 0.250621) / (v2 + 3.330657 * v + 1.681534));
+}
+
+/**
+ * Low-latency real-time STFT Ephraim-Malah MMSE-LSA Spectral Denoiser.
  *
- * Uses 256-sample frames with 50% overlap (128-sample hop = ~2.7 ms at 48 kHz)
- * and sqrt(Hann) analysis/synthesis windows for exact Constant-Overlap-Add (COLA)
- * unity reconstruction with smooth musical-noise suppression.
+ * Uses 256-sample frames with 50% overlap (128-sample hop = ~2.7 ms at 48 kHz),
+ * sqrt(Hann) analysis/synthesis windows for exact Constant-Overlap-Add (COLA) unity
+ * reconstruction, and a phase-aligned dry delay line for comb-free Wet/Dry blending.
  */
 export class SpectralDenoiser {
   private readonly frameSize = 256;
@@ -199,6 +213,10 @@ export class SpectralDenoiser {
   private outQueueWrite = 0;
   private outQueueCount = 0;
 
+  // Exact 255-sample dry delay line so Wet/Dry mix is 0-sample phase-aligned
+  private readonly dryDelay: Float32Array;
+  private dryDelayPos = 0;
+
   // FFT scratch & spectral noise estimator
   private readonly re: Float32Array;
   private readonly im: Float32Array;
@@ -212,6 +230,7 @@ export class SpectralDenoiser {
 
   private enabled = false;
   private strength = 0.55; // 0..1
+  private wetMix = 0.85; // 0..1 (1 = 100% wet denoised, 0 = dry)
   private initFrames = 0;
 
   constructor() {
@@ -247,6 +266,7 @@ export class SpectralDenoiser {
     this.inBuf = new Float32Array(n);
     this.olaBuf = new Float32Array(n);
     this.outQueue = new Float32Array(16384);
+    this.dryDelay = new Float32Array(n - 1);
 
     this.re = new Float32Array(n);
     this.im = new Float32Array(n);
@@ -259,10 +279,11 @@ export class SpectralDenoiser {
     this.smoothedGainBins = new Float32Array(n).fill(1);
   }
 
-  configure(enabled: boolean, strength: number): void {
+  configure(enabled: boolean, strength: number, wetMix = 0.85): void {
     const wasEnabled = this.enabled;
     this.enabled = enabled;
     this.strength = Math.max(0, Math.min(1, strength));
+    this.wetMix = Math.max(0, Math.min(1, wetMix));
     if (enabled && !wasEnabled) {
       this.reset();
     }
@@ -279,6 +300,8 @@ export class SpectralDenoiser {
     this.inBuf.fill(0);
     this.inFill = 0;
     this.olaBuf.fill(0);
+    this.dryDelay.fill(0);
+    this.dryDelayPos = 0;
     this.outQueueRead = 0;
     this.outQueueWrite = 0;
     this.outQueueCount = 0;
@@ -286,15 +309,26 @@ export class SpectralDenoiser {
   }
 
   processInPlace(samples: Float32Array, count: number): void {
-    if (!this.enabled || this.strength <= 0.001) {
+    if (!this.enabled || this.strength <= 0.001 || this.wetMix <= 0.001) {
       return;
     }
 
     const n = this.frameSize;
     const hop = this.hopSize;
+    const wet = this.wetMix;
+    const dry = 1 - wet;
+    const dryBuf = this.dryDelay;
+    const dryLen = dryBuf.length;
+    let dryPos = this.dryDelayPos;
 
     for (let i = 0; i < count; i++) {
-      this.inBuf[this.inFill++] = samples[i];
+      const x = samples[i];
+      const dryAligned = dryBuf[dryPos];
+      dryBuf[dryPos] = x;
+      dryPos++;
+      if (dryPos >= dryLen) dryPos = 0;
+
+      this.inBuf[this.inFill++] = x;
       if (this.inFill === n) {
         this.processFrame();
         // Shift left by hopSize (50% overlap)
@@ -303,13 +337,16 @@ export class SpectralDenoiser {
       }
 
       if (this.outQueueCount > 0) {
-        samples[i] = this.outQueue[this.outQueueRead];
+        const wetSample = this.outQueue[this.outQueueRead];
         this.outQueueRead = (this.outQueueRead + 1) % this.outQueue.length;
         this.outQueueCount--;
+        samples[i] = wet * wetSample + dry * dryAligned;
       } else {
-        samples[i] = 0;
+        samples[i] = dry * dryAligned;
       }
     }
+
+    this.dryDelayPos = dryPos;
   }
 
   private processFrame(): void {
@@ -330,16 +367,16 @@ export class SpectralDenoiser {
     // 2. Forward FFT
     this.fftInPlace(re, im);
 
-    // 3. Noise floor estimation & decision-directed Wiener spectral gain
+    // 3. Minimum-statistics noise floor estimation & Ephraim-Malah MMSE-LSA spectral gain
     const noise = this.noisePsd;
     const prevGSq = this.prevGainSq;
     const prevGam = this.prevGamma;
     const gainBins = this.gainBins;
     const s = this.strength;
 
-    const overSub = 0.5 + s * 2.8;
-    const minGain = Math.pow(10, -(4 + s * 20) / 20); // -4 dB to -24 dB floor
-    const ddAlpha = 0.90;
+    const noiseBias = 0.65 + s * 2.2;
+    const minGain = Math.pow(10, -(5 + s * 21) / 20); // -5 dB to -26 dB floor
+    const ddAlpha = 0.94;
 
     this.initFrames++;
     for (let k = 0; k < n; k++) {
@@ -350,18 +387,27 @@ export class SpectralDenoiser {
       } else if (p < noise[k]) {
         // Fast downward tracking when quieter noise floor appears
         noise[k] = 0.84 * noise[k] + 0.16 * p;
-      } else if (p < noise[k] * 2.8) {
+      } else if (p < noise[k] * 2.6) {
         // Slow upward adaptation to changing band noise without tracking voice peaks
-        noise[k] = 0.995 * noise[k] + 0.005 * p;
+        noise[k] = 0.996 * noise[k] + 0.004 * p;
       }
 
-      const gamma = p / (noise[k] + 1e-12);
-      const xi = ddAlpha * prevGSq[k] * prevGam[k] + (1 - ddAlpha) * Math.max(0, gamma - 1);
-      const g = Math.max(minGain, xi / (xi + overSub));
+      const effNoise = noise[k] * noiseBias + 1e-12;
+      const gamma = Math.min(40, p / effNoise);
+      const xi = Math.max(
+        1e-4,
+        ddAlpha * prevGSq[k] * prevGam[k] + (1 - ddAlpha) * Math.max(0, gamma - 1),
+      );
+
+      // Ephraim-Malah MMSE-LSA gain: (xi / (1 + xi)) * exp(0.5 * E1(v))
+      const ratio = xi / (1 + xi);
+      const v = ratio * gamma;
+      const lsaGain = ratio * Math.exp(0.5 * expInt1(v));
+      const g = Math.max(minGain, Math.min(1.0, lsaGain));
 
       gainBins[k] = g;
       prevGSq[k] = g * g;
-      prevGam[k] = Math.min(40, gamma);
+      prevGam[k] = gamma;
     }
 
     // Smooth gain across immediate neighbor bins to suppress isolated musical tones

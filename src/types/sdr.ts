@@ -37,8 +37,15 @@ export interface RadioConfig {
   squelchEnabled: boolean;
   squelchDb: number;
   audioAgc: AudioAgcSpeed;
+  clarityBypass: boolean;
+  noiseBlankerEnabled: boolean;
+  noiseBlankerThreshold: number; // power ratio 4..24
+  autoNotchEnabled: boolean;
+  voiceEqEnabled: boolean;
+  voiceEqPresenceDb: number; // 0..8 dB at 2.2 kHz
   denoiseEnabled: boolean;
   denoiseStrength: number; // 0.0 to 1.0
+  denoiseMix: number; // 0.0 (dry) to 1.0 (wet)
   volume: number;
   muted: boolean;
 }

@@ -9,8 +9,6 @@ interface AudioPanelProps {
   squelchEnabled: boolean;
   squelchDb: number;
   audioAgc: AudioAgcSpeed;
-  denoiseEnabled: boolean;
-  denoiseStrength: number;
   telemetry: DspTelemetry;
   onToggleDemodPlay: () => void;
   onChangeVolume: (vol: number) => void;
@@ -18,9 +16,6 @@ interface AudioPanelProps {
   onToggleSquelch: (enabled: boolean) => void;
   onChangeSquelch: (db: number) => void;
   onChangeAudioAgc: (speed: AudioAgcSpeed) => void;
-  onToggleDenoise: (enabled: boolean) => void;
-  onChangeDenoiseStrength: (strength: number) => void;
-  onResetNoiseProfile: () => void;
 }
 
 const AGC_SPEEDS: readonly { id: AudioAgcSpeed; label: string }[] = [
@@ -38,8 +33,6 @@ export const AudioPanel: React.FC<AudioPanelProps> = ({
   squelchEnabled,
   squelchDb,
   audioAgc,
-  denoiseEnabled,
-  denoiseStrength,
   telemetry,
   onToggleDemodPlay,
   onChangeVolume,
@@ -47,9 +40,6 @@ export const AudioPanel: React.FC<AudioPanelProps> = ({
   onToggleSquelch,
   onChangeSquelch,
   onChangeAudioAgc,
-  onToggleDenoise,
-  onChangeDenoiseStrength,
-  onResetNoiseProfile,
 }) => {
   // Normalize S-meter power from [-120, -10] dBFS -> 0..100%
   const powerPct = Math.max(0, Math.min(100, ((telemetry.signalPowerDb + 120) / 110) * 100));
@@ -72,7 +62,7 @@ export const AudioPanel: React.FC<AudioPanelProps> = ({
   return (
     <section className="control-card">
       <div className="card-header">
-        <h3>Audio &amp; Demodulation</h3>
+        <h3>Audio &amp; Squelch</h3>
         <div className="header-actions">
           <button
             className={`btn-tiny ${demodPlaying ? 'btn-stop' : 'btn-play'}`}
@@ -95,7 +85,6 @@ export const AudioPanel: React.FC<AudioPanelProps> = ({
         </div>
       </div>
 
-      {/* Volume Control */}
       <div className={`slider-field ${!demodPlaying ? 'disabled' : ''}`}>
         <div className="field-label-row">
           <span>Volume</span>
@@ -117,7 +106,6 @@ export const AudioPanel: React.FC<AudioPanelProps> = ({
         />
       </div>
 
-      {/* S-Meter & Squelch */}
       <div className="meter-block">
         <div className="field-label-row">
           <span>Signal Power</span>
@@ -164,7 +152,6 @@ export const AudioPanel: React.FC<AudioPanelProps> = ({
 
       <div className="divider" />
 
-      {/* Audio Hang-AGC */}
       <div className="field-label-row">
         <span>Audio AGC (Hang)</span>
         <span className="mono">
@@ -183,44 +170,6 @@ export const AudioPanel: React.FC<AudioPanelProps> = ({
             {sp.label}
           </button>
         ))}
-      </div>
-
-      <div className="divider" />
-
-      {/* Optional Spectral Denoise */}
-      <div className="toggle-row">
-        <label className="checkbox-label">
-          <input
-            type="checkbox"
-            checked={denoiseEnabled}
-            onChange={(e) => onToggleDenoise(e.target.checked)}
-          />
-          <span>Spectral Denoise (NR)</span>
-        </label>
-        <button
-          className="btn-tiny"
-          disabled={!denoiseEnabled}
-          onClick={onResetNoiseProfile}
-          title="Re-estimate background noise floor from current audio"
-        >
-          Re-learn
-        </button>
-      </div>
-
-      <div className={`slider-field ${!denoiseEnabled ? 'disabled' : ''}`}>
-        <div className="field-label-row">
-          <span>Denoise Strength</span>
-          <span className="mono">{Math.round(denoiseStrength * 100)}%</span>
-        </div>
-        <input
-          type="range"
-          min={0.1}
-          max={1.0}
-          step={0.05}
-          disabled={!denoiseEnabled}
-          value={denoiseStrength}
-          onChange={(e) => onChangeDenoiseStrength(Number(e.target.value))}
-        />
       </div>
     </section>
   );
