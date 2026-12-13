@@ -29,8 +29,9 @@ coverage/
 *.swo
 *~
 
-# Raw SDR IQ captures (large binary files)
+# Raw SDR IQ captures (large binary files & exported LoRa burst JSONs)
 *.cu8
 *.cf32
 *.cs16
 *.iq
+lora-burst-*.json

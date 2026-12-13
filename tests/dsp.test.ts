@@ -24,6 +24,7 @@ function measureToneMagnitude(samples: Float32Array, sampleRateHz: number, targe
 
 function makeBaseConfig(overrides: Partial<DspPipelineConfig> = {}): DspPipelineConfig {
   return {
+    centerFreqHz: 100_000_000,
     sampleRateHz: 1_024_000,
     audioSampleRateHz: 48_000,
     fftSize: 1024,
@@ -45,6 +46,9 @@ function makeBaseConfig(overrides: Partial<DspPipelineConfig> = {}): DspPipeline
     denoiseEngine: 'off',
     denoiseStrength: 0.5,
     denoiseMix: 0.85,
+    loraDecoderEnabled: false,
+    loraBandwidthHz: 125_000,
+    loraBurstThresholdDb: 7,
     ...overrides,
   };
 }

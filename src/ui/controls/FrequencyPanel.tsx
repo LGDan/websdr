@@ -8,19 +8,24 @@ interface FrequencyPanelProps {
   modes: DemodulatorMetadata[];
   activeModeMeta: DemodulatorMetadata;
   bandwidthHz: number;
+  demodPlaying: boolean;
+  volume: number;
+  muted: boolean;
   onSetTunedFrequency: (freqHz: number) => void;
   onRecenter: () => void;
   onSelectMode: (mode: DemodulationMode) => void;
   onChangeBandwidth: (bwHz: number) => void;
+  onToggleDemodPlay: () => void;
+  onChangeVolume: (vol: number) => void;
+  onToggleMute: () => void;
 }
 
 const BAND_PRESETS: readonly { label: string; freqHz: number; mode: DemodulationMode }[] = [
-  { label: 'FM 100.1', freqHz: 100_100_000, mode: 'WFM' },
-  { label: 'Air 121.5', freqHz: 121_500_000, mode: 'AM' },
-  { label: '2m 146.52', freqHz: 146_520_000, mode: 'NFM' },
-  { label: 'WX 162.55', freqHz: 162_550_000, mode: 'NFM' },
-  { label: 'ISM 433.92', freqHz: 433_920_000, mode: 'NFM' },
-  { label: 'HF 14.10', freqHz: 14_100_000, mode: 'USB' },
+  { label: '95.8 FM', freqHz: 95_800_000, mode: 'WFM' },
+  { label: 'Air 118.5', freqHz: 118_500_000, mode: 'AM' },
+  { label: '2m 145.5', freqHz: 145_500_000, mode: 'NFM' },
+  { label: 'LoRa 868.1', freqHz: 868_100_000, mode: 'NFM' },
+  { label: 'Mesh 869.5', freqHz: 869_525_000, mode: 'NFM' },
 ];
 
 function formatMhzInput(hz: number): string {
@@ -39,10 +44,16 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
   modes,
   activeModeMeta,
   bandwidthHz,
+  demodPlaying,
+  volume,
+  muted,
   onSetTunedFrequency,
   onRecenter,
   onSelectMode,
   onChangeBandwidth,
+  onToggleDemodPlay,
+  onChangeVolume,
+  onToggleMute,
 }) => {
   const tunedFreqHz = centerFreqHz + vfoOffsetHz;
   const [inputVal, setInputVal] = useState(() => formatMhzInput(tunedFreqHz));
@@ -65,19 +76,7 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
   };
 
   return (
-    <section className="control-card">
-      <div className="card-header">
-        <h3>Frequency &amp; Modulation</h3>
-        <button
-          className="btn-tiny"
-          onClick={onRecenter}
-          disabled={vfoOffsetHz === 0}
-          title="Move RF center frequency to current VFO frequency"
-        >
-          Recenter
-        </button>
-      </div>
-
+    <section className="control-card pinned-tuner">
       <div className="freq-readout-row">
         <input
           className="freq-input"
@@ -98,6 +97,14 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
           aria-label="Tuned frequency in MHz"
         />
         <span className="freq-unit">MHz</span>
+        <button
+          className="btn-tiny"
+          onClick={onRecenter}
+          disabled={vfoOffsetHz === 0}
+          title="Recenter RF center frequency on current VFO"
+        >
+          Center
+        </button>
       </div>
 
       <div className="step-row">
@@ -111,18 +118,6 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
             {Math.abs(step) >= 1_000_000 ? `${step / 1_000_000}M` : `${step / 1_000}k`}
           </button>
         ))}
-      </div>
-
-      <div className="kv-row">
-        <span>RF Center</span>
-        <span className="mono">{(centerFreqHz / 1_000_000).toFixed(4)} MHz</span>
-      </div>
-      <div className="kv-row">
-        <span>VFO Offset</span>
-        <span className="mono">
-          {vfoOffsetHz >= 0 ? '+' : ''}
-          {(vfoOffsetHz / 1_000).toFixed(2)} kHz
-        </span>
       </div>
 
       <div className="preset-row">
@@ -140,17 +135,6 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
         ))}
       </div>
 
-      <div className="divider" />
-
-      <div className="field-label-row">
-        <span>Demodulator Mode</span>
-        {!activeModeMeta.implemented && (
-          <span className="badge badge-skeleton" title={activeModeMeta.description}>
-            SKELETON
-          </span>
-        )}
-      </div>
-
       <div className="mode-grid">
         {modes.map((m) => (
           <button
@@ -166,8 +150,13 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
 
       <div className="slider-field">
         <div className="field-label-row">
-          <span>Filter Bandwidth</span>
-          <span className="mono">{formatBandwidth(bandwidthHz)}</span>
+          <span>
+            BW <strong className="mono">{formatBandwidth(bandwidthHz)}</strong>
+          </span>
+          <span className="mono">
+            VFO {vfoOffsetHz >= 0 ? '+' : ''}
+            {(vfoOffsetHz / 1_000).toFixed(1)} kHz
+          </span>
         </div>
         <input
           type="range"
@@ -177,6 +166,37 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
           value={bandwidthHz}
           onChange={(e) => onChangeBandwidth(Number(e.target.value))}
         />
+      </div>
+
+      {/* Always-accessible inline Audio Play/Stop & Volume bar */}
+      <div className="inline-audio-bar">
+        <button
+          className={`btn-tiny ${demodPlaying ? 'btn-stop' : 'btn-play'}`}
+          onClick={onToggleDemodPlay}
+          title={demodPlaying ? 'Stop audio demodulation' : 'Start audio demodulation'}
+        >
+          {demodPlaying ? '■' : '▶'}
+        </button>
+        <button
+          className={`btn-tiny ${muted ? 'btn-warn' : ''}`}
+          onClick={onToggleMute}
+          disabled={!demodPlaying}
+        >
+          {muted ? 'Muted' : 'Vol'}
+        </button>
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.01}
+          disabled={!demodPlaying}
+          value={volume}
+          onChange={(e) => onChangeVolume(Number(e.target.value))}
+          aria-label="Audio volume"
+        />
+        <span className="mono vol-pct">
+          {!demodPlaying ? 'OFF' : muted ? '0%' : `${Math.round(volume * 100)}%`}
+        </span>
       </div>
     </section>
   );

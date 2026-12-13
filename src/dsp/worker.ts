@@ -128,6 +128,16 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         );
       }
 
+      if (result.burstCapture) {
+        postOutbound(
+          {
+            type: 'burst',
+            burst: result.burstCapture,
+          },
+          [result.burstCapture.iq.buffer],
+        );
+      }
+
       if (now - lastTelemetryPostMs >= TELEMETRY_MIN_INTERVAL_MS) {
         lastTelemetryPostMs = now;
         postOutbound({

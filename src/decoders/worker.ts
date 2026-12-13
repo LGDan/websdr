@@ -1,0 +1,175 @@
+import { LoraProtocolDecoder } from './lora/loraDecoder';
+import { modulateLoraPacket } from './lora/loraModulator';
+import { cryptMeshtasticDefaultKey } from './lora/meshtasticDissector';
+import type { DecoderWorkerInbound, DecoderWorkerOutbound } from './protocol';
+import type { IqBurstCapture, LoraDecoderConfig } from './types';
+
+const workerSelf = self as unknown as DedicatedWorkerGlobalScope;
+const loraDecoder = new LoraProtocolDecoder();
+
+let loraConfig: LoraDecoderConfig = {
+  enabled: false,
+  profile: 'meshtastic_eu868',
+  bandwidthHz: 250_000,
+  spreadingFactors: [11],
+  burstThresholdDb: 7,
+  syncWordFilter: null,
+};
+
+function postOut(msg: DecoderWorkerOutbound): void {
+  workerSelf.postMessage(msg);
+}
+
+async function buildLoopbackBurst(kind: 'meshtastic' | 'lorawan'): Promise<{
+  burst: IqBurstCapture;
+  tempConfig: LoraDecoderConfig;
+}> {
+  if (kind === 'meshtastic') {
+    // Build a genuine encrypted Meshtastic EU868 LongFast TEXT_MESSAGE packet
+    const textBytes = new TextEncoder().encode('Hello London EU868 Mesh from WebSDR!');
+    // Protobuf Data { field 1 (portnum=1 TEXT_MESSAGE_APP), field 2 (payload=textBytes) }
+    const protoData = new Uint8Array(2 + 2 + textBytes.length);
+    protoData[0] = 0x08; // field 1 varint
+    protoData[1] = 0x01; // TEXT_MESSAGE_APP
+    protoData[2] = 0x12; // field 2 bytes
+    protoData[3] = textBytes.length;
+    protoData.set(textBytes, 4);
+
+    const fromNode = 0xdeadbeef;
+    const packetId = 0x12345678;
+    const encrypted =
+      (await cryptMeshtasticDefaultKey(protoData, packetId, fromNode)) ?? protoData;
+
+    const payload = new Uint8Array(16 + encrypted.length);
+    const dv = new DataView(payload.buffer);
+    dv.setUint32(0, 0xffffffff, true); // broadcast
+    dv.setUint32(4, fromNode, true);
+    dv.setUint32(8, packetId, true);
+    payload[12] = 0x63; // hopStart=3, hopLimit=3
+    payload[13] = 0x08; // LongFast channel hash
+    payload.set(encrypted, 16);
+
+    const mod = modulateLoraPacket({
+      payload,
+      sf: 11,
+      bandwidthHz: 250_000,
+      codingRate: 1,
+      syncWord: 0x2b,
+      hasCrc: true,
+      oversample: 2,
+      cfoHz: 1_850,
+      snrDb: 12,
+    });
+
+    return {
+      burst: {
+        id: `loopback-mesh-${Date.now()}`,
+        timestampMs: Date.now(),
+        centerFreqHz: 869_525_000,
+        channelFreqHz: 869_525_000,
+        sampleRateHz: mod.sampleRateHz,
+        bandwidthHz: 250_000,
+        peakSnrDb: 12,
+        iq: mod.iq,
+      },
+      tempConfig: {
+        enabled: true,
+        profile: 'meshtastic_eu868',
+        bandwidthHz: 250_000,
+        spreadingFactors: [11],
+        burstThresholdDb: 7,
+        syncWordFilter: null,
+      },
+    };
+  }
+
+  // Build a valid LoRaWAN Unconfirmed Data Up packet (SF7, BW 125 kHz, CR 4/5, Sync 0x34)
+  const wanPayload = new Uint8Array([
+    0x40, // MHDR: Unconfirmed Data Up, Major=0
+    0x78, 0x56, 0x34, 0x26, // DevAddr LE -> 26345678 (TTN EU868 prefix 0x26!)
+    0x80, // FCtrl: ADR=1, FOptsLen=0
+    0x2a, 0x00, // FCnt = 42
+    0x01, // FPort = 1
+    0xde, 0xad, 0xbe, 0xef, 0x42, // 5B encrypted FRMPayload
+    0x11, 0x22, 0x33, 0x44, // 4B MIC
+  ]);
+
+  const mod = modulateLoraPacket({
+    payload: wanPayload,
+    sf: 7,
+    bandwidthHz: 125_000,
+    codingRate: 1,
+    syncWord: 0x34,
+    hasCrc: true,
+    oversample: 2,
+    cfoHz: -1_200,
+    snrDb: 14,
+  });
+
+  return {
+    burst: {
+      id: `loopback-wan-${Date.now()}`,
+      timestampMs: Date.now(),
+      centerFreqHz: 868_100_000,
+      channelFreqHz: 868_100_000,
+      sampleRateHz: mod.sampleRateHz,
+      bandwidthHz: 125_000,
+      peakSnrDb: 14,
+      iq: mod.iq,
+    },
+    tempConfig: {
+      enabled: true,
+      profile: 'lorawan_eu868_auto',
+      bandwidthHz: 125_000,
+      spreadingFactors: [7, 8, 9, 10, 11, 12],
+      burstThresholdDb: 7,
+      syncWordFilter: null,
+    },
+  };
+}
+
+workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
+  const msg = event.data;
+
+  if (msg.type === 'config') {
+    loraConfig = { ...msg.lora };
+    return;
+  }
+
+  if (msg.type === 'runLoopback') {
+    const t0 = performance.now();
+    const { burst, tempConfig } = await buildLoopbackBurst(msg.kind);
+    const { packets, diagnostic } = await loraDecoder.decodeBurstWithDiagnostics(burst, tempConfig);
+    const durationMs = Math.round(performance.now() - t0);
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets, burstId: burst.id, durationMs });
+    }
+    postOut({
+      type: 'burstEvaluated',
+      burstId: burst.id,
+      decodedCount: packets.length,
+      durationMs,
+      diagnostic,
+    });
+    return;
+  }
+
+  if (msg.type === 'burst') {
+    const t0 = performance.now();
+    const { packets, diagnostic } = await loraDecoder.decodeBurstWithDiagnostics(
+      msg.burst,
+      loraConfig,
+    );
+    const durationMs = Math.round(performance.now() - t0);
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets, burstId: msg.burst.id, durationMs });
+    }
+    postOut({
+      type: 'burstEvaluated',
+      burstId: msg.burst.id,
+      decodedCount: packets.length,
+      durationMs,
+      diagnostic,
+    });
+  }
+};

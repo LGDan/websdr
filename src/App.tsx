@@ -1,5 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SdrAudioEngine } from './audio/audioEngine';
+import type {
+  DecoderWorkerInbound,
+  DecoderWorkerOutbound,
+} from './decoders/protocol';
+import type {
+  BurstDiagnostic,
+  DecodedPacket,
+  IqBurstCapture,
+  LoraDecoderConfig,
+  LoraProfileId,
+  LoraSpreadFactor,
+} from './decoders/types';
 import { defaultDemodulatorRegistry } from './dsp/demodulators/registry';
 import type { DspWorkerInbound, DspWorkerOutbound } from './dsp/protocol';
 import type { IQSource } from './sdr/iqSource';
@@ -24,13 +36,17 @@ import type {
   RnnoiseStatus,
 } from './types/sdr';
 import { AudioPanel } from './ui/controls/AudioPanel';
+import { DecoderPanel } from './ui/controls/DecoderPanel';
 import { DeviceBar } from './ui/controls/DeviceBar';
 import { DisplayPanel } from './ui/controls/DisplayPanel';
 import { FrequencyPanel } from './ui/controls/FrequencyPanel';
 import { GainPanel } from './ui/controls/GainPanel';
 import { MonitorPanel } from './ui/controls/MonitorPanel';
+import { PacketConsole } from './ui/controls/PacketConsole';
 import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
+
+type SidebarTab = 'audio' | 'monitor' | 'rf' | 'decoders';
 
 const INITIAL_RADIO: RadioConfig = {
   centerFreqHz: 100_000_000,
@@ -94,7 +110,17 @@ const INITIAL_MONITOR_CONFIG: MonitorConfig = {
   syncModeAndBandwidth: true,
 };
 
+const INITIAL_LORA_CONFIG: LoraDecoderConfig = {
+  enabled: false,
+  profile: 'meshtastic_eu868',
+  bandwidthHz: 250_000,
+  spreadingFactors: [11],
+  burstThresholdDb: 7,
+  syncWordFilter: null,
+};
+
 const MONITOR_STORAGE_KEY = 'websdr.monitor.v1';
+const MAX_SAVED_BURSTS = 12;
 
 function loadSavedMonitorState(): { channels: MonitorChannel[]; config: MonitorConfig } {
   try {
@@ -113,11 +139,31 @@ function loadSavedMonitorState(): { channels: MonitorChannel[]; config: MonitorC
   }
 }
 
+function float32ToBase64(arr: Float32Array): string {
+  const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToFloat32(b64: string): Float32Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Float32Array(bytes.buffer);
+}
+
 export const App: React.FC = () => {
   const webUsbSupported = useMemo(() => WebUsbRtlSdrSource.isWebUsbSupported(), []);
   const allModes = useMemo(() => defaultDemodulatorRegistry.listModes(), []);
   const initialMonitor = useMemo(() => loadSavedMonitorState(), []);
 
+  const [activeTab, setActiveTab] = useState<SidebarTab>('audio');
   const [radio, setRadio] = useState<RadioConfig>(INITIAL_RADIO);
   const [display, setDisplay] = useState<DisplayConfig>(INITIAL_DISPLAY);
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null);
@@ -135,10 +181,20 @@ export const App: React.FC = () => {
   const [activeMonitorId, setActiveMonitorId] = useState<string | null>(null);
   const [pinMode, setPinMode] = useState(false);
 
+  // LoRa 868 MHz Protocol Decoder state
+  const [loraConfig, setLoraConfig] = useState<LoraDecoderConfig>(INITIAL_LORA_CONFIG);
+  const [decodedPackets, setDecodedPackets] = useState<DecodedPacket[]>([]);
+  const [burstLogs, setBurstLogs] = useState<BurstDiagnostic[]>([]);
+  const [lastBurstId, setLastBurstId] = useState<string | null>(null);
+  const [burstsDetected, setBurstsDetected] = useState(0);
+  const [consoleOpen, setConsoleOpen] = useState(false);
+
   const sourceRef = useRef<IQSource | null>(null);
   const workerRef = useRef<Worker | null>(null);
+  const decoderWorkerRef = useRef<Worker | null>(null);
   const audioRef = useRef<SdrAudioEngine | null>(null);
   const scannerRef = useRef(new MonitorScannerEngine());
+  const savedBurstsRef = useRef<Map<string, IqBurstCapture>>(new Map());
   const lastMonitorUiMsRef = useRef(0);
   const latestSpectrumRef = useRef<Float32Array | null>(null);
   const spectrumVersionRef = useRef<number>(0);
@@ -151,6 +207,8 @@ export const App: React.FC = () => {
   monitorChannelsRef.current = monitorChannels;
   const monitorConfigRef = useRef(monitorConfig);
   monitorConfigRef.current = monitorConfig;
+  const loraConfigRef = useRef(loraConfig);
+  loraConfigRef.current = loraConfig;
 
   // Persist monitor channels & threshold settings
   useEffect(() => {
@@ -179,10 +237,40 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Initialize DSP Web Worker & Audio Engine once
+  const postToDecoder = useCallback((msg: DecoderWorkerInbound, transfer?: Transferable[]) => {
+    const w = decoderWorkerRef.current;
+    if (!w) return;
+    if (transfer && transfer.length > 0) {
+      w.postMessage(msg, transfer);
+    } else {
+      w.postMessage(msg);
+    }
+  }, []);
+
+  // Initialize DSP Worker, Decoder Worker, and Audio Engine once
   useEffect(() => {
     const audio = new SdrAudioEngine();
     audioRef.current = audio;
+
+    const decoderWorker = new Worker(new URL('./decoders/worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    decoderWorkerRef.current = decoderWorker;
+
+    decoderWorker.onmessage = (event: MessageEvent<DecoderWorkerOutbound>) => {
+      const msg = event.data;
+      if (msg.type === 'packets' && msg.packets.length > 0) {
+        setDecodedPackets((prev) => [...msg.packets, ...prev].slice(0, 200));
+        setConsoleOpen(true);
+      } else if (msg.type === 'burstEvaluated') {
+        setBurstLogs((prev) => [msg.diagnostic, ...prev].slice(0, 50));
+      }
+    };
+
+    decoderWorker.postMessage({
+      type: 'config',
+      lora: loraConfigRef.current,
+    } satisfies DecoderWorkerInbound);
 
     const worker = new Worker(new URL('./dsp/worker.ts', import.meta.url), { type: 'module' });
     workerRef.current = worker;
@@ -193,7 +281,6 @@ export const App: React.FC = () => {
         latestSpectrumRef.current = msg.bins;
         spectrumVersionRef.current++;
 
-        // Evaluate all pinned monitor points directly against the live FFT frame
         const channels = monitorChannelsRef.current;
         if (channels.length > 0) {
           const r = radioRef.current;
@@ -241,6 +328,24 @@ export const App: React.FC = () => {
         if (radioRef.current.demodPlaying) {
           audio.pushSamples(msg.samples);
         }
+      } else if (msg.type === 'burst') {
+        setBurstsDetected((n) => n + 1);
+        // Retain copy for optional JSON export while forwarding zero-copy buffer to Decoder Worker
+        const burst = msg.burst;
+        const retainedCopy: IqBurstCapture = {
+          ...burst,
+          iq: new Float32Array(burst.iq),
+        };
+        const map = savedBurstsRef.current;
+        map.set(burst.id, retainedCopy);
+        setLastBurstId(burst.id);
+        if (map.size > MAX_SAVED_BURSTS) {
+          const oldestKey = map.keys().next().value;
+          if (oldestKey) map.delete(oldestKey);
+        }
+        decoderWorker.postMessage({ type: 'burst', burst } satisfies DecoderWorkerInbound, [
+          burst.iq.buffer,
+        ]);
       } else if (msg.type === 'telemetry') {
         setTelemetry(msg.telemetry);
       } else if (msg.type === 'rnnoiseStatus') {
@@ -251,9 +356,11 @@ export const App: React.FC = () => {
 
     const r = radioRef.current;
     const d = displayRef.current;
+    const l = loraConfigRef.current;
     worker.postMessage({
       type: 'init',
       config: {
+        centerFreqHz: r.centerFreqHz,
         sampleRateHz: r.sampleRateHz,
         audioSampleRateHz: audio.sampleRate,
         fftSize: d.fftSize,
@@ -275,6 +382,9 @@ export const App: React.FC = () => {
         denoiseEngine: r.denoiseEngine,
         denoiseStrength: r.denoiseStrength,
         denoiseMix: r.denoiseMix,
+        loraDecoderEnabled: l.enabled,
+        loraBandwidthHz: l.bandwidthHz,
+        loraBurstThresholdDb: l.burstThresholdDb,
       },
     } satisfies DspWorkerInbound);
 
@@ -283,6 +393,8 @@ export const App: React.FC = () => {
       sourceRef.current = null;
       worker.terminate();
       workerRef.current = null;
+      decoderWorker.terminate();
+      decoderWorkerRef.current = null;
       void audio.dispose();
       audioRef.current = null;
     };
@@ -318,7 +430,6 @@ export const App: React.FC = () => {
       await disconnectCurrent();
       sourceRef.current = source;
 
-      // Start Web Audio inside the user gesture that clicked Connect
       let audioSampleRateHz = 48_000;
       try {
         if (audioRef.current && radioRef.current.demodPlaying) {
@@ -327,7 +438,7 @@ export const App: React.FC = () => {
           audioRef.current.setMuted(radioRef.current.muted);
         }
       } catch {
-        // AudioContext might still be suspended until next interaction; non-fatal
+        // Non-fatal
       }
 
       const r = radioRef.current;
@@ -348,6 +459,7 @@ export const App: React.FC = () => {
       postToWorker({
         type: 'config',
         partial: {
+          centerFreqHz: r.centerFreqHz,
           sampleRateHz: actualRate,
           audioSampleRateHz,
         },
@@ -376,7 +488,6 @@ export const App: React.FC = () => {
     setErrorMessage(null);
     setIsConnecting(true);
     try {
-      // Pre-warm AudioContext synchronously inside the user click gesture before WebUSB picker opens
       if (audioRef.current && radioRef.current.demodPlaying) {
         void audioRef.current.ensureStarted();
       }
@@ -455,7 +566,10 @@ export const App: React.FC = () => {
             centerFreqHz: targetFreqHz,
             vfoOffsetHz: 0,
           }));
-          postToWorker({ type: 'config', partial: { vfoOffsetHz: 0 } });
+          postToWorker({
+            type: 'config',
+            partial: { centerFreqHz: targetFreqHz, vfoOffsetHz: 0 },
+          });
           postToWorker({ type: 'resetNoiseProfile' });
           setClearSignal((n) => n + 1);
         } catch (err) {
@@ -483,7 +597,10 @@ export const App: React.FC = () => {
       }
       audioRef.current?.clearBuffer();
       setRadio((prev) => ({ ...prev, centerFreqHz: newCenter, vfoOffsetHz: 0 }));
-      postToWorker({ type: 'config', partial: { vfoOffsetHz: 0 } });
+      postToWorker({
+        type: 'config',
+        partial: { centerFreqHz: newCenter, vfoOffsetHz: 0 },
+      });
       setClearSignal((n) => n + 1);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -569,7 +686,7 @@ export const App: React.FC = () => {
   }, []);
 
   // ---------------------------------------------------------------------------
-  // Display & Audio Demodulation Handlers
+  // Display, Audio & Voice Clarity Handlers
   // ---------------------------------------------------------------------------
 
   const handleUpdateDisplay = useCallback(
@@ -757,7 +874,7 @@ export const App: React.FC = () => {
   }, [postToWorker]);
 
   // ---------------------------------------------------------------------------
-  // Auto-Monitor / Multi-Channel Scanner Handlers
+  // Auto-Monitor Handlers
   // ---------------------------------------------------------------------------
 
   const handleAddMonitorAtFreq = useCallback((freqHz: number) => {
@@ -820,7 +937,7 @@ export const App: React.FC = () => {
     const currentFs = radioRef.current.sampleRateHz;
     if (spanNeeded > currentFs * 0.92) {
       setErrorMessage(
-        `Monitored channels span ${(spanNeeded / 1_000_000).toFixed(2)} MHz, wider than current ${(currentFs / 1_000_000).toFixed(2)} MSPS bandwidth. Increase Sample Rate to monitor all simultaneously.`,
+        `Monitored channels span ${(spanNeeded / 1_000_000).toFixed(2)} MHz, wider than current ${(currentFs / 1_000_000).toFixed(2)} MSPS bandwidth.`,
       );
     } else {
       setErrorMessage(null);
@@ -831,17 +948,17 @@ export const App: React.FC = () => {
         await sourceRef.current.setCenterFrequency(midFreq);
       }
       const firstOffset = Math.round(enabled[0].freqHz - midFreq);
-      const clampedOffset = Math.max(
-        -currentFs * 0.48,
-        Math.min(currentFs * 0.48, firstOffset),
-      );
+      const clampedOffset = Math.max(-currentFs * 0.48, Math.min(currentFs * 0.48, firstOffset));
       audioRef.current?.clearBuffer();
       setRadio((prev) => ({
         ...prev,
         centerFreqHz: midFreq,
         vfoOffsetHz: clampedOffset,
       }));
-      postToWorker({ type: 'config', partial: { vfoOffsetHz: clampedOffset } });
+      postToWorker({
+        type: 'config',
+        partial: { centerFreqHz: midFreq, vfoOffsetHz: clampedOffset },
+      });
       setClearSignal((n) => n + 1);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -868,6 +985,153 @@ export const App: React.FC = () => {
     setMonitorConfig((prev) => ({ ...prev, enabled: false }));
   }, []);
 
+  // ---------------------------------------------------------------------------
+  // LoRa Protocol Decoder Handlers
+  // ---------------------------------------------------------------------------
+
+  const handleUpdateLoraConfig = useCallback(
+    (partial: Partial<LoraDecoderConfig>) => {
+      setLoraConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToDecoder({ type: 'config', lora: next });
+        postToWorker({
+          type: 'config',
+          partial: {
+            loraDecoderEnabled: next.enabled,
+            loraBandwidthHz: next.bandwidthHz,
+            loraBurstThresholdDb: next.burstThresholdDb,
+          },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleApplyEu868Preset = useCallback(
+    async (preset: {
+      label: string;
+      freqHz: number;
+      centerFreqHz: number;
+      profile: LoraProfileId;
+      bandwidthHz: 125_000 | 250_000;
+      spreadingFactors: LoraSpreadFactor[];
+    }) => {
+      const nextLora: LoraDecoderConfig = {
+        ...loraConfigRef.current,
+        enabled: true,
+        profile: preset.profile,
+        bandwidthHz: preset.bandwidthHz,
+        spreadingFactors: preset.spreadingFactors,
+      };
+      setLoraConfig(nextLora);
+      setConsoleOpen(true);
+      postToDecoder({ type: 'config', lora: nextLora });
+
+      // Ensure sample rate is >= 2.048 MSPS so 868.1..869.525 fits comfortably
+      let fs = radioRef.current.sampleRateHz;
+      if (fs < 2_048_000) {
+        fs = 2_400_000;
+        if (sourceRef.current) {
+          fs = await sourceRef.current.setSampleRate(fs);
+        }
+      }
+
+      const vfoOffsetHz = Math.round(preset.freqHz - preset.centerFreqHz);
+      if (sourceRef.current) {
+        await sourceRef.current.setCenterFrequency(preset.centerFreqHz);
+      }
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: preset.centerFreqHz,
+        vfoOffsetHz,
+        sampleRateHz: fs,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          centerFreqHz: preset.centerFreqHz,
+          vfoOffsetHz,
+          sampleRateHz: fs,
+          loraDecoderEnabled: true,
+          loraBandwidthHz: preset.bandwidthHz,
+          loraBurstThresholdDb: nextLora.burstThresholdDb,
+        },
+      });
+      setClearSignal((n) => n + 1);
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleRunLoraLoopback = useCallback(
+    (kind: 'meshtastic' | 'lorawan') => {
+      setConsoleOpen(true);
+      postToDecoder({ type: 'runLoopback', kind });
+    },
+    [postToDecoder],
+  );
+
+  const handleExportBurst = useCallback((burstId: string) => {
+    const burst = savedBurstsRef.current.get(burstId);
+    if (!burst) return;
+    const payload = {
+      version: 1,
+      id: burst.id,
+      timestampMs: burst.timestampMs,
+      centerFreqHz: burst.centerFreqHz,
+      channelFreqHz: burst.channelFreqHz,
+      sampleRateHz: burst.sampleRateHz,
+      bandwidthHz: burst.bandwidthHz,
+      peakSnrDb: burst.peakSnrDb,
+      iqBase64: float32ToBase64(burst.iq),
+    };
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lora-burst-${(burst.channelFreqHz / 1_000_000).toFixed(3)}MHz.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const handleImportBurstFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text) as {
+          id?: string;
+          timestampMs?: number;
+          centerFreqHz: number;
+          channelFreqHz: number;
+          sampleRateHz: number;
+          bandwidthHz: number;
+          peakSnrDb?: number;
+          iqBase64: string;
+        };
+        const iq = base64ToFloat32(parsed.iqBase64);
+        const burst: IqBurstCapture = {
+          id: parsed.id ?? `replay-${Date.now()}`,
+          timestampMs: Date.now(),
+          centerFreqHz: parsed.centerFreqHz,
+          channelFreqHz: parsed.channelFreqHz,
+          sampleRateHz: parsed.sampleRateHz,
+          bandwidthHz: parsed.bandwidthHz,
+          peakSnrDb: parsed.peakSnrDb ?? 10,
+          iq,
+        };
+        savedBurstsRef.current.set(burst.id, { ...burst, iq: new Float32Array(iq) });
+        setConsoleOpen(true);
+        postToDecoder({ type: 'burst', burst }, [burst.iq.buffer]);
+      } catch (err) {
+        setErrorMessage(
+          `Failed to replay burst JSON: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+    [postToDecoder],
+  );
+
   return (
     <div className="app-shell">
       <DeviceBar
@@ -887,28 +1151,52 @@ export const App: React.FC = () => {
 
       <main className="workspace-grid">
         <section className="visual-column">
-          <SpectrumWaterfall
-            centerFreqHz={radio.centerFreqHz}
-            vfoOffsetHz={radio.vfoOffsetHz}
-            sampleRateHz={radio.sampleRateHz}
-            bandwidthHz={radio.bandwidthHz}
-            modeMeta={activeModeMeta}
-            display={display}
-            monitorChannels={monitorChannels}
-            monitorConfig={monitorConfig}
-            activeMonitorId={activeMonitorId}
-            pinMode={pinMode}
-            latestSpectrumRef={latestSpectrumRef}
-            spectrumVersionRef={spectrumVersionRef}
-            clearSignal={clearSignal}
-            onTuneVfoOffset={handleTuneVfoOffset}
-            onChangeBandwidth={handleChangeBandwidth}
-            onChangeZoomPan={handleChangeZoomPan}
-            onAddMonitorAtFreq={handleAddMonitorAtFreq}
-          />
+          <div className="waterfall-flex-wrap">
+            <SpectrumWaterfall
+              centerFreqHz={radio.centerFreqHz}
+              vfoOffsetHz={radio.vfoOffsetHz}
+              sampleRateHz={radio.sampleRateHz}
+              bandwidthHz={
+                loraConfig.enabled && activeTab === 'decoders'
+                  ? loraConfig.bandwidthHz
+                  : radio.bandwidthHz
+              }
+              modeMeta={activeModeMeta}
+              display={display}
+              monitorChannels={monitorChannels}
+              monitorConfig={monitorConfig}
+              activeMonitorId={activeMonitorId}
+              pinMode={pinMode}
+              latestSpectrumRef={latestSpectrumRef}
+              spectrumVersionRef={spectrumVersionRef}
+              clearSignal={clearSignal}
+              onTuneVfoOffset={handleTuneVfoOffset}
+              onChangeBandwidth={handleChangeBandwidth}
+              onChangeZoomPan={handleChangeZoomPan}
+              onAddMonitorAtFreq={handleAddMonitorAtFreq}
+            />
+          </div>
+
+          {consoleOpen && (
+            <PacketConsole
+              packets={decodedPackets}
+              burstLogs={burstLogs}
+              burstsDetected={burstsDetected}
+              decoderEnabled={loraConfig.enabled}
+              onClearPackets={() => {
+                setDecodedPackets([]);
+                setBurstLogs([]);
+                setBurstsDetected(0);
+              }}
+              onExportBurst={handleExportBurst}
+              hasSavedBurst={(id) => savedBurstsRef.current.has(id)}
+              onClose={() => setConsoleOpen(false)}
+            />
+          )}
         </section>
 
         <aside className="controls-sidebar">
+          {/* Always-pinned Tuning + Mode + BW + Inline Volume */}
           <FrequencyPanel
             centerFreqHz={radio.centerFreqHz}
             vfoOffsetHz={radio.vfoOffsetHz}
@@ -916,94 +1204,165 @@ export const App: React.FC = () => {
             modes={allModes}
             activeModeMeta={activeModeMeta}
             bandwidthHz={radio.bandwidthHz}
+            demodPlaying={radio.demodPlaying}
+            volume={radio.volume}
+            muted={radio.muted}
             onSetTunedFrequency={(f) => void handleSetTunedFrequency(f)}
             onRecenter={() => void handleRecenter()}
             onSelectMode={handleSelectMode}
             onChangeBandwidth={handleChangeBandwidth}
-          />
-
-          <AudioPanel
-            isConnected={deviceInfo !== null}
-            demodPlaying={radio.demodPlaying}
-            volume={radio.volume}
-            muted={radio.muted}
-            squelchEnabled={radio.squelchEnabled}
-            squelchDb={radio.squelchDb}
-            audioAgc={radio.audioAgc}
-            telemetry={telemetry}
             onToggleDemodPlay={() => void handleToggleDemodPlay()}
             onChangeVolume={handleChangeVolume}
             onToggleMute={handleToggleMute}
-            onToggleSquelch={handleToggleSquelch}
-            onChangeSquelch={handleChangeSquelch}
-            onChangeAudioAgc={handleChangeAudioAgc}
           />
 
-          <VoiceClarityPanel
-            bypass={radio.clarityBypass}
-            voiceEqEnabled={radio.voiceEqEnabled}
-            voiceEqPresenceDb={radio.voiceEqPresenceDb}
-            autoNotchEnabled={radio.autoNotchEnabled}
-            noiseBlankerEnabled={radio.noiseBlankerEnabled}
-            noiseBlankerThreshold={radio.noiseBlankerThreshold}
-            denoiseEngine={radio.denoiseEngine}
-            denoiseStrength={radio.denoiseStrength}
-            denoiseMix={radio.denoiseMix}
-            rnnoiseStatus={rnnoiseStatus}
-            rnnoiseError={rnnoiseError}
-            voiceActivity={telemetry.voiceActivity}
-            onToggleBypass={handleToggleClarityBypass}
-            onApplyVoicePreset={handleApplyVoicePreset}
-            onToggleVoiceEq={handleToggleVoiceEq}
-            onChangeVoicePresence={handleChangeVoicePresence}
-            onToggleAutoNotch={handleToggleAutoNotch}
-            onToggleNoiseBlanker={handleToggleNoiseBlanker}
-            onChangeNoiseBlankerThreshold={handleChangeNoiseBlankerThreshold}
-            onChangeDenoiseEngine={handleChangeDenoiseEngine}
-            onChangeDenoiseStrength={handleChangeDenoiseStrength}
-            onChangeDenoiseMix={handleChangeDenoiseMix}
-            onResetNoiseProfile={handleResetNoiseProfile}
-          />
+          {/* Clean 4-Tab Sidebar Switcher */}
+          <nav className="sidebar-tabs" role="tablist" aria-label="Control sections">
+            <button
+              role="tab"
+              aria-selected={activeTab === 'audio'}
+              className={`sidebar-tab ${activeTab === 'audio' ? 'active' : ''}`}
+              onClick={() => setActiveTab('audio')}
+            >
+              Audio
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'monitor'}
+              className={`sidebar-tab ${activeTab === 'monitor' ? 'active' : ''}`}
+              onClick={() => setActiveTab('monitor')}
+            >
+              Monitor
+              {monitorConfig.enabled && <span className="tab-dot live" />}
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'rf'}
+              className={`sidebar-tab ${activeTab === 'rf' ? 'active' : ''}`}
+              onClick={() => setActiveTab('rf')}
+            >
+              RF &amp; View
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'decoders'}
+              className={`sidebar-tab ${activeTab === 'decoders' ? 'active' : ''}`}
+              onClick={() => setActiveTab('decoders')}
+            >
+              Decoders
+              {loraConfig.enabled && <span className="tab-dot live" />}
+              {decodedPackets.length > 0 && (
+                <span className="tab-count">{decodedPackets.length}</span>
+              )}
+            </button>
+          </nav>
 
-          <MonitorPanel
-            channels={monitorChannels}
-            config={monitorConfig}
-            readings={monitorReadings}
-            activeChannelId={activeMonitorId}
-            pinMode={pinMode}
-            onUpdateConfig={handleUpdateMonitorConfig}
-            onTogglePinMode={() => setPinMode((p) => !p)}
-            onPinCurrentVfo={handlePinCurrentVfo}
-            onCenterOnChannels={() => void handleCenterOnMonitorChannels()}
-            onClearAll={handleClearAllMonitorChannels}
-            onJumpToChannel={(ch) => void handleJumpToMonitorChannel(ch)}
-            onToggleChannelEnabled={handleToggleMonitorChannelEnabled}
-            onRenameChannel={handleRenameMonitorChannel}
-            onRemoveChannel={handleRemoveMonitorChannel}
-          />
+          {/* Active Tab Content */}
+          <div className="sidebar-tab-body">
+            {activeTab === 'audio' && (
+              <>
+                <AudioPanel
+                  isConnected={deviceInfo !== null}
+                  demodPlaying={radio.demodPlaying}
+                  squelchEnabled={radio.squelchEnabled}
+                  squelchDb={radio.squelchDb}
+                  audioAgc={radio.audioAgc}
+                  telemetry={telemetry}
+                  onToggleSquelch={handleToggleSquelch}
+                  onChangeSquelch={handleChangeSquelch}
+                  onChangeAudioAgc={handleChangeAudioAgc}
+                />
+                <VoiceClarityPanel
+                  bypass={radio.clarityBypass}
+                  voiceEqEnabled={radio.voiceEqEnabled}
+                  voiceEqPresenceDb={radio.voiceEqPresenceDb}
+                  autoNotchEnabled={radio.autoNotchEnabled}
+                  noiseBlankerEnabled={radio.noiseBlankerEnabled}
+                  noiseBlankerThreshold={radio.noiseBlankerThreshold}
+                  denoiseEngine={radio.denoiseEngine}
+                  denoiseStrength={radio.denoiseStrength}
+                  denoiseMix={radio.denoiseMix}
+                  rnnoiseStatus={rnnoiseStatus}
+                  rnnoiseError={rnnoiseError}
+                  voiceActivity={telemetry.voiceActivity}
+                  onToggleBypass={handleToggleClarityBypass}
+                  onApplyVoicePreset={handleApplyVoicePreset}
+                  onToggleVoiceEq={handleToggleVoiceEq}
+                  onChangeVoicePresence={handleChangeVoicePresence}
+                  onToggleAutoNotch={handleToggleAutoNotch}
+                  onToggleNoiseBlanker={handleToggleNoiseBlanker}
+                  onChangeNoiseBlankerThreshold={handleChangeNoiseBlankerThreshold}
+                  onChangeDenoiseEngine={handleChangeDenoiseEngine}
+                  onChangeDenoiseStrength={handleChangeDenoiseStrength}
+                  onChangeDenoiseMix={handleChangeDenoiseMix}
+                  onResetNoiseProfile={handleResetNoiseProfile}
+                />
+              </>
+            )}
 
-          <GainPanel
-            gainsTenthsDb={deviceInfo?.gainsTenthsDb ?? R820T_GAINS_TENTHS_DB}
-            gainTenthsDb={radio.gainTenthsDb}
-            autoGain={radio.autoGain}
-            ppmCorrection={radio.ppmCorrection}
-            dcRemoval={radio.dcRemoval}
-            directSampling={radio.directSampling}
-            biasTee={radio.biasTee}
-            onChangeGain={(g) => void handleChangeGain(g)}
-            onToggleAutoGain={(en) => void handleToggleAutoGain(en)}
-            onChangePpm={(ppm) => void handleChangePpm(ppm)}
-            onToggleDcRemoval={handleToggleDcRemoval}
-            onChangeDirectSampling={(m) => void handleChangeDirectSampling(m)}
-            onToggleBiasTee={(en) => void handleToggleBiasTee(en)}
-          />
+            {activeTab === 'monitor' && (
+              <MonitorPanel
+                channels={monitorChannels}
+                config={monitorConfig}
+                readings={monitorReadings}
+                activeChannelId={activeMonitorId}
+                pinMode={pinMode}
+                onUpdateConfig={handleUpdateMonitorConfig}
+                onTogglePinMode={() => setPinMode((p) => !p)}
+                onPinCurrentVfo={handlePinCurrentVfo}
+                onCenterOnChannels={() => void handleCenterOnMonitorChannels()}
+                onClearAll={handleClearAllMonitorChannels}
+                onJumpToChannel={(ch) => void handleJumpToMonitorChannel(ch)}
+                onToggleChannelEnabled={handleToggleMonitorChannelEnabled}
+                onRenameChannel={handleRenameMonitorChannel}
+                onRemoveChannel={handleRemoveMonitorChannel}
+              />
+            )}
 
-          <DisplayPanel
-            display={display}
-            onUpdateDisplay={handleUpdateDisplay}
-            onAutoRangeContrast={handleAutoRangeContrast}
-            onClearWaterfall={() => setClearSignal((n) => n + 1)}
-          />
+            {activeTab === 'rf' && (
+              <>
+                <GainPanel
+                  gainsTenthsDb={deviceInfo?.gainsTenthsDb ?? R820T_GAINS_TENTHS_DB}
+                  gainTenthsDb={radio.gainTenthsDb}
+                  autoGain={radio.autoGain}
+                  ppmCorrection={radio.ppmCorrection}
+                  dcRemoval={radio.dcRemoval}
+                  directSampling={radio.directSampling}
+                  biasTee={radio.biasTee}
+                  onChangeGain={(g) => void handleChangeGain(g)}
+                  onToggleAutoGain={(en) => void handleToggleAutoGain(en)}
+                  onChangePpm={(ppm) => void handleChangePpm(ppm)}
+                  onToggleDcRemoval={handleToggleDcRemoval}
+                  onChangeDirectSampling={(m) => void handleChangeDirectSampling(m)}
+                  onToggleBiasTee={(en) => void handleToggleBiasTee(en)}
+                />
+                <DisplayPanel
+                  display={display}
+                  onUpdateDisplay={handleUpdateDisplay}
+                  onAutoRangeContrast={handleAutoRangeContrast}
+                  onClearWaterfall={() => setClearSignal((n) => n + 1)}
+                />
+              </>
+            )}
+
+            {activeTab === 'decoders' && (
+              <DecoderPanel
+                config={loraConfig}
+                burstsDetected={burstsDetected}
+                packetsDecoded={decodedPackets.length}
+                hasLastBurst={lastBurstId !== null && savedBurstsRef.current.has(lastBurstId)}
+                consoleOpen={consoleOpen}
+                onUpdateConfig={handleUpdateLoraConfig}
+                onApplyEu868Preset={(p) => void handleApplyEu868Preset(p)}
+                onRunLoopback={handleRunLoraLoopback}
+                onExportLastBurst={() => {
+                  if (lastBurstId) handleExportBurst(lastBurstId);
+                }}
+                onImportBurstFile={(f) => void handleImportBurstFile(f)}
+                onToggleConsole={() => setConsoleOpen((o) => !o)}
+              />
+            )}
+          </div>
         </aside>
       </main>
     </div>

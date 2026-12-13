@@ -126,7 +126,7 @@ body,
 
 .workspace-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 330px;
+  grid-template-columns: minmax(0, 1fr) 340px;
   flex: 1;
   min-height: 0;
 }
@@ -140,13 +140,110 @@ body,
   border-right: 1px solid var(--border);
 }
 
+.waterfall-flex-wrap {
+  flex: 1 1 0;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+}
+
 .controls-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   padding: 10px;
-  overflow-y: auto;
+  overflow: hidden;
   background: var(--bg-panel);
+}
+
+.pinned-tuner {
+  flex-shrink: 0;
+}
+
+.sidebar-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.sidebar-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.sidebar-tab:hover {
+  color: var(--text-primary);
+}
+
+.sidebar-tab.active {
+  background: var(--bg-card);
+  color: #e0f2fe;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.tab-dot.live {
+  background: var(--success);
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.8);
+}
+
+.tab-count {
+  font-family: var(--mono);
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+}
+
+.sidebar-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  flex: 1 1 0;
+  min-height: 0;
+  padding-right: 2px;
+}
+
+.inline-audio-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.inline-audio-bar input[type='range'] {
+  flex: 1;
+}
+
+.vol-pct {
+  width: 34px;
+  text-align: right;
+  font-size: 11px;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -344,6 +441,16 @@ body,
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
+}
+
+.sf-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+
+.accent-text {
+  color: var(--accent);
 }
 
 .badge-err {
@@ -774,6 +881,183 @@ input[type='number'] {
   flex-direction: column;
   gap: 8px;
   opacity: 0.42;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Collapsible Bottom Packet Decoder Console                                  */
+/* -------------------------------------------------------------------------- */
+
+.packet-console {
+  display: flex;
+  flex-direction: column;
+  height: 230px;
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-strong);
+}
+
+.packet-console-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.packet-console-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.console-subtabs {
+  display: flex;
+  gap: 4px;
+}
+
+.packet-console-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.packet-empty {
+  padding: 18px 14px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.packet-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.packet-table th {
+  position: sticky;
+  top: 0;
+  text-align: left;
+  padding: 5px 8px;
+  background: #0b1120;
+  color: var(--text-muted);
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+}
+
+.packet-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(30, 45, 74, 0.55);
+  white-space: nowrap;
+}
+
+.packet-table tbody tr {
+  cursor: pointer;
+}
+
+.packet-table tbody tr:hover {
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.packet-table tbody tr.selected {
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.summary-cell {
+  white-space: normal !important;
+  max-width: 340px;
+  color: #f1f5f9;
+}
+
+.proto-pill {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.proto-meshtastic {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+}
+
+.proto-lorawan {
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+
+.proto-lora {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+}
+
+.crc-pill {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.crc-pill.ok {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+}
+
+.crc-pill.bad {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.crc-pill.none {
+  background: rgba(148, 163, 184, 0.15);
+  color: #94a3b8;
+}
+
+.packet-inspector {
+  margin-top: auto;
+  padding: 8px 12px;
+  background: var(--bg-input);
+  border-top: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inspector-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.inspector-kv-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 11px;
+}
+
+.inspector-kv {
+  display: flex;
+  gap: 5px;
+  color: var(--text-muted);
+}
+
+.inspector-hex {
+  font-size: 10px;
+  color: #93c5fd;
+  word-break: break-all;
+  background: rgba(15, 23, 42, 0.7);
+  padding: 5px 7px;
+  border-radius: 4px;
 }
 
 .control-card > div:not(.card-header):not(.freq-readout-row):not(.step-row):not(.kv-row):not(.preset-row):not(.divider):not(.field-label-row):not(.mode-grid):not(.agc-grid):not(.slider-field):not(.two-col):not(.toggle-row):not(.meter-block):not(.monitor-list) {

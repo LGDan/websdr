@@ -1,3 +1,5 @@
+import { IqBurstDetector } from '../decoders/burstDetector';
+import type { IqBurstCapture } from '../decoders/types';
 import type {
   AudioAgcSpeed,
   DemodulationMode,
@@ -18,6 +20,7 @@ import {
 } from './voiceClarity';
 
 export interface DspPipelineConfig {
+  centerFreqHz: number;
   sampleRateHz: number;
   audioSampleRateHz: number;
   fftSize: number;
@@ -39,11 +42,15 @@ export interface DspPipelineConfig {
   denoiseEngine: DenoiseEngine;
   denoiseStrength: number;
   denoiseMix: number;
+  loraDecoderEnabled: boolean;
+  loraBandwidthHz: number;
+  loraBurstThresholdDb: number;
 }
 
 export interface DspProcessResult {
   spectrumDb: Float32Array | null;
   audioSamples: Float32Array | null;
+  burstCapture: IqBurstCapture | null;
   telemetry: DspTelemetry;
 }
 
@@ -80,6 +87,13 @@ export class DspPipeline {
   private audioAgc: AudioAgc;
   private denoiser = new SpectralDenoiser();
   private rnnoise = new RnnoiseDenoiser();
+
+  // Dedicated LoRa / protocol decoder IQ tap (runs independently of audio demod)
+  private decoderNco = new ComplexNco();
+  private decoderDecimator: ChannelDecimator;
+  private burstDetector = new IqBurstDetector();
+  private decoderShiftedIq = new Float32Array(0);
+  private decoderBasebandIq = new Float32Array(0);
 
   // Reusable scratch buffers to keep GC pressure near zero
   private f32Iq = new Float32Array(0);
@@ -120,9 +134,15 @@ export class DspPipeline {
     this.voiceEq = new VoiceClarityEq(this.config.audioSampleRateHz);
     this.squelch = new SquelchGate(this.config.audioSampleRateHz);
     this.audioAgc = new AudioAgc(this.config.audioSampleRateHz, this.config.audioAgc);
+    this.decoderDecimator = new ChannelDecimator(
+      this.config.sampleRateHz,
+      this.config.loraBandwidthHz * 2,
+      this.config.loraBandwidthHz,
+    );
 
     this.reconfigureChannelizer();
     this.reconfigureAudioPost();
+    this.reconfigureDecoderTap();
   }
 
   updateConfig(partial: Partial<DspPipelineConfig>): void {
@@ -189,6 +209,16 @@ export class DspPipeline {
     ) {
       this.reconfigureAudioPost();
     }
+
+    if (
+      this.config.sampleRateHz !== prev.sampleRateHz ||
+      this.config.vfoOffsetHz !== prev.vfoOffsetHz ||
+      this.config.loraDecoderEnabled !== prev.loraDecoderEnabled ||
+      this.config.loraBandwidthHz !== prev.loraBandwidthHz ||
+      this.config.loraBurstThresholdDb !== prev.loraBurstThresholdDb
+    ) {
+      this.reconfigureDecoderTap();
+    }
   }
 
   attachRnnoiseState(state: RnnoiseStateLike): void {
@@ -217,6 +247,9 @@ export class DspPipeline {
     this.audioAgc.reset();
     this.denoiser.reset();
     this.rnnoise.reset();
+    this.decoderNco.reset();
+    this.decoderDecimator.reset();
+    this.burstDetector.reset();
   }
 
   recordDroppedBuffer(): void {
@@ -273,6 +306,22 @@ export class DspPipeline {
     this.audioAgc.configure(this.config.audioSampleRateHz, this.config.audioAgc);
   }
 
+  private reconfigureDecoderTap(): void {
+    this.decoderNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const targetRate = this.config.loraBandwidthHz * 2;
+    const actualRate = this.decoderDecimator.configure(
+      this.config.sampleRateHz,
+      targetRate,
+      this.config.loraBandwidthHz * 1.15,
+    );
+    this.burstDetector.configure(
+      this.config.loraDecoderEnabled,
+      actualRate,
+      this.config.loraBandwidthHz,
+      this.config.loraBurstThresholdDb,
+    );
+  }
+
   /**
    * Processes one chunk of raw interleaved uint8 I/Q bytes from an IQSource.
    */
@@ -282,6 +331,7 @@ export class DspPipeline {
       return {
         spectrumDb: null,
         audioSamples: null,
+        burstCapture: null,
         telemetry: this.buildTelemetry(samplesPerSecond),
       };
     }
@@ -381,9 +431,33 @@ export class DspPipeline {
       this.squelchOpen = false;
     }
 
+    // 4. Dedicated Digital Protocol Burst Tap (LoRa 868 MHz — independent of audio playback)
+    let burstCapture: IqBurstCapture | null = null;
+    if (this.config.loraDecoderEnabled) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      this.decoderNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const decCount = this.decoderDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (decCount > 0) {
+        burstCapture = this.burstDetector.feed(
+          this.decoderBasebandIq,
+          decCount,
+          this.config.centerFreqHz,
+          this.config.centerFreqHz + this.config.vfoOffsetHz,
+        );
+      }
+    }
+
     return {
       spectrumDb,
       audioSamples,
+      burstCapture,
       telemetry: this.buildTelemetry(samplesPerSecond),
     };
   }

@@ -1,3 +1,4 @@
+import type { IqBurstCapture } from '../decoders/types';
 import type { DspTelemetry, RnnoiseStatus } from '../types/sdr';
 import type { DspPipelineConfig } from './pipeline';
 
@@ -11,5 +12,6 @@ export type DspWorkerInbound =
 export type DspWorkerOutbound =
   | { type: 'spectrum'; bins: Float32Array; sampleRateHz: number }
   | { type: 'audio'; samples: Float32Array; sampleRateHz: number }
+  | { type: 'burst'; burst: IqBurstCapture }
   | { type: 'telemetry'; telemetry: DspTelemetry }
   | { type: 'rnnoiseStatus'; status: RnnoiseStatus; error?: string };
