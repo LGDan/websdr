@@ -1,5 +1,6 @@
+import { AdsbPhyScanner } from '../decoders/adsb/adsbPhy';
 import { IqBurstDetector } from '../decoders/burstDetector';
-import type { IqBurstCapture } from '../decoders/types';
+import type { AdsbRawFrame, IqBurstCapture } from '../decoders/types';
 import type {
   AudioAgcSpeed,
   DemodulationMode,
@@ -45,12 +46,16 @@ export interface DspPipelineConfig {
   loraDecoderEnabled: boolean;
   loraBandwidthHz: number;
   loraBurstThresholdDb: number;
+  adsbDecoderEnabled: boolean;
+  adsbIncludeDf11: boolean;
+  adsbMinSnrDb: number;
 }
 
 export interface DspProcessResult {
   spectrumDb: Float32Array | null;
   audioSamples: Float32Array | null;
   burstCapture: IqBurstCapture | null;
+  adsbFrames: AdsbRawFrame[];
   telemetry: DspTelemetry;
 }
 
@@ -88,12 +93,13 @@ export class DspPipeline {
   private denoiser = new SpectralDenoiser();
   private rnnoise = new RnnoiseDenoiser();
 
-  // Dedicated LoRa / protocol decoder IQ tap (runs independently of audio demod)
+  // Dedicated LoRa / ADS-B protocol decoder taps (independent of audio demod)
   private decoderNco = new ComplexNco();
   private decoderDecimator: ChannelDecimator;
   private burstDetector = new IqBurstDetector();
   private decoderShiftedIq = new Float32Array(0);
   private decoderBasebandIq = new Float32Array(0);
+  private adsbScanner = new AdsbPhyScanner();
 
   // Reusable scratch buffers to keep GC pressure near zero
   private f32Iq = new Float32Array(0);
@@ -215,7 +221,10 @@ export class DspPipeline {
       this.config.vfoOffsetHz !== prev.vfoOffsetHz ||
       this.config.loraDecoderEnabled !== prev.loraDecoderEnabled ||
       this.config.loraBandwidthHz !== prev.loraBandwidthHz ||
-      this.config.loraBurstThresholdDb !== prev.loraBurstThresholdDb
+      this.config.loraBurstThresholdDb !== prev.loraBurstThresholdDb ||
+      this.config.adsbDecoderEnabled !== prev.adsbDecoderEnabled ||
+      this.config.adsbIncludeDf11 !== prev.adsbIncludeDf11 ||
+      this.config.adsbMinSnrDb !== prev.adsbMinSnrDb
     ) {
       this.reconfigureDecoderTap();
     }
@@ -250,6 +259,7 @@ export class DspPipeline {
     this.decoderNco.reset();
     this.decoderDecimator.reset();
     this.burstDetector.reset();
+    this.adsbScanner.reset();
   }
 
   recordDroppedBuffer(): void {
@@ -320,6 +330,11 @@ export class DspPipeline {
       this.config.loraBandwidthHz,
       this.config.loraBurstThresholdDb,
     );
+    this.adsbScanner.configure(
+      this.config.sampleRateHz,
+      this.config.adsbIncludeDf11,
+      this.config.adsbMinSnrDb,
+    );
   }
 
   /**
@@ -332,6 +347,7 @@ export class DspPipeline {
         spectrumDb: null,
         audioSamples: null,
         burstCapture: null,
+        adsbFrames: [],
         telemetry: this.buildTelemetry(samplesPerSecond),
       };
     }
@@ -454,10 +470,16 @@ export class DspPipeline {
       }
     }
 
+    // 5. Real-time 1090 MHz ADS-B / Mode S PPM Scanner (runs directly on raw uint8 IQ LUT)
+    const adsbFrames = this.config.adsbDecoderEnabled
+      ? this.adsbScanner.processU8Iq(rawU8Iq)
+      : [];
+
     return {
       spectrumDb,
       audioSamples,
       burstCapture,
+      adsbFrames,
       telemetry: this.buildTelemetry(samplesPerSecond),
     };
   }

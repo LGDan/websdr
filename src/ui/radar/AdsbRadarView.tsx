@@ -1,0 +1,803 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  findNearbyAirports,
+  loadAirports,
+  type AirportEntry,
+  type NearbyAirport,
+} from '../../data/airports';
+import { computeRangeBearingNm } from '../../decoders/adsb/adsbDissector';
+import type { AdsbAircraftState, GeoPoint } from '../../decoders/types';
+
+interface AdsbRadarViewProps {
+  aircraft: readonly AdsbAircraftState[];
+  rxPos: GeoPoint | null;
+  geoStatus: 'idle' | 'locating' | 'ready' | 'error';
+  geoError: string | null;
+  adsbEnabled: boolean;
+  onRequestGeolocation: () => void;
+  onSetManualLocation: (pos: GeoPoint) => void;
+  onQuickStartAdsb: () => void;
+}
+
+const RANGE_OPTIONS_NM = [10, 25, 50, 100, 150, 250] as const;
+const NM_TO_KM = 1.852;
+
+function altitudeColor(altFt: number | null): string {
+  if (altFt === null) return '#cbd5e1';
+  if (altFt < 5_000) return '#f59e0b'; // Low approach / departure
+  if (altFt < 15_000) return '#34d399'; // Climb / descent
+  if (altFt < 30_000) return '#38bdf8'; // Mid altitude
+  return '#a78bfa'; // High cruise
+}
+
+function formatFlightLevel(altFt: number | null): string {
+  if (altFt === null) return '---';
+  if (altFt >= 10_000) {
+    return `FL${Math.round(altFt / 100)
+      .toString()
+      .padStart(3, '0')}`;
+  }
+  return `${altFt.toLocaleString()}ft`;
+}
+
+function formatCoord(val: number, posHem: string, negHem: string): string {
+  const hem = val >= 0 ? posHem : negHem;
+  return `${Math.abs(val).toFixed(4)}°${hem}`;
+}
+
+interface ScreenBlip {
+  ac: AdsbAircraftState;
+  x: number;
+  y: number;
+  rangeNm: number;
+  bearingDeg: number;
+}
+
+interface ScreenAirport {
+  airport: NearbyAirport;
+  x: number;
+  y: number;
+}
+
+export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
+  aircraft,
+  rxPos,
+  geoStatus,
+  geoError,
+  adsbEnabled,
+  onRequestGeolocation,
+  onSetManualLocation,
+  onQuickStartAdsb,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const blipsRef = useRef<ScreenBlip[]>([]);
+  const airportsScreenRef = useRef<ScreenAirport[]>([]);
+
+  const [rangeNm, setRangeNm] = useState<number>(50);
+  const [unit, setUnit] = useState<'nm' | 'km'>('nm');
+  const [showAirports, setShowAirports] = useState<boolean>(true);
+  const [allAirports, setAllAirports] = useState<AirportEntry[]>([]);
+  const [selectedIcao, setSelectedIcao] = useState<string | null>(null);
+  const [hoveredIcao, setHoveredIcao] = useState<string | null>(null);
+  const [hoveredAirport, setHoveredAirport] = useState<NearbyAirport | null>(null);
+  const [editingCoords, setEditingCoords] = useState(false);
+  const [latInput, setLatInput] = useState('');
+  const [lonInput, setLonInput] = useState('');
+
+  // Lazily load local offline OurAirports database when Radar mounts
+  useEffect(() => {
+    let alive = true;
+    void loadAirports().then((list) => {
+      if (alive) setAllAirports(list);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const nearbyAirports = useMemo(() => {
+    if (!showAirports || !rxPos || allAirports.length === 0) return [];
+    // Show medium + large up to 150 nm; at 250 nm show large airports only to keep scope crisp
+    return findNearbyAirports(allAirports, rxPos, rangeNm, rangeNm <= 150);
+  }, [showAirports, rxPos, allAirports, rangeNm]);
+
+  // Auto-request browser geolocation once when Radar opens and no receiver position is set yet
+  const autoRequestedRef = useRef(false);
+  useEffect(() => {
+    if (!rxPos && geoStatus === 'idle' && !autoRequestedRef.current) {
+      autoRequestedRef.current = true;
+      onRequestGeolocation();
+    }
+  }, [rxPos, geoStatus, onRequestGeolocation]);
+
+  const plottedCount = useMemo(
+    () => aircraft.filter((a) => a.lat !== null && a.lon !== null).length,
+    [aircraft],
+  );
+
+  const selectedAc = useMemo(
+    () => (selectedIcao ? aircraft.find((a) => a.icao === selectedIcao) ?? null : null),
+    [aircraft, selectedIcao],
+  );
+
+  const selectedMetrics = useMemo(() => {
+    if (!selectedAc || !rxPos || selectedAc.lat === null || selectedAc.lon === null) return null;
+    return computeRangeBearingNm(rxPos.lat, rxPos.lon, selectedAc.lat, selectedAc.lon);
+  }, [selectedAc, rxPos]);
+
+  // Render crisp high-DPI ATC Radar Scope
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let rafId = 0;
+
+    const render = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.round(rect.width * dpr));
+      const h = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const margin = Math.round(34 * dpr);
+      const radius = Math.max(40 * dpr, Math.min(cx, cy) - margin);
+
+      // 1. Deep slate background + circular scope glow
+      ctx.fillStyle = '#040811';
+      ctx.fillRect(0, 0, w, h);
+
+      const scopeGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+      scopeGrad.addColorStop(0, '#0c1829');
+      scopeGrad.addColorStop(0.7, '#08111e');
+      scopeGrad.addColorStop(1, '#050b15');
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fillStyle = scopeGrad;
+      ctx.fill();
+
+      // 2. Azimuth spokes (every 30 deg)
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.clip();
+
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.10)';
+      ctx.lineWidth = Math.max(1, 0.8 * dpr);
+      for (let deg = 0; deg < 360; deg += 30) {
+        const rad = ((deg - 90) * Math.PI) / 180;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(rad) * radius, cy + Math.sin(rad) * radius);
+        ctx.stroke();
+      }
+
+      // 3. Concentric range rings (4 rings)
+      const numRings = 4;
+      ctx.font = `${Math.round(10 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.textAlign = 'center';
+      for (let r = 1; r <= numRings; r++) {
+        const rr = (radius * r) / numRings;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+        if (r < numRings) {
+          ctx.setLineDash([4 * dpr, 5 * dpr]);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.19)';
+          ctx.lineWidth = Math.max(1, 0.9 * dpr);
+        } else {
+          ctx.setLineDash([]);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
+          ctx.lineWidth = Math.max(1.2, 1.4 * dpr);
+        }
+        ctx.stroke();
+
+        // Inline range label near top-right of each ring
+        const ringDistNm = (rangeNm * r) / numRings;
+        const label =
+          unit === 'nm'
+            ? `${Number.isInteger(ringDistNm) ? ringDistNm : ringDistNm.toFixed(1)} nm`
+            : `${Math.round(ringDistNm * NM_TO_KM)} km`;
+
+        const lx = cx + rr * Math.sin((38 * Math.PI) / 180);
+        const ly = cy - rr * Math.cos((38 * Math.PI) / 180);
+        ctx.fillStyle = 'rgba(125, 211, 252, 0.65)';
+        ctx.fillText(label, lx, ly - 3 * dpr);
+      }
+      ctx.setLineDash([]);
+
+      // 4. Receiver Center Reticle (RX)
+      const ret = 7 * dpr;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+      ctx.lineWidth = Math.max(1.2, 1.3 * dpr);
+      ctx.beginPath();
+      ctx.moveTo(cx - ret, cy);
+      ctx.lineTo(cx + ret, cy);
+      ctx.moveTo(cx, cy - ret);
+      ctx.lineTo(cx, cy + ret);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3 * dpr, 0, Math.PI * 2);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.78)';
+      ctx.textAlign = 'left';
+      ctx.fillText('RX', cx + 9 * dpr, cy + 4 * dpr);
+
+      // 4b. Plot Nearby Airports (underneath aircraft layer so targets stay prominent)
+      const screenAirports: ScreenAirport[] = [];
+      if (rxPos && nearbyAirports.length > 0) {
+        ctx.textAlign = 'center';
+        for (const ap of nearbyAirports) {
+          const normR = ap.rangeNm / rangeNm;
+          const brgRad = (ap.bearingDeg * Math.PI) / 180;
+          const ax = cx + normR * radius * Math.sin(brgRad);
+          const ay = cy - normR * radius * Math.cos(brgRad);
+
+          screenAirports.push({ airport: ap, x: ax / dpr, y: ay / dpr });
+
+          const isLarge = ap.size === 2;
+          const isHov = hoveredAirport?.icao === ap.icao;
+          const symR = (isLarge ? 5.2 : 3.6) * dpr;
+
+          ctx.save();
+          // Aerodrome symbol: circle + subtle runway ticks
+          ctx.strokeStyle = isHov
+            ? '#e2e8f0'
+            : isLarge
+              ? 'rgba(148, 163, 184, 0.78)'
+              : 'rgba(100, 116, 139, 0.58)';
+          ctx.lineWidth = Math.max(1, (isLarge ? 1.3 : 1.0) * dpr);
+
+          ctx.beginPath();
+          ctx.arc(ax, ay, symR, 0, Math.PI * 2);
+          ctx.stroke();
+
+          if (isLarge) {
+            // Crossed runway ticks inside/outside large airport circle
+            const tick = symR + 2.5 * dpr;
+            ctx.beginPath();
+            ctx.moveTo(ax - tick, ay);
+            ctx.lineTo(ax - symR + 1.5 * dpr, ay);
+            ctx.moveTo(ax + symR - 1.5 * dpr, ay);
+            ctx.lineTo(ax + tick, ay);
+            ctx.moveTo(ax, ay - tick);
+            ctx.lineTo(ax, ay - symR + 1.5 * dpr);
+            ctx.moveTo(ax, ay + symR - 1.5 * dpr);
+            ctx.lineTo(ax, ay + tick);
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = isHov ? '#e2e8f0' : 'rgba(100, 116, 139, 0.65)';
+            ctx.beginPath();
+            ctx.arc(ax, ay, 1.3 * dpr, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Clean code label beneath marker (ICAO / IATA for large at close range, short code otherwise)
+          const codeLabel =
+            isLarge && ap.iata && rangeNm <= 100
+              ? `${ap.icao}/${ap.iata}`
+              : ap.iata || ap.icao;
+
+          ctx.font = `${isLarge ? '600 ' : ''}${Math.round((isLarge ? 9.5 : 8.5) * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.fillStyle = isHov
+            ? '#f8fafc'
+            : isLarge
+              ? 'rgba(148, 163, 184, 0.85)'
+              : 'rgba(100, 116, 139, 0.72)';
+          ctx.fillText(codeLabel, ax, ay + symR + 11 * dpr);
+          ctx.restore();
+        }
+        ctx.textAlign = 'left';
+      }
+      airportsScreenRef.current = screenAirports;
+
+      // 5. Plot Aircraft Trails, Velocity Vectors, Directional Blips & ATC Data Blocks
+      const screenBlips: ScreenBlip[] = [];
+      const nowMs = Date.now();
+
+      if (rxPos) {
+        const project = (lat: number, lon: number) => {
+          const { rangeNm: dist, bearingDeg } = computeRangeBearingNm(
+            rxPos.lat,
+            rxPos.lon,
+            lat,
+            lon,
+          );
+          const normR = dist / rangeNm;
+          const brgRad = (bearingDeg * Math.PI) / 180;
+          return {
+            x: cx + normR * radius * Math.sin(brgRad),
+            y: cy - normR * radius * Math.cos(brgRad),
+            rangeNm: dist,
+            bearingDeg,
+          };
+        };
+
+        for (const ac of aircraft) {
+          if (ac.lat === null || ac.lon === null) continue;
+          const pt = project(ac.lat, ac.lon);
+          if (pt.rangeNm > rangeNm * 1.03) continue;
+
+          screenBlips.push({
+            ac,
+            x: pt.x / dpr,
+            y: pt.y / dpr,
+            rangeNm: pt.rangeNm,
+            bearingDeg: pt.bearingDeg,
+          });
+
+          const ageSec = Math.max(0, (nowMs - ac.lastSeenMs) / 1000);
+          const alpha = ageSec > 35 ? 0.35 : ageSec > 18 ? 0.65 : 1.0;
+          const color = altitudeColor(ac.altitudeFt);
+          const isSelected = ac.icao === selectedIcao;
+          const isHovered = ac.icao === hoveredIcao;
+
+          ctx.save();
+          ctx.globalAlpha = alpha;
+
+          // Dotted trail history
+          if (ac.trail.length > 1) {
+            for (let t = 0; t < ac.trail.length - 1; t++) {
+              const tp = project(ac.trail[t].lat, ac.trail[t].lon);
+              const fade = ((t + 1) / ac.trail.length) * 0.55;
+              ctx.fillStyle = color;
+              ctx.globalAlpha = alpha * fade;
+              ctx.beginPath();
+              ctx.arc(tp.x, tp.y, 1.8 * dpr, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.globalAlpha = alpha;
+          }
+
+          // 60-second velocity projection leader line
+          if (ac.headingDeg !== null) {
+            const speedKt = ac.groundSpeedKt ?? 250;
+            // Distance covered in 60 seconds (nm) = speedKt / 60
+            const leadNm = Math.min(rangeNm * 0.16, Math.max(rangeNm * 0.035, speedKt / 60));
+            const leadPx = (leadNm / rangeNm) * radius;
+            const hRad = (ac.headingDeg * Math.PI) / 180;
+            ctx.strokeStyle = color;
+            ctx.lineWidth = Math.max(1, 1.1 * dpr);
+            ctx.beginPath();
+            ctx.moveTo(pt.x, pt.y);
+            ctx.lineTo(pt.x + Math.sin(hRad) * leadPx, pt.y - Math.cos(hRad) * leadPx);
+            ctx.stroke();
+          }
+
+          // Selection / hover halo
+          if (isSelected || isHovered) {
+            ctx.strokeStyle = isSelected ? '#f8fafc' : 'rgba(248, 250, 252, 0.55)';
+            ctx.lineWidth = Math.max(1.2, 1.5 * dpr);
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 11 * dpr, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          // Directional aircraft chevron (or diamond if heading unknown)
+          ctx.save();
+          ctx.translate(pt.x, pt.y);
+          if (ac.headingDeg !== null) {
+            ctx.rotate((ac.headingDeg * Math.PI) / 180);
+            const sz = (isSelected ? 7.5 : 6) * dpr;
+            ctx.beginPath();
+            ctx.moveTo(0, -sz);
+            ctx.lineTo(sz * 0.72, sz * 0.8);
+            ctx.lineTo(0, sz * 0.35);
+            ctx.lineTo(-sz * 0.72, sz * 0.8);
+            ctx.closePath();
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.strokeStyle = '#040811';
+            ctx.lineWidth = Math.max(1, 1 * dpr);
+            ctx.stroke();
+          } else {
+            const sz = 4.5 * dpr;
+            ctx.beginPath();
+            ctx.moveTo(0, -sz);
+            ctx.lineTo(sz, 0);
+            ctx.lineTo(0, sz);
+            ctx.lineTo(-sz, 0);
+            ctx.closePath();
+            ctx.fillStyle = color;
+            ctx.fill();
+          }
+          ctx.restore();
+
+          // ATC Data Block with leader line
+          const tagX = pt.x + 12 * dpr;
+          const tagY = pt.y - 10 * dpr;
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.38)';
+          ctx.lineWidth = Math.max(0.8, 0.9 * dpr);
+          ctx.beginPath();
+          ctx.moveTo(pt.x + 5 * dpr, pt.y - 3 * dpr);
+          ctx.lineTo(tagX - 2 * dpr, tagY + 2 * dpr);
+          ctx.stroke();
+
+          const line1 = ac.callsign || ac.icao;
+          const vrArrow =
+            ac.verticalRateFpm !== null
+              ? ac.verticalRateFpm > 250
+                ? '↑'
+                : ac.verticalRateFpm < -250
+                  ? '↓'
+                  : ''
+              : '';
+          const spdTxt = ac.groundSpeedKt !== null ? ` ${ac.groundSpeedKt}kt` : '';
+          const line2 = `${formatFlightLevel(ac.altitudeFt)}${vrArrow}${spdTxt}`;
+
+          ctx.font = `600 ${Math.round(10.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.textAlign = 'left';
+          ctx.fillStyle = isSelected ? '#ffffff' : color;
+          ctx.fillText(line1, tagX, tagY);
+
+          ctx.font = `${Math.round(9.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.fillStyle = 'rgba(203, 213, 225, 0.85)';
+          ctx.fillText(line2, tagX, tagY + 11.5 * dpr);
+
+          ctx.restore();
+        }
+      }
+
+      blipsRef.current = screenBlips;
+      ctx.restore(); // remove scope clip before drawing outer bezel & compass rose
+
+      // 6. Outer Bezel Ring + Compass Rose Ticks & Degree Labels
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = Math.max(1.2, 1.5 * dpr);
+      ctx.stroke();
+
+      ctx.font = `600 ${Math.round(10 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      for (let deg = 0; deg < 360; deg += 5) {
+        const rad = ((deg - 90) * Math.PI) / 180;
+        const isMajor = deg % 30 === 0;
+        const isMid = deg % 10 === 0;
+        const tickLen = (isMajor ? 9 : isMid ? 5.5 : 3) * dpr;
+
+        ctx.strokeStyle = isMajor
+          ? 'rgba(125, 211, 252, 0.8)'
+          : isMid
+            ? 'rgba(125, 211, 252, 0.4)'
+            : 'rgba(125, 211, 252, 0.2)';
+        ctx.lineWidth = isMajor ? Math.max(1.2, 1.3 * dpr) : Math.max(0.8, 0.9 * dpr);
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(rad) * radius, cy + Math.sin(rad) * radius);
+        ctx.lineTo(
+          cx + Math.cos(rad) * (radius + tickLen),
+          cy + Math.sin(rad) * (radius + tickLen),
+        );
+        ctx.stroke();
+
+        if (isMajor) {
+          const labelR = radius + 20 * dpr;
+          const label =
+            deg === 0
+              ? 'N'
+              : deg === 90
+                ? 'E'
+                : deg === 180
+                  ? 'S'
+                  : deg === 270
+                    ? 'W'
+                    : deg.toString().padStart(3, '0');
+          ctx.fillStyle = deg % 90 === 0 ? '#38bdf8' : 'rgba(148, 163, 184, 0.78)';
+          ctx.fillText(label, cx + Math.cos(rad) * labelR, cy + Math.sin(rad) * labelR);
+        }
+      }
+      ctx.textBaseline = 'alphabetic';
+    };
+
+    rafId = requestAnimationFrame(render);
+    const interval = setInterval(() => {
+      rafId = requestAnimationFrame(render);
+    }, 500);
+    window.addEventListener('resize', render);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearInterval(interval);
+      window.removeEventListener('resize', render);
+    };
+  }, [aircraft, rxPos, rangeNm, unit, selectedIcao, hoveredIcao, nearbyAirports, hoveredAirport]);
+
+  const findNearestBlip = (clientX: number, clientY: number): ScreenBlip | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    let best: ScreenBlip | null = null;
+    let bestDist = 20;
+    for (const b of blipsRef.current) {
+      const d = Math.hypot(b.x - x, b.y - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    return best;
+  };
+
+  const findNearestAirport = (clientX: number, clientY: number): NearbyAirport | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    let best: NearbyAirport | null = null;
+    let bestDist = 16;
+    for (const a of airportsScreenRef.current) {
+      const d = Math.hypot(a.x - x, a.y - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = a.airport;
+      }
+    }
+    return best;
+  };
+
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const hit = findNearestBlip(e.clientX, e.clientY);
+    setSelectedIcao(hit ? hit.ac.icao : null);
+  };
+
+  const handleCanvasMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const hitAc = findNearestBlip(e.clientX, e.clientY);
+    setHoveredIcao(hitAc ? hitAc.ac.icao : null);
+    if (!hitAc) {
+      setHoveredAirport(findNearestAirport(e.clientX, e.clientY));
+    } else {
+      setHoveredAirport(null);
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const idx = RANGE_OPTIONS_NM.indexOf(rangeNm as (typeof RANGE_OPTIONS_NM)[number]);
+    const safeIdx = idx >= 0 ? idx : 2;
+    const nextIdx =
+      e.deltaY > 0
+        ? Math.min(RANGE_OPTIONS_NM.length - 1, safeIdx + 1)
+        : Math.max(0, safeIdx - 1);
+    setRangeNm(RANGE_OPTIONS_NM[nextIdx]);
+  };
+
+  const openManualCoords = () => {
+    setLatInput(rxPos ? rxPos.lat.toFixed(4) : '51.4700');
+    setLonInput(rxPos ? rxPos.lon.toFixed(4) : '-0.4543');
+    setEditingCoords(true);
+  };
+
+  const saveManualCoords = (e: React.FormEvent) => {
+    e.preventDefault();
+    const lat = Number.parseFloat(latInput);
+    const lon = Number.parseFloat(lonInput);
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      onSetManualLocation({ lat, lon });
+      setEditingCoords(false);
+    }
+  };
+
+  return (
+    <div className="radar-viewport" onWheel={handleWheel}>
+      <canvas
+        ref={canvasRef}
+        className="fill-canvas"
+        style={{ cursor: hoveredIcao || hoveredAirport ? 'pointer' : 'crosshair' }}
+        onClick={handleCanvasClick}
+        onMouseMove={handleCanvasMove}
+        onMouseLeave={() => {
+          setHoveredIcao(null);
+          setHoveredAirport(null);
+        }}
+      />
+
+      {/* Top-Left HUD: Receiver Location & Range Controls */}
+      <div className="radar-hud radar-hud-tl">
+        <div className="radar-hud-row">
+          <span className="radar-hud-label">RX</span>
+          <span className="mono radar-coord">
+            {rxPos
+              ? `${formatCoord(rxPos.lat, 'N', 'S')} ${formatCoord(rxPos.lon, 'E', 'W')}`
+              : geoStatus === 'locating'
+                ? 'Locating…'
+                : 'Location not set'}
+          </span>
+          <button
+            className="btn-tiny"
+            onClick={onRequestGeolocation}
+            disabled={geoStatus === 'locating'}
+            title="Use browser Geolocation API to center radar on your receiver"
+          >
+            {geoStatus === 'locating' ? '…' : 'Locate Me'}
+          </button>
+          <button
+            className="btn-tiny"
+            onClick={() => (editingCoords ? setEditingCoords(false) : openManualCoords())}
+          >
+            Set
+          </button>
+        </div>
+
+        {geoError && !rxPos && <div className="radar-geo-warn">{geoError}</div>}
+
+        {editingCoords && (
+          <form className="radar-coord-form" onSubmit={saveManualCoords}>
+            <input
+              type="text"
+              value={latInput}
+              onChange={(e) => setLatInput(e.target.value)}
+              placeholder="Lat (e.g. 51.47)"
+              aria-label="Receiver latitude"
+            />
+            <input
+              type="text"
+              value={lonInput}
+              onChange={(e) => setLonInput(e.target.value)}
+              placeholder="Lon (e.g. -0.45)"
+              aria-label="Receiver longitude"
+            />
+            <button type="submit" className="btn-tiny btn-play">
+              Save
+            </button>
+          </form>
+        )}
+
+        <div className="radar-hud-row">
+          <span className="radar-hud-label">RNG</span>
+          {RANGE_OPTIONS_NM.map((r) => (
+            <button
+              key={r}
+              className={`btn-tiny ${rangeNm === r ? 'btn-play' : ''}`}
+              onClick={() => setRangeNm(r)}
+            >
+              {unit === 'nm' ? r : Math.round(r * NM_TO_KM)}
+            </button>
+          ))}
+          <button
+            className="btn-tiny"
+            onClick={() => setUnit((u) => (u === 'nm' ? 'km' : 'nm'))}
+          >
+            {unit.toUpperCase()}
+          </button>
+          <button
+            className={`btn-tiny ${showAirports ? 'btn-play' : ''}`}
+            onClick={() => setShowAirports((s) => !s)}
+            title="Show or hide nearby airports from the local OurAirports database"
+          >
+            Airports
+          </button>
+        </div>
+      </div>
+
+      {/* Top-Right HUD: Selected Aircraft Target Card or Quick-Start prompt */}
+      {selectedAc ? (
+        <div className="radar-hud radar-hud-tr radar-target-card">
+          <div className="card-header">
+            <strong className="mono accent-text">
+              {selectedAc.callsign || selectedAc.icao}
+            </strong>
+            <button className="btn-tiny" onClick={() => setSelectedIcao(null)}>
+              ×
+            </button>
+          </div>
+          <div className="kv-row">
+            <span>ICAO / Cat</span>
+            <span className="mono">
+              {selectedAc.icao}
+              {selectedAc.category ? ` · ${selectedAc.category}` : ''}
+            </span>
+          </div>
+          <div className="kv-row">
+            <span>Altitude</span>
+            <span className="mono">
+              {selectedAc.altitudeFt !== null
+                ? `${selectedAc.altitudeFt.toLocaleString()} ft`
+                : '—'}
+              {selectedAc.verticalRateFpm !== null
+                ? ` (${selectedAc.verticalRateFpm >= 0 ? '+' : ''}${selectedAc.verticalRateFpm} fpm)`
+                : ''}
+            </span>
+          </div>
+          <div className="kv-row">
+            <span>Speed / HDG</span>
+            <span className="mono">
+              {selectedAc.groundSpeedKt !== null ? `${selectedAc.groundSpeedKt} kt` : '—'} ·{' '}
+              {selectedAc.headingDeg !== null ? `${selectedAc.headingDeg}°` : '—'}
+            </span>
+          </div>
+          {selectedMetrics && (
+            <div className="kv-row">
+              <span>Range / Brg</span>
+              <span className="mono">
+                {unit === 'nm'
+                  ? `${selectedMetrics.rangeNm.toFixed(1)} nm`
+                  : `${(selectedMetrics.rangeNm * NM_TO_KM).toFixed(1)} km`}{' '}
+                @ {Math.round(selectedMetrics.bearingDeg).toString().padStart(3, '0')}°
+              </span>
+            </div>
+          )}
+          <div className="kv-row">
+            <span>Position</span>
+            <span className="mono">
+              {selectedAc.lat !== null && selectedAc.lon !== null
+                ? `${selectedAc.lat.toFixed(4)}, ${selectedAc.lon.toFixed(4)}`
+                : '—'}
+            </span>
+          </div>
+          <div className="kv-row">
+            <span>Squawk / SNR</span>
+            <span className="mono">
+              {selectedAc.squawk ?? '—'} · +{selectedAc.snrDb.toFixed(1)} dB ({selectedAc.messages}{' '}
+              msgs)
+            </span>
+          </div>
+        </div>
+      ) : (
+        !adsbEnabled && (
+          <div className="radar-hud radar-hud-tr">
+            <button className="btn btn-primary" onClick={onQuickStartAdsb}>
+              Tune 1090 MHz &amp; Start ADS-B
+            </button>
+          </div>
+        )
+      )}
+
+      {/* Bottom-Left HUD: Altitude Legend */}
+      <div className="radar-hud radar-hud-bl radar-legend">
+        <span>
+          <i style={{ background: '#f59e0b' }} /> &lt;5k ft
+        </span>
+        <span>
+          <i style={{ background: '#34d399' }} /> 5–15k
+        </span>
+        <span>
+          <i style={{ background: '#38bdf8' }} /> 15–30k
+        </span>
+        <span>
+          <i style={{ background: '#a78bfa' }} /> &gt;30k ft
+        </span>
+      </div>
+
+      {/* Bottom-Right HUD: Live Target & Airport Count / Hover Airport Tooltip */}
+      <div className="radar-hud radar-hud-br">
+        {hoveredAirport ? (
+          <>
+            <strong className="mono accent-text">
+              {hoveredAirport.icao}
+              {hoveredAirport.iata ? ` / ${hoveredAirport.iata}` : ''} · {hoveredAirport.name}
+            </strong>
+            <span className="mono device-meta">
+              {unit === 'nm'
+                ? `${hoveredAirport.rangeNm.toFixed(1)} nm`
+                : `${(hoveredAirport.rangeNm * NM_TO_KM).toFixed(1)} km`}{' '}
+              @ {Math.round(hoveredAirport.bearingDeg).toString().padStart(3, '0')}° ·{' '}
+              {formatCoord(hoveredAirport.lat, 'N', 'S')}{' '}
+              {formatCoord(hoveredAirport.lon, 'E', 'W')}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="mono">
+              <strong className="accent-text">{plottedCount}</strong> plotted · {aircraft.length}{' '}
+              aircraft{showAirports ? ` · ${nearbyAirports.length} airports` : ''}
+            </span>
+            <span className="device-meta">Click blip to inspect · Scroll: Range</span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

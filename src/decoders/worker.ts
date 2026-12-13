@@ -1,3 +1,9 @@
+import { AdsbDissector } from './adsb/adsbDissector';
+import {
+  AdsbPhyScanner,
+  computeModeSCrc24,
+  modulateAdsbFrameU8,
+} from './adsb/adsbPhy';
 import { LoraProtocolDecoder } from './lora/loraDecoder';
 import { modulateLoraPacket } from './lora/loraModulator';
 import { cryptMeshtasticDefaultKey } from './lora/meshtasticDissector';
@@ -6,6 +12,8 @@ import type { IqBurstCapture, LoraDecoderConfig } from './types';
 
 const workerSelf = self as unknown as DedicatedWorkerGlobalScope;
 const loraDecoder = new LoraProtocolDecoder();
+const adsbDissector = new AdsbDissector();
+let lastAircraftPostMs = 0;
 
 let loraConfig: LoraDecoderConfig = {
   enabled: false,
@@ -128,6 +136,48 @@ async function buildLoopbackBurst(kind: 'meshtastic' | 'lorawan'): Promise<{
   };
 }
 
+function makeCrcFrame(data11: number[]): Uint8Array {
+  const frame = new Uint8Array(14);
+  for (let i = 0; i < 11; i++) frame[i] = data11[i] & 0xff;
+  const crc = computeModeSCrc24(frame, 11);
+  frame[11] = (crc >> 16) & 0xff;
+  frame[12] = (crc >> 8) & 0xff;
+  frame[13] = crc & 0xff;
+  return frame;
+}
+
+function runAdsbLoopbackTest(): void {
+  // Real-format Heathrow aircraft frames: ICAO 40093E (UK), Callsign BAW14K, Pos Even/Odd, Velocity
+  const testFrames = [
+    // TC4 Callsign "BAW14K  " (Heavy)
+    makeCrcFrame([0x8d, 0x40, 0x09, 0x3e, 0x25, 0x08, 0x15, 0xc3, 0x4e, 0x0b, 0x20]),
+    // TC11 Airborne Position Even (12,500 ft, London/Heathrow area)
+    makeCrcFrame([0x8d, 0x40, 0x09, 0x3e, 0x58, 0x43, 0x82, 0xe8, 0x70, 0xff, 0x1a]),
+    // TC11 Airborne Position Odd (12,500 ft, London/Heathrow area)
+    makeCrcFrame([0x8d, 0x40, 0x09, 0x3e, 0x58, 0x43, 0x86, 0xa8, 0xa3, 0x7f, 0x26]),
+    // TC19 Airborne Velocity (Ground speed ~340 kt Westbound, descending -1024 fpm)
+    makeCrcFrame([0x8d, 0x40, 0x09, 0x3e, 0x99, 0x05, 0x55, 0x00, 0x38, 0x40, 0x00]),
+  ];
+
+  const scanner = new AdsbPhyScanner();
+  scanner.configure(2_000_000, false, 3.0);
+  const now = Date.now();
+  const decoded = [];
+
+  for (let i = 0; i < testFrames.length; i++) {
+    const iq = modulateAdsbFrameU8(testFrames[i], 2_000_000, 80, 5);
+    const rx = scanner.processU8Iq(iq, now + i * 50);
+    for (const f of rx) {
+      decoded.push(adsbDissector.dissect(f));
+    }
+  }
+
+  if (decoded.length > 0) {
+    postOut({ type: 'packets', packets: decoded });
+    postOut({ type: 'adsbAircraft', aircraft: adsbDissector.getAircraftList() });
+  }
+}
+
 workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
   const msg = event.data;
 
@@ -136,7 +186,35 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'setRefPos') {
+    adsbDissector.setReferencePosition(msg.pos);
+    return;
+  }
+
+  if (msg.type === 'clearAdsb') {
+    adsbDissector.reset();
+    postOut({ type: 'adsbAircraft', aircraft: [] });
+    return;
+  }
+
+  if (msg.type === 'adsbFrames') {
+    const packets = msg.frames.map((f) => adsbDissector.dissect(f));
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+      const now = performance.now();
+      if (now - lastAircraftPostMs >= 200) {
+        lastAircraftPostMs = now;
+        postOut({ type: 'adsbAircraft', aircraft: adsbDissector.getAircraftList() });
+      }
+    }
+    return;
+  }
+
   if (msg.type === 'runLoopback') {
+    if (msg.kind === 'adsb') {
+      runAdsbLoopbackTest();
+      return;
+    }
     const t0 = performance.now();
     const { burst, tempConfig } = await buildLoopbackBurst(msg.kind);
     const { packets, diagnostic } = await loraDecoder.decodeBurstWithDiagnostics(burst, tempConfig);

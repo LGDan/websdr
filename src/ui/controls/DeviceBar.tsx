@@ -1,11 +1,15 @@
 import React from 'react';
 import { STANDARD_SAMPLE_RATES, type DeviceInfo, type DspTelemetry } from '../../types/sdr';
 
+export type MainViewMode = 'spectrum' | 'radar';
+
 interface DeviceBarProps {
   webUsbSupported: boolean;
   deviceInfo: DeviceInfo | null;
   isConnecting: boolean;
   demodPlaying: boolean;
+  viewMode: MainViewMode;
+  aircraftCount: number;
   sampleRateHz: number;
   telemetry: DspTelemetry;
   errorMessage: string | null;
@@ -13,6 +17,7 @@ interface DeviceBarProps {
   onConnectSynthetic: () => void;
   onDisconnect: () => void;
   onToggleDemodPlay: () => void;
+  onChangeViewMode: (mode: MainViewMode) => void;
   onChangeSampleRate: (rateHz: number) => void;
 }
 
@@ -26,6 +31,8 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   deviceInfo,
   isConnecting,
   demodPlaying,
+  viewMode,
+  aircraftCount,
   sampleRateHz,
   telemetry,
   errorMessage,
@@ -33,6 +40,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   onConnectSynthetic,
   onDisconnect,
   onToggleDemodPlay,
+  onChangeViewMode,
   onChangeSampleRate,
 }) => {
   const isConnected = deviceInfo !== null;
@@ -99,6 +107,26 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
             ))}
           </select>
         </label>
+
+        <div className="view-mode-switch" role="tablist" aria-label="Main display view">
+          <button
+            role="tab"
+            aria-selected={viewMode === 'spectrum'}
+            className={`view-mode-btn ${viewMode === 'spectrum' ? 'active' : ''}`}
+            onClick={() => onChangeViewMode('spectrum')}
+          >
+            Spectrum
+          </button>
+          <button
+            role="tab"
+            aria-selected={viewMode === 'radar'}
+            className={`view-mode-btn ${viewMode === 'radar' ? 'active' : ''}`}
+            onClick={() => onChangeViewMode('radar')}
+          >
+            Radar
+            {aircraftCount > 0 && <span className="tab-count">{aircraftCount}</span>}
+          </button>
+        </div>
       </div>
 
       <div className="device-status">

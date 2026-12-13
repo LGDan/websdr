@@ -49,6 +49,9 @@ function makeBaseConfig(overrides: Partial<DspPipelineConfig> = {}): DspPipeline
     loraDecoderEnabled: false,
     loraBandwidthHz: 125_000,
     loraBurstThresholdDb: 7,
+    adsbDecoderEnabled: false,
+    adsbIncludeDf11: false,
+    adsbMinSnrDb: 3.5,
     ...overrides,
   };
 }

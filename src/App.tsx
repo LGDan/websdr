@@ -5,8 +5,12 @@ import type {
   DecoderWorkerOutbound,
 } from './decoders/protocol';
 import type {
+  ActiveDecoderId,
+  AdsbAircraftState,
+  AdsbDecoderConfig,
   BurstDiagnostic,
   DecodedPacket,
+  GeoPoint,
   IqBurstCapture,
   LoraDecoderConfig,
   LoraProfileId,
@@ -37,13 +41,14 @@ import type {
 } from './types/sdr';
 import { AudioPanel } from './ui/controls/AudioPanel';
 import { DecoderPanel } from './ui/controls/DecoderPanel';
-import { DeviceBar } from './ui/controls/DeviceBar';
+import { DeviceBar, type MainViewMode } from './ui/controls/DeviceBar';
 import { DisplayPanel } from './ui/controls/DisplayPanel';
 import { FrequencyPanel } from './ui/controls/FrequencyPanel';
 import { GainPanel } from './ui/controls/GainPanel';
 import { MonitorPanel } from './ui/controls/MonitorPanel';
 import { PacketConsole } from './ui/controls/PacketConsole';
 import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
+import { AdsbRadarView } from './ui/radar/AdsbRadarView';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
 
 type SidebarTab = 'audio' | 'monitor' | 'rf' | 'decoders';
@@ -119,8 +124,34 @@ const INITIAL_LORA_CONFIG: LoraDecoderConfig = {
   syncWordFilter: null,
 };
 
+const INITIAL_ADSB_CONFIG: AdsbDecoderConfig = {
+  enabled: false,
+  includeDf11: false,
+  minSnrDb: 3.5,
+};
+
 const MONITOR_STORAGE_KEY = 'websdr.monitor.v1';
+const RX_LOCATION_STORAGE_KEY = 'websdr.rxLocation.v1';
 const MAX_SAVED_BURSTS = 12;
+
+function loadSavedRxLocation(): GeoPoint | null {
+  try {
+    const raw = localStorage.getItem(RX_LOCATION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GeoPoint>;
+    if (
+      typeof parsed.lat === 'number' &&
+      typeof parsed.lon === 'number' &&
+      Number.isFinite(parsed.lat) &&
+      Number.isFinite(parsed.lon)
+    ) {
+      return { lat: parsed.lat, lon: parsed.lon };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function loadSavedMonitorState(): { channels: MonitorChannel[]; config: MonitorConfig } {
   try {
@@ -163,7 +194,13 @@ export const App: React.FC = () => {
   const allModes = useMemo(() => defaultDemodulatorRegistry.listModes(), []);
   const initialMonitor = useMemo(() => loadSavedMonitorState(), []);
 
+  const [viewMode, setViewMode] = useState<MainViewMode>('spectrum');
   const [activeTab, setActiveTab] = useState<SidebarTab>('audio');
+  const [rxPos, setRxPos] = useState<GeoPoint | null>(() => loadSavedRxLocation());
+  const [geoStatus, setGeoStatus] = useState<'idle' | 'locating' | 'ready' | 'error'>(() =>
+    loadSavedRxLocation() ? 'ready' : 'idle',
+  );
+  const [geoError, setGeoError] = useState<string | null>(null);
   const [radio, setRadio] = useState<RadioConfig>(INITIAL_RADIO);
   const [display, setDisplay] = useState<DisplayConfig>(INITIAL_DISPLAY);
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null);
@@ -181,9 +218,12 @@ export const App: React.FC = () => {
   const [activeMonitorId, setActiveMonitorId] = useState<string | null>(null);
   const [pinMode, setPinMode] = useState(false);
 
-  // LoRa 868 MHz Protocol Decoder state
+  // Protocol Decoder state (ADS-B 1090 + LoRa 868)
+  const [activeDecoder, setActiveDecoder] = useState<ActiveDecoderId>('adsb');
   const [loraConfig, setLoraConfig] = useState<LoraDecoderConfig>(INITIAL_LORA_CONFIG);
+  const [adsbConfig, setAdsbConfig] = useState<AdsbDecoderConfig>(INITIAL_ADSB_CONFIG);
   const [decodedPackets, setDecodedPackets] = useState<DecodedPacket[]>([]);
+  const [adsbAircraft, setAdsbAircraft] = useState<AdsbAircraftState[]>([]);
   const [burstLogs, setBurstLogs] = useState<BurstDiagnostic[]>([]);
   const [lastBurstId, setLastBurstId] = useState<string | null>(null);
   const [burstsDetected, setBurstsDetected] = useState(0);
@@ -209,6 +249,10 @@ export const App: React.FC = () => {
   monitorConfigRef.current = monitorConfig;
   const loraConfigRef = useRef(loraConfig);
   loraConfigRef.current = loraConfig;
+  const adsbConfigRef = useRef(adsbConfig);
+  adsbConfigRef.current = adsbConfig;
+  const rxPosRef = useRef(rxPos);
+  rxPosRef.current = rxPos;
 
   // Persist monitor channels & threshold settings
   useEffect(() => {
@@ -260,8 +304,10 @@ export const App: React.FC = () => {
     decoderWorker.onmessage = (event: MessageEvent<DecoderWorkerOutbound>) => {
       const msg = event.data;
       if (msg.type === 'packets' && msg.packets.length > 0) {
-        setDecodedPackets((prev) => [...msg.packets, ...prev].slice(0, 200));
+        setDecodedPackets((prev) => [...msg.packets, ...prev].slice(0, 250));
         setConsoleOpen(true);
+      } else if (msg.type === 'adsbAircraft') {
+        setAdsbAircraft(msg.aircraft);
       } else if (msg.type === 'burstEvaluated') {
         setBurstLogs((prev) => [msg.diagnostic, ...prev].slice(0, 50));
       }
@@ -271,6 +317,12 @@ export const App: React.FC = () => {
       type: 'config',
       lora: loraConfigRef.current,
     } satisfies DecoderWorkerInbound);
+    if (rxPosRef.current) {
+      decoderWorker.postMessage({
+        type: 'setRefPos',
+        pos: rxPosRef.current,
+      } satisfies DecoderWorkerInbound);
+    }
 
     const worker = new Worker(new URL('./dsp/worker.ts', import.meta.url), { type: 'module' });
     workerRef.current = worker;
@@ -346,6 +398,11 @@ export const App: React.FC = () => {
         decoderWorker.postMessage({ type: 'burst', burst } satisfies DecoderWorkerInbound, [
           burst.iq.buffer,
         ]);
+      } else if (msg.type === 'adsbFrames' && msg.frames.length > 0) {
+        decoderWorker.postMessage({
+          type: 'adsbFrames',
+          frames: msg.frames,
+        } satisfies DecoderWorkerInbound);
       } else if (msg.type === 'telemetry') {
         setTelemetry(msg.telemetry);
       } else if (msg.type === 'rnnoiseStatus') {
@@ -357,6 +414,7 @@ export const App: React.FC = () => {
     const r = radioRef.current;
     const d = displayRef.current;
     const l = loraConfigRef.current;
+    const a = adsbConfigRef.current;
     worker.postMessage({
       type: 'init',
       config: {
@@ -385,6 +443,9 @@ export const App: React.FC = () => {
         loraDecoderEnabled: l.enabled,
         loraBandwidthHz: l.bandwidthHz,
         loraBurstThresholdDb: l.burstThresholdDb,
+        adsbDecoderEnabled: a.enabled,
+        adsbIncludeDf11: a.includeDf11,
+        adsbMinSnrDb: a.minSnrDb,
       },
     } satisfies DspWorkerInbound);
 
@@ -1064,13 +1125,117 @@ export const App: React.FC = () => {
     [postToDecoder, postToWorker],
   );
 
-  const handleRunLoraLoopback = useCallback(
-    (kind: 'meshtastic' | 'lorawan') => {
+  const handleSetManualLocation = useCallback(
+    (pos: GeoPoint) => {
+      setRxPos(pos);
+      setGeoStatus('ready');
+      setGeoError(null);
+      try {
+        localStorage.setItem(RX_LOCATION_STORAGE_KEY, JSON.stringify(pos));
+      } catch {
+        // Ignore storage errors
+      }
+      postToDecoder({ type: 'setRefPos', pos });
+    },
+    [postToDecoder],
+  );
+
+  const handleRequestGeolocation = useCallback(() => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGeoStatus('error');
+      setGeoError('Browser Geolocation API unavailable — use Set to enter coordinates.');
+      return;
+    }
+    setGeoStatus('locating');
+    setGeoError(null);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        handleSetManualLocation({
+          lat: Number(position.coords.latitude.toFixed(5)),
+          lon: Number(position.coords.longitude.toFixed(5)),
+        });
+      },
+      (err) => {
+        setGeoStatus('error');
+        setGeoError(err.message || 'Location permission denied — click Set to enter manually.');
+      },
+      { enableHighAccuracy: false, timeout: 10_000, maximumAge: 300_000 },
+    );
+  }, [handleSetManualLocation]);
+
+  const handleRunLoopback = useCallback(
+    (kind: 'meshtastic' | 'lorawan' | 'adsb') => {
       setConsoleOpen(true);
       postToDecoder({ type: 'runLoopback', kind });
     },
     [postToDecoder],
   );
+
+  const handleUpdateAdsbConfig = useCallback(
+    (partial: Partial<AdsbDecoderConfig>) => {
+      setAdsbConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: {
+            adsbDecoderEnabled: next.enabled,
+            adsbIncludeDf11: next.includeDf11,
+            adsbMinSnrDb: next.minSnrDb,
+          },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleTuneAdsb1090 = useCallback(async () => {
+    setErrorMessage(null);
+    const targetFreq = 1_090_000_000;
+    const targetRate = 2_000_000;
+
+    try {
+      let actualRate = targetRate;
+      if (sourceRef.current) {
+        actualRate = await sourceRef.current.setSampleRate(targetRate);
+        await sourceRef.current.setCenterFrequency(targetFreq);
+      }
+
+      // Pause audio demodulation so 1090 MHz pulse static doesn't blast speakers
+      if (radioRef.current.demodPlaying) {
+        await audioRef.current?.suspend();
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: targetFreq,
+        vfoOffsetHz: 0,
+        sampleRateHz: actualRate,
+        demodPlaying: false,
+      }));
+      setLoraConfig((prev) => ({ ...prev, enabled: false }));
+      setAdsbConfig((prev) => ({ ...prev, enabled: true }));
+      setConsoleOpen(true);
+      setClearSignal((n) => n + 1);
+
+      postToWorker({
+        type: 'config',
+        partial: {
+          centerFreqHz: targetFreq,
+          vfoOffsetHz: 0,
+          sampleRateHz: actualRate,
+          demodPlaying: false,
+          loraDecoderEnabled: false,
+          adsbDecoderEnabled: true,
+          adsbIncludeDf11: adsbConfigRef.current.includeDf11,
+          adsbMinSnrDb: adsbConfigRef.current.minSnrDb,
+        },
+      });
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    }
+  }, [postToWorker]);
 
   const handleExportBurst = useCallback((burstId: string) => {
     const burst = savedBurstsRef.current.get(burstId);
@@ -1139,6 +1304,8 @@ export const App: React.FC = () => {
         deviceInfo={deviceInfo}
         isConnecting={isConnecting}
         demodPlaying={radio.demodPlaying}
+        viewMode={viewMode}
+        aircraftCount={adsbAircraft.length}
         sampleRateHz={radio.sampleRateHz}
         telemetry={telemetry}
         errorMessage={errorMessage}
@@ -1146,47 +1313,65 @@ export const App: React.FC = () => {
         onConnectSynthetic={() => void handleConnectSynthetic()}
         onDisconnect={() => void disconnectCurrent()}
         onToggleDemodPlay={() => void handleToggleDemodPlay()}
+        onChangeViewMode={setViewMode}
         onChangeSampleRate={(rate) => void handleChangeSampleRate(rate)}
       />
 
       <main className="workspace-grid">
         <section className="visual-column">
           <div className="waterfall-flex-wrap">
-            <SpectrumWaterfall
-              centerFreqHz={radio.centerFreqHz}
-              vfoOffsetHz={radio.vfoOffsetHz}
-              sampleRateHz={radio.sampleRateHz}
-              bandwidthHz={
-                loraConfig.enabled && activeTab === 'decoders'
-                  ? loraConfig.bandwidthHz
-                  : radio.bandwidthHz
-              }
-              modeMeta={activeModeMeta}
-              display={display}
-              monitorChannels={monitorChannels}
-              monitorConfig={monitorConfig}
-              activeMonitorId={activeMonitorId}
-              pinMode={pinMode}
-              latestSpectrumRef={latestSpectrumRef}
-              spectrumVersionRef={spectrumVersionRef}
-              clearSignal={clearSignal}
-              onTuneVfoOffset={handleTuneVfoOffset}
-              onChangeBandwidth={handleChangeBandwidth}
-              onChangeZoomPan={handleChangeZoomPan}
-              onAddMonitorAtFreq={handleAddMonitorAtFreq}
-            />
+            {viewMode === 'radar' ? (
+              <AdsbRadarView
+                aircraft={adsbAircraft}
+                rxPos={rxPos}
+                geoStatus={geoStatus}
+                geoError={geoError}
+                adsbEnabled={adsbConfig.enabled}
+                onRequestGeolocation={handleRequestGeolocation}
+                onSetManualLocation={handleSetManualLocation}
+                onQuickStartAdsb={() => void handleTuneAdsb1090()}
+              />
+            ) : (
+              <SpectrumWaterfall
+                centerFreqHz={radio.centerFreqHz}
+                vfoOffsetHz={radio.vfoOffsetHz}
+                sampleRateHz={radio.sampleRateHz}
+                bandwidthHz={
+                  loraConfig.enabled && activeTab === 'decoders'
+                    ? loraConfig.bandwidthHz
+                    : radio.bandwidthHz
+                }
+                modeMeta={activeModeMeta}
+                display={display}
+                monitorChannels={monitorChannels}
+                monitorConfig={monitorConfig}
+                activeMonitorId={activeMonitorId}
+                pinMode={pinMode}
+                latestSpectrumRef={latestSpectrumRef}
+                spectrumVersionRef={spectrumVersionRef}
+                clearSignal={clearSignal}
+                onTuneVfoOffset={handleTuneVfoOffset}
+                onChangeBandwidth={handleChangeBandwidth}
+                onChangeZoomPan={handleChangeZoomPan}
+                onAddMonitorAtFreq={handleAddMonitorAtFreq}
+              />
+            )}
           </div>
 
           {consoleOpen && (
             <PacketConsole
               packets={decodedPackets}
+              aircraft={adsbAircraft}
               burstLogs={burstLogs}
               burstsDetected={burstsDetected}
-              decoderEnabled={loraConfig.enabled}
+              loraEnabled={loraConfig.enabled}
+              adsbEnabled={adsbConfig.enabled}
               onClearPackets={() => {
                 setDecodedPackets([]);
+                setAdsbAircraft([]);
                 setBurstLogs([]);
                 setBurstsDetected(0);
+                postToDecoder({ type: 'clearAdsb' });
               }}
               onExportBurst={handleExportBurst}
               hasSavedBurst={(id) => savedBurstsRef.current.has(id)}
@@ -1250,7 +1435,7 @@ export const App: React.FC = () => {
               onClick={() => setActiveTab('decoders')}
             >
               Decoders
-              {loraConfig.enabled && <span className="tab-dot live" />}
+              {(loraConfig.enabled || adsbConfig.enabled) && <span className="tab-dot live" />}
               {decodedPackets.length > 0 && (
                 <span className="tab-count">{decodedPackets.length}</span>
               )}
@@ -1347,14 +1532,26 @@ export const App: React.FC = () => {
 
             {activeTab === 'decoders' && (
               <DecoderPanel
-                config={loraConfig}
+                activeDecoder={activeDecoder}
+                sampleRateHz={radio.sampleRateHz}
+                loraConfig={loraConfig}
+                adsbConfig={adsbConfig}
                 burstsDetected={burstsDetected}
-                packetsDecoded={decodedPackets.length}
+                loraPacketsDecoded={
+                  decodedPackets.filter((p) => p.protocol !== 'adsb').length
+                }
+                adsbFramesDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'adsb').length
+                }
+                aircraftCount={adsbAircraft.length}
                 hasLastBurst={lastBurstId !== null && savedBurstsRef.current.has(lastBurstId)}
                 consoleOpen={consoleOpen}
-                onUpdateConfig={handleUpdateLoraConfig}
+                onSelectDecoder={setActiveDecoder}
+                onUpdateLoraConfig={handleUpdateLoraConfig}
+                onUpdateAdsbConfig={handleUpdateAdsbConfig}
                 onApplyEu868Preset={(p) => void handleApplyEu868Preset(p)}
-                onRunLoopback={handleRunLoraLoopback}
+                onTuneAdsb1090={() => void handleTuneAdsb1090()}
+                onRunLoopback={handleRunLoopback}
                 onExportLastBurst={() => {
                   if (lastBurstId) handleExportBurst(lastBurstId);
                 }}

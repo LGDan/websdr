@@ -30,7 +30,50 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type DecodedProtocolKind = 'meshtastic' | 'lorawan' | 'lora';
+export type ActiveDecoderId = 'lora' | 'adsb';
+
+export interface AdsbDecoderConfig {
+  enabled: boolean;
+  includeDf11: boolean;
+  minSnrDb: number;
+}
+
+export interface AdsbRawFrame {
+  timestampMs: number;
+  bytes: Uint8Array; // 14 bytes (DF17/DF18) or 7 bytes (DF11)
+  snrDb: number;
+}
+
+export interface GeoPoint {
+  lat: number;
+  lon: number;
+}
+
+export interface AdsbTrailPoint {
+  lat: number;
+  lon: number;
+  altitudeFt: number | null;
+  ts: number;
+}
+
+export interface AdsbAircraftState {
+  icao: string;
+  callsign: string | null;
+  category: string | null;
+  altitudeFt: number | null;
+  groundSpeedKt: number | null;
+  headingDeg: number | null;
+  verticalRateFpm: number | null;
+  lat: number | null;
+  lon: number | null;
+  squawk: string | null;
+  snrDb: number;
+  messages: number;
+  lastSeenMs: number;
+  trail: AdsbTrailPoint[];
+}
+
+export type DecodedProtocolKind = 'meshtastic' | 'lorawan' | 'lora' | 'adsb';
 
 export interface BurstDiagnostic {
   burstId: string;
@@ -49,6 +92,8 @@ export interface DecodedPacket {
   timestampMs: number;
   freqHz: number;
   protocol: DecodedProtocolKind;
+  /** Human-readable PHY tag e.g. "SF11/250k · 4/5" or "DF17 · TC11" */
+  phyLabel?: string;
   sf: LoraSpreadFactor;
   bandwidthHz: number;
   codingRate: string; // e.g., "4/5"
@@ -58,7 +103,7 @@ export interface DecodedPacket {
   crcValid: boolean | null; // null when header indicates no CRC
   payloadHex: string;
   payloadBytes: number[];
-  sourceLabel: string; // DevAddr or Meshtastic Node ID
+  sourceLabel: string; // DevAddr, Meshtastic Node ID, or ADS-B ICAO hex
   summary: string;
   details: Record<string, string | number | boolean | null>;
   /** Optional saved burst reference ID for export/replay */

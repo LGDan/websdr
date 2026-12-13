@@ -138,6 +138,13 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         );
       }
 
+      if (result.adsbFrames.length > 0) {
+        postOutbound({
+          type: 'adsbFrames',
+          frames: result.adsbFrames,
+        });
+      }
+
       if (now - lastTelemetryPostMs >= TELEMETRY_MIN_INTERVAL_MS) {
         lastTelemetryPostMs = now;
         postOutbound({
