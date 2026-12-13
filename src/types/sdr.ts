@@ -84,6 +84,22 @@ export interface DspTelemetry {
   demodImplemented: boolean;
 }
 
+export interface MonitorChannel {
+  id: string;
+  label: string;
+  freqHz: number;
+  mode: DemodulationMode;
+  bandwidthHz: number;
+  enabled: boolean;
+}
+
+export interface MonitorConfig {
+  enabled: boolean;
+  thresholdDb: number;
+  hangTimeMs: number;
+  syncModeAndBandwidth: boolean;
+}
+
 export const STANDARD_SAMPLE_RATES = [
   250_000,
   1_024_000,

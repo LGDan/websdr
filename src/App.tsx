@@ -3,6 +3,10 @@ import { SdrAudioEngine } from './audio/audioEngine';
 import { defaultDemodulatorRegistry } from './dsp/demodulators/registry';
 import type { DspWorkerInbound, DspWorkerOutbound } from './dsp/protocol';
 import type { IQSource } from './sdr/iqSource';
+import {
+  MonitorScannerEngine,
+  type MonitorChannelReading,
+} from './sdr/monitorScanner';
 import { R820T_GAINS_TENTHS_DB } from './sdr/rtl2832u/r820t';
 import { WebUsbRtlSdrSource } from './sdr/rtl2832u/rtlSdrSource';
 import { SyntheticIqSource } from './sdr/sources/syntheticSource';
@@ -13,6 +17,8 @@ import type {
   DirectSamplingMode,
   DisplayConfig,
   DspTelemetry,
+  MonitorChannel,
+  MonitorConfig,
   RadioConfig,
 } from './types/sdr';
 import { AudioPanel } from './ui/controls/AudioPanel';
@@ -20,6 +26,7 @@ import { DeviceBar } from './ui/controls/DeviceBar';
 import { DisplayPanel } from './ui/controls/DisplayPanel';
 import { FrequencyPanel } from './ui/controls/FrequencyPanel';
 import { GainPanel } from './ui/controls/GainPanel';
+import { MonitorPanel } from './ui/controls/MonitorPanel';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
 
 const INITIAL_RADIO: RadioConfig = {
@@ -69,9 +76,36 @@ const INITIAL_TELEMETRY: DspTelemetry = {
   demodImplemented: true,
 };
 
+const INITIAL_MONITOR_CONFIG: MonitorConfig = {
+  enabled: false,
+  thresholdDb: -60,
+  hangTimeMs: 1200,
+  syncModeAndBandwidth: true,
+};
+
+const MONITOR_STORAGE_KEY = 'websdr.monitor.v1';
+
+function loadSavedMonitorState(): { channels: MonitorChannel[]; config: MonitorConfig } {
+  try {
+    const raw = localStorage.getItem(MONITOR_STORAGE_KEY);
+    if (!raw) return { channels: [], config: INITIAL_MONITOR_CONFIG };
+    const parsed = JSON.parse(raw) as {
+      channels?: MonitorChannel[];
+      config?: Partial<MonitorConfig>;
+    };
+    return {
+      channels: Array.isArray(parsed.channels) ? parsed.channels : [],
+      config: { ...INITIAL_MONITOR_CONFIG, ...(parsed.config ?? {}), enabled: false },
+    };
+  } catch {
+    return { channels: [], config: INITIAL_MONITOR_CONFIG };
+  }
+}
+
 export const App: React.FC = () => {
   const webUsbSupported = useMemo(() => WebUsbRtlSdrSource.isWebUsbSupported(), []);
   const allModes = useMemo(() => defaultDemodulatorRegistry.listModes(), []);
+  const initialMonitor = useMemo(() => loadSavedMonitorState(), []);
 
   const [radio, setRadio] = useState<RadioConfig>(INITIAL_RADIO);
   const [display, setDisplay] = useState<DisplayConfig>(INITIAL_DISPLAY);
@@ -81,9 +115,18 @@ export const App: React.FC = () => {
   const [telemetry, setTelemetry] = useState<DspTelemetry>(INITIAL_TELEMETRY);
   const [clearSignal, setClearSignal] = useState(0);
 
+  // Auto-Monitor / multi-channel scanner state
+  const [monitorChannels, setMonitorChannels] = useState<MonitorChannel[]>(initialMonitor.channels);
+  const [monitorConfig, setMonitorConfig] = useState<MonitorConfig>(initialMonitor.config);
+  const [monitorReadings, setMonitorReadings] = useState<Record<string, MonitorChannelReading>>({});
+  const [activeMonitorId, setActiveMonitorId] = useState<string | null>(null);
+  const [pinMode, setPinMode] = useState(false);
+
   const sourceRef = useRef<IQSource | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const audioRef = useRef<SdrAudioEngine | null>(null);
+  const scannerRef = useRef(new MonitorScannerEngine());
+  const lastMonitorUiMsRef = useRef(0);
   const latestSpectrumRef = useRef<Float32Array | null>(null);
   const spectrumVersionRef = useRef<number>(0);
 
@@ -91,6 +134,22 @@ export const App: React.FC = () => {
   radioRef.current = radio;
   const displayRef = useRef(display);
   displayRef.current = display;
+  const monitorChannelsRef = useRef(monitorChannels);
+  monitorChannelsRef.current = monitorChannels;
+  const monitorConfigRef = useRef(monitorConfig);
+  monitorConfigRef.current = monitorConfig;
+
+  // Persist monitor channels & threshold settings
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        MONITOR_STORAGE_KEY,
+        JSON.stringify({ channels: monitorChannels, config: monitorConfig }),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [monitorChannels, monitorConfig]);
 
   const activeModeMeta = useMemo(
     () => defaultDemodulatorRegistry.getMetadata(radio.mode),
@@ -120,6 +179,51 @@ export const App: React.FC = () => {
       if (msg.type === 'spectrum') {
         latestSpectrumRef.current = msg.bins;
         spectrumVersionRef.current++;
+
+        // Evaluate all pinned monitor points directly against the live FFT frame
+        const channels = monitorChannelsRef.current;
+        if (channels.length > 0) {
+          const r = radioRef.current;
+          const mCfg = monitorConfigRef.current;
+          const now = performance.now();
+          const evalRes = scannerRef.current.evaluate(
+            msg.bins,
+            r.centerFreqHz,
+            msg.sampleRateHz,
+            now,
+            channels,
+            mCfg,
+          );
+
+          if (evalRes.jumpToChannel) {
+            const target = evalRes.jumpToChannel;
+            const nextOffset = Math.round(target.freqHz - r.centerFreqHz);
+            const nextMode = mCfg.syncModeAndBandwidth ? target.mode : r.mode;
+            const nextBw = mCfg.syncModeAndBandwidth ? target.bandwidthHz : r.bandwidthHz;
+
+            setRadio((prev) => ({
+              ...prev,
+              vfoOffsetHz: nextOffset,
+              mode: nextMode,
+              bandwidthHz: nextBw,
+            }));
+            worker.postMessage({
+              type: 'config',
+              partial: {
+                vfoOffsetHz: nextOffset,
+                mode: nextMode,
+                bandwidthHz: nextBw,
+              },
+            } satisfies DspWorkerInbound);
+            setActiveMonitorId(evalRes.activeChannelId);
+            setMonitorReadings(evalRes.readings);
+            lastMonitorUiMsRef.current = now;
+          } else if (now - lastMonitorUiMsRef.current >= 100) {
+            lastMonitorUiMsRef.current = now;
+            setActiveMonitorId(evalRes.activeChannelId);
+            setMonitorReadings(evalRes.readings);
+          }
+        }
       } else if (msg.type === 'audio') {
         if (radioRef.current.demodPlaying) {
           audio.pushSamples(msg.samples);
@@ -555,6 +659,118 @@ export const App: React.FC = () => {
     postToWorker({ type: 'resetNoiseProfile' });
   }, [postToWorker]);
 
+  // ---------------------------------------------------------------------------
+  // Auto-Monitor / Multi-Channel Scanner Handlers
+  // ---------------------------------------------------------------------------
+
+  const handleAddMonitorAtFreq = useCallback((freqHz: number) => {
+    const r = radioRef.current;
+    setMonitorChannels((prev) => {
+      const nextNum = prev.length + 1;
+      const newCh: MonitorChannel = {
+        id: `mon-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        label: `M${nextNum}`,
+        freqHz: Math.round(freqHz),
+        mode: r.mode,
+        bandwidthHz: r.bandwidthHz,
+        enabled: true,
+      };
+      return [...prev, newCh];
+    });
+  }, []);
+
+  const handlePinCurrentVfo = useCallback(() => {
+    const r = radioRef.current;
+    handleAddMonitorAtFreq(r.centerFreqHz + r.vfoOffsetHz);
+  }, [handleAddMonitorAtFreq]);
+
+  const handleUpdateMonitorConfig = useCallback((partial: Partial<MonitorConfig>) => {
+    setMonitorConfig((prev) => {
+      const next = { ...prev, ...partial };
+      if (!next.enabled) {
+        scannerRef.current.reset();
+        setActiveMonitorId(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleJumpToMonitorChannel = useCallback(
+    async (ch: MonitorChannel) => {
+      if (monitorConfigRef.current.syncModeAndBandwidth) {
+        setRadio((prev) => ({ ...prev, mode: ch.mode, bandwidthHz: ch.bandwidthHz }));
+        postToWorker({
+          type: 'config',
+          partial: { mode: ch.mode, bandwidthHz: ch.bandwidthHz },
+        });
+      }
+      await handleSetTunedFrequency(ch.freqHz);
+    },
+    [handleSetTunedFrequency, postToWorker],
+  );
+
+  const handleCenterOnMonitorChannels = useCallback(async () => {
+    const enabled = monitorChannelsRef.current.filter((c) => c.enabled);
+    if (enabled.length === 0) return;
+    let minF = Infinity;
+    let maxF = -Infinity;
+    for (const c of enabled) {
+      if (c.freqHz < minF) minF = c.freqHz;
+      if (c.freqHz > maxF) maxF = c.freqHz;
+    }
+    const midFreq = Math.round((minF + maxF) / 2);
+    const spanNeeded = maxF - minF;
+    const currentFs = radioRef.current.sampleRateHz;
+    if (spanNeeded > currentFs * 0.92) {
+      setErrorMessage(
+        `Monitored channels span ${(spanNeeded / 1_000_000).toFixed(2)} MHz, wider than current ${(currentFs / 1_000_000).toFixed(2)} MSPS bandwidth. Increase Sample Rate to monitor all simultaneously.`,
+      );
+    } else {
+      setErrorMessage(null);
+    }
+
+    try {
+      if (sourceRef.current) {
+        await sourceRef.current.setCenterFrequency(midFreq);
+      }
+      const firstOffset = Math.round(enabled[0].freqHz - midFreq);
+      const clampedOffset = Math.max(
+        -currentFs * 0.48,
+        Math.min(currentFs * 0.48, firstOffset),
+      );
+      audioRef.current?.clearBuffer();
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: midFreq,
+        vfoOffsetHz: clampedOffset,
+      }));
+      postToWorker({ type: 'config', partial: { vfoOffsetHz: clampedOffset } });
+      setClearSignal((n) => n + 1);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    }
+  }, [postToWorker]);
+
+  const handleToggleMonitorChannelEnabled = useCallback((id: string, enabled: boolean) => {
+    setMonitorChannels((prev) => prev.map((c) => (c.id === id ? { ...c, enabled } : c)));
+  }, []);
+
+  const handleRenameMonitorChannel = useCallback((id: string, label: string) => {
+    setMonitorChannels((prev) => prev.map((c) => (c.id === id ? { ...c, label } : c)));
+  }, []);
+
+  const handleRemoveMonitorChannel = useCallback((id: string) => {
+    setMonitorChannels((prev) => prev.filter((c) => c.id !== id));
+  }, []);
+
+  const handleClearAllMonitorChannels = useCallback(() => {
+    setMonitorChannels([]);
+    setMonitorReadings({});
+    setActiveMonitorId(null);
+    scannerRef.current.reset();
+    setMonitorConfig((prev) => ({ ...prev, enabled: false }));
+  }, []);
+
   return (
     <div className="app-shell">
       <DeviceBar
@@ -581,12 +797,17 @@ export const App: React.FC = () => {
             bandwidthHz={radio.bandwidthHz}
             modeMeta={activeModeMeta}
             display={display}
+            monitorChannels={monitorChannels}
+            monitorConfig={monitorConfig}
+            activeMonitorId={activeMonitorId}
+            pinMode={pinMode}
             latestSpectrumRef={latestSpectrumRef}
             spectrumVersionRef={spectrumVersionRef}
             clearSignal={clearSignal}
             onTuneVfoOffset={handleTuneVfoOffset}
             onChangeBandwidth={handleChangeBandwidth}
             onChangeZoomPan={handleChangeZoomPan}
+            onAddMonitorAtFreq={handleAddMonitorAtFreq}
           />
         </section>
 
@@ -624,6 +845,23 @@ export const App: React.FC = () => {
             onToggleDenoise={handleToggleDenoise}
             onChangeDenoiseStrength={handleChangeDenoiseStrength}
             onResetNoiseProfile={handleResetNoiseProfile}
+          />
+
+          <MonitorPanel
+            channels={monitorChannels}
+            config={monitorConfig}
+            readings={monitorReadings}
+            activeChannelId={activeMonitorId}
+            pinMode={pinMode}
+            onUpdateConfig={handleUpdateMonitorConfig}
+            onTogglePinMode={() => setPinMode((p) => !p)}
+            onPinCurrentVfo={handlePinCurrentVfo}
+            onCenterOnChannels={() => void handleCenterOnMonitorChannels()}
+            onClearAll={handleClearAllMonitorChannels}
+            onJumpToChannel={(ch) => void handleJumpToMonitorChannel(ch)}
+            onToggleChannelEnabled={handleToggleMonitorChannelEnabled}
+            onRenameChannel={handleRenameMonitorChannel}
+            onRemoveChannel={handleRemoveMonitorChannel}
           />
 
           <GainPanel

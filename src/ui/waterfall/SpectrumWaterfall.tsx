@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { DemodulatorMetadata, DisplayConfig } from '../../types/sdr';
+import type {
+  DemodulatorMetadata,
+  DisplayConfig,
+  MonitorChannel,
+  MonitorConfig,
+} from '../../types/sdr';
 import { WaterfallGlRenderer } from './waterfallGL';
 
 export interface SpectrumWaterfallProps {
@@ -9,12 +14,17 @@ export interface SpectrumWaterfallProps {
   bandwidthHz: number;
   modeMeta: DemodulatorMetadata;
   display: DisplayConfig;
+  monitorChannels: readonly MonitorChannel[];
+  monitorConfig: MonitorConfig;
+  activeMonitorId: string | null;
+  pinMode: boolean;
   latestSpectrumRef: React.MutableRefObject<Float32Array | null>;
   spectrumVersionRef: React.MutableRefObject<number>;
   clearSignal: number;
   onTuneVfoOffset: (offsetHz: number) => void;
   onChangeBandwidth: (bwHz: number) => void;
   onChangeZoomPan: (zoom: number, panNormalized: number) => void;
+  onAddMonitorAtFreq: (freqHz: number) => void;
 }
 
 type DragMode = 'none' | 'vfo' | 'pan' | 'bw-left' | 'bw-right';
@@ -66,12 +76,17 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   bandwidthHz,
   modeMeta,
   display,
+  monitorChannels,
+  monitorConfig,
+  activeMonitorId,
+  pinMode,
   latestSpectrumRef,
   spectrumVersionRef,
   clearSignal,
   onTuneVfoOffset,
   onChangeBandwidth,
   onChangeZoomPan,
+  onAddMonitorAtFreq,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -101,6 +116,9 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     bandwidthHz,
     modeMeta,
     display,
+    monitorChannels,
+    monitorConfig,
+    activeMonitorId,
   });
   stateRef.current = {
     centerFreqHz,
@@ -109,6 +127,9 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     bandwidthHz,
     modeMeta,
     display,
+    monitorChannels,
+    monitorConfig,
+    activeMonitorId,
   };
 
   // Initialize WebGL2 waterfall renderer once
@@ -170,7 +191,17 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     const draw = () => {
       resizeCanvases();
       const s = stateRef.current;
-      const { display: disp, centerFreqHz: cf, vfoOffsetHz: vfo, sampleRateHz: fs, bandwidthHz: bw, modeMeta: meta } = s;
+      const {
+        display: disp,
+        centerFreqHz: cf,
+        vfoOffsetHz: vfo,
+        sampleRateHz: fs,
+        bandwidthHz: bw,
+        modeMeta: meta,
+        monitorChannels: monChannels,
+        monitorConfig: monCfg,
+        activeMonitorId: activeMonId,
+      } = s;
 
       const viewSpan = 1 / Math.max(1, disp.zoom);
       const pan = clampPan(disp.panNormalized, disp.zoom);
@@ -382,6 +413,79 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             ctx.lineTo(vfoX, plotH);
             ctx.stroke();
           }
+
+          // Monitor Threshold horizontal dashed line
+          if (monCfg.enabled || monChannels.length > 0) {
+            const thNorm = (monCfg.thresholdDb - disp.minDb) / dbRange;
+            if (thNorm >= 0 && thNorm <= 1) {
+              const thY = plotH - thNorm * plotH;
+              ctx.save();
+              ctx.setLineDash([5 * dpr, 4 * dpr]);
+              ctx.strokeStyle = monCfg.enabled
+                ? 'rgba(52, 211, 153, 0.85)'
+                : 'rgba(251, 191, 36, 0.45)';
+              ctx.lineWidth = Math.max(1, 1.2 * dpr);
+              ctx.beginPath();
+              ctx.moveTo(0, thY);
+              ctx.lineTo(w, thY);
+              ctx.stroke();
+              ctx.restore();
+
+              ctx.fillStyle = monCfg.enabled ? '#34d399' : 'rgba(251, 191, 36, 0.72)';
+              ctx.textAlign = 'right';
+              ctx.fillText(
+                `MON ${monCfg.thresholdDb} dB`,
+                w - 8 * dpr,
+                Math.max(12 * dpr, thY - 4 * dpr),
+              );
+              ctx.textAlign = 'left';
+            }
+          }
+
+          // Monitor channel vertical pins & label tags
+          for (const ch of monChannels) {
+            const chOffset = ch.freqHz - cf;
+            if (Math.abs(chOffset) > fs * 0.5) continue;
+            const chX = offsetToX(chOffset, w);
+            if (chX < -10 || chX > w + 10) continue;
+
+            const isActive = ch.id === activeMonId;
+            ctx.save();
+            if (!isActive) {
+              ctx.setLineDash([3 * dpr, 3 * dpr]);
+            }
+            ctx.strokeStyle = !ch.enabled
+              ? 'rgba(148, 163, 184, 0.35)'
+              : isActive
+                ? '#34d399'
+                : 'rgba(251, 191, 36, 0.85)';
+            ctx.lineWidth = isActive ? Math.max(2, 2 * dpr) : Math.max(1, dpr);
+            ctx.beginPath();
+            ctx.moveTo(chX, 0);
+            ctx.lineTo(chX, plotH);
+            ctx.stroke();
+            ctx.restore();
+
+            // Compact top tag pill
+            const tagText = ch.label;
+            const padX = 5 * dpr;
+            const textW = ctx.measureText(tagText).width;
+            const pillW = textW + padX * 2;
+            const pillH = 15 * dpr;
+            const pillX = Math.max(2 * dpr, Math.min(w - pillW - 2 * dpr, chX - pillW / 2));
+            const pillY = 4 * dpr;
+
+            ctx.fillStyle = !ch.enabled
+              ? 'rgba(30, 41, 59, 0.85)'
+              : isActive
+                ? 'rgba(16, 185, 129, 0.92)'
+                : 'rgba(217, 119, 6, 0.88)';
+            ctx.fillRect(pillX, pillY, pillW, pillH);
+            ctx.fillStyle = isActive ? '#052e16' : '#f8fafc';
+            ctx.textAlign = 'center';
+            ctx.fillText(tagText, pillX + pillW / 2, pillY + 11 * dpr);
+            ctx.textAlign = 'left';
+          }
         }
       }
 
@@ -394,6 +498,28 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
           const h = wfOverlay.height;
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           ctx.clearRect(0, 0, w, h);
+
+          // Monitor channel lines down the waterfall
+          for (const ch of monChannels) {
+            const chOffset = ch.freqHz - cf;
+            if (Math.abs(chOffset) > fs * 0.5) continue;
+            const chX = offsetToX(chOffset, w);
+            if (chX < -2 || chX > w + 2) continue;
+            const isActive = ch.id === activeMonId;
+            ctx.save();
+            if (!isActive) ctx.setLineDash([4 * dpr, 4 * dpr]);
+            ctx.strokeStyle = !ch.enabled
+              ? 'rgba(148, 163, 184, 0.25)'
+              : isActive
+                ? 'rgba(52, 211, 153, 0.9)'
+                : 'rgba(251, 191, 36, 0.5)';
+            ctx.lineWidth = isActive ? Math.max(1.8, 1.8 * dpr) : Math.max(1, dpr);
+            ctx.beginPath();
+            ctx.moveTo(chX, 0);
+            ctx.lineTo(chX, h);
+            ctx.stroke();
+            ctx.restore();
+          }
 
           const pbLeft = offsetToX(lowHz, w);
           const pbRight = offsetToX(highHz, w);
@@ -468,7 +594,16 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button === 2) return;
+    // Right-click, Alt+Click, or active Pin Mode drops a Monitor Point at clicked frequency
+    if (e.button === 2 || e.altKey || (pinMode && e.button === 0 && !e.shiftKey)) {
+      e.preventDefault();
+      const { offsetHz } = xToOffsetHz(e.clientX);
+      const halfFs = sampleRateHz * 0.49;
+      const clampedOffset = Math.round(Math.max(-halfFs, Math.min(halfFs, offsetHz)));
+      onAddMonitorAtFreq(centerFreqHz + clampedOffset);
+      return;
+    }
+
     const target = e.shiftKey || e.button === 1 ? 'pan' : detectHitTarget(e.clientX);
     dragRef.current = {
       mode: target,
@@ -553,8 +688,9 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   return (
     <div
       ref={containerRef}
-      className="waterfall-container"
-      style={{ cursor: cursorStyle }}
+      className={`waterfall-container ${pinMode ? 'pin-mode' : ''}`}
+      style={{ cursor: pinMode ? 'cell' : cursorStyle }}
+      onContextMenu={(e) => e.preventDefault()}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -572,7 +708,9 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
           </div>
         )}
         <div className="interaction-hint">
-          Click/Drag: Tune · Edge Drag: Bandwidth · Scroll: Zoom ({display.zoom.toFixed(1)}×) · Shift+Drag: Pan
+          {pinMode
+            ? 'PIN MODE ACTIVE: Click anywhere to add a monitor point'
+            : `Click/Drag: Tune · Right-Click / Alt+Click: Pin Monitor · Edge Drag: BW · Scroll: Zoom (${display.zoom.toFixed(1)}×)`}
         </div>
       </div>
 
