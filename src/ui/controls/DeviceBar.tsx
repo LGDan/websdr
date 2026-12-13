@@ -1,0 +1,131 @@
+import React from 'react';
+import { STANDARD_SAMPLE_RATES, type DeviceInfo, type DspTelemetry } from '../../types/sdr';
+
+interface DeviceBarProps {
+  webUsbSupported: boolean;
+  deviceInfo: DeviceInfo | null;
+  isConnecting: boolean;
+  demodPlaying: boolean;
+  sampleRateHz: number;
+  telemetry: DspTelemetry;
+  errorMessage: string | null;
+  onConnectWebUsb: () => void;
+  onConnectSynthetic: () => void;
+  onDisconnect: () => void;
+  onToggleDemodPlay: () => void;
+  onChangeSampleRate: (rateHz: number) => void;
+}
+
+function formatSampleRate(hz: number): string {
+  if (hz >= 1_000_000) return `${(hz / 1_000_000).toFixed(3).replace(/\.?0+$/, '')} MSPS`;
+  return `${Math.round(hz / 1_000)} kSPS`;
+}
+
+export const DeviceBar: React.FC<DeviceBarProps> = ({
+  webUsbSupported,
+  deviceInfo,
+  isConnecting,
+  demodPlaying,
+  sampleRateHz,
+  telemetry,
+  errorMessage,
+  onConnectWebUsb,
+  onConnectSynthetic,
+  onDisconnect,
+  onToggleDemodPlay,
+  onChangeSampleRate,
+}) => {
+  const isConnected = deviceInfo !== null;
+
+  return (
+    <header className="device-bar">
+      <div className="brand-group">
+        <div className={`status-dot ${isConnected ? 'active' : ''}`} />
+        <div className="brand-title">
+          <strong>WebSDR</strong>
+          <span className="brand-sub">RTL-SDR WebUSB Receiver</span>
+        </div>
+      </div>
+
+      <div className="device-actions">
+        {!isConnected ? (
+          <>
+            <button
+              className="btn btn-primary"
+              disabled={!webUsbSupported || isConnecting}
+              onClick={onConnectWebUsb}
+              title={
+                webUsbSupported
+                  ? 'Select and connect your RTL-SDR Blog V3 dongle via WebUSB'
+                  : 'WebUSB requires Chrome, Edge, Brave, or Arc on https:// or localhost'
+              }
+            >
+              {isConnecting ? 'Connecting…' : 'Connect RTL-SDR (WebUSB)'}
+            </button>
+            <button
+              className="btn btn-secondary"
+              disabled={isConnecting}
+              onClick={onConnectSynthetic}
+              title="Run with simulated RF carriers to test waterfall, zoom, contrast, and tuning without hardware"
+            >
+              Start Demo Simulator
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="btn btn-danger" onClick={onDisconnect}>
+              Disconnect
+            </button>
+            <button
+              className={`btn ${demodPlaying ? 'btn-stop-lg' : 'btn-play-lg'}`}
+              onClick={onToggleDemodPlay}
+              title="Play or stop audio demodulation independently of the waterfall"
+            >
+              {demodPlaying ? '■ Stop Audio' : '▶ Play Audio'}
+            </button>
+          </>
+        )}
+
+        <label className="inline-control">
+          <span>Sample Rate</span>
+          <select
+            value={sampleRateHz}
+            onChange={(e) => onChangeSampleRate(Number(e.target.value))}
+          >
+            {STANDARD_SAMPLE_RATES.map((rate) => (
+              <option key={rate} value={rate}>
+                {formatSampleRate(rate)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="device-status">
+        {deviceInfo ? (
+          <>
+            <span className="badge badge-live">{deviceInfo.source === 'webusb' ? 'USB LIVE' : 'SIMULATOR'}</span>
+            <span className="device-meta" title={`${deviceInfo.name} — ${deviceInfo.tunerName}`}>
+              {deviceInfo.tunerName}
+            </span>
+            {telemetry.samplesPerSecond > 0 && (
+              <span className="mono-pill">
+                {(telemetry.samplesPerSecond / 1_000_000).toFixed(2)} MSPS
+              </span>
+            )}
+          </>
+        ) : (
+          <span className="device-meta">
+            {webUsbSupported ? 'No dongle connected' : 'WebUSB unavailable in this browser'}
+          </span>
+        )}
+      </div>
+
+      {errorMessage && (
+        <div className="error-strip" role="alert">
+          {errorMessage}
+        </div>
+      )}
+    </header>
+  );
+};

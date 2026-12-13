@@ -1,0 +1,586 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { DemodulatorMetadata, DisplayConfig } from '../../types/sdr';
+import { WaterfallGlRenderer } from './waterfallGL';
+
+export interface SpectrumWaterfallProps {
+  centerFreqHz: number;
+  vfoOffsetHz: number;
+  sampleRateHz: number;
+  bandwidthHz: number;
+  modeMeta: DemodulatorMetadata;
+  display: DisplayConfig;
+  latestSpectrumRef: React.MutableRefObject<Float32Array | null>;
+  spectrumVersionRef: React.MutableRefObject<number>;
+  clearSignal: number;
+  onTuneVfoOffset: (offsetHz: number) => void;
+  onChangeBandwidth: (bwHz: number) => void;
+  onChangeZoomPan: (zoom: number, panNormalized: number) => void;
+}
+
+type DragMode = 'none' | 'vfo' | 'pan' | 'bw-left' | 'bw-right';
+
+function formatFreqTick(freqHz: number, spanHz: number): string {
+  if (spanHz < 50_000) {
+    return `${(freqHz / 1_000_000).toFixed(4)} MHz`;
+  }
+  if (spanHz < 500_000) {
+    return `${(freqHz / 1_000_000).toFixed(3)} MHz`;
+  }
+  return `${(freqHz / 1_000_000).toFixed(2)} MHz`;
+}
+
+function chooseNiceStep(rawStepHz: number): number {
+  const pow10 = Math.pow(10, Math.floor(Math.log10(Math.max(1, rawStepHz))));
+  const frac = rawStepHz / pow10;
+  if (frac <= 1) return pow10;
+  if (frac <= 2) return 2 * pow10;
+  if (frac <= 2.5) return 2.5 * pow10;
+  if (frac <= 5) return 5 * pow10;
+  return 10 * pow10;
+}
+
+function getPassbandBoundsHz(
+  vfoOffsetHz: number,
+  bandwidthHz: number,
+  sideband: DemodulatorMetadata['sideband'],
+): { lowHz: number; highHz: number } {
+  if (sideband === 'upper') {
+    return { lowHz: vfoOffsetHz, highHz: vfoOffsetHz + bandwidthHz };
+  }
+  if (sideband === 'lower') {
+    return { lowHz: vfoOffsetHz - bandwidthHz, highHz: vfoOffsetHz };
+  }
+  return { lowHz: vfoOffsetHz - bandwidthHz / 2, highHz: vfoOffsetHz + bandwidthHz / 2 };
+}
+
+function clampPan(pan: number, zoom: number): number {
+  const halfSpan = 0.5 / zoom;
+  const maxPan = Math.max(0, 0.5 - halfSpan);
+  return Math.max(-maxPan, Math.min(maxPan, pan));
+}
+
+export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
+  centerFreqHz,
+  vfoOffsetHz,
+  sampleRateHz,
+  bandwidthHz,
+  modeMeta,
+  display,
+  latestSpectrumRef,
+  spectrumVersionRef,
+  clearSignal,
+  onTuneVfoOffset,
+  onChangeBandwidth,
+  onChangeZoomPan,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const waterfallOverlayRef = useRef<HTMLCanvasElement | null>(null);
+
+  const rendererRef = useRef<WaterfallGlRenderer | null>(null);
+  const peakHoldRef = useRef<Float32Array | null>(null);
+  const lastConsumedVersionRef = useRef<number>(-1);
+  const frameSkipCounterRef = useRef<number>(0);
+
+  const [hoverInfo, setHoverInfo] = useState<{ freqHz: number; db: number | null; x: number } | null>(null);
+  const [cursorStyle, setCursorStyle] = useState<string>('crosshair');
+  const [glError, setGlError] = useState<string | null>(null);
+
+  const dragRef = useRef<{
+    mode: DragMode;
+    startX: number;
+    startPan: number;
+  }>({ mode: 'none', startX: 0, startPan: 0 });
+
+  // Keep latest props in a ref so the 60 FPS rAF loop never tears down/rebuilds
+  const stateRef = useRef({
+    centerFreqHz,
+    vfoOffsetHz,
+    sampleRateHz,
+    bandwidthHz,
+    modeMeta,
+    display,
+  });
+  stateRef.current = {
+    centerFreqHz,
+    vfoOffsetHz,
+    sampleRateHz,
+    bandwidthHz,
+    modeMeta,
+    display,
+  };
+
+  // Initialize WebGL2 waterfall renderer once
+  useEffect(() => {
+    const canvas = waterfallCanvasRef.current;
+    if (!canvas) return;
+    try {
+      const renderer = new WaterfallGlRenderer(canvas, display.fftSize, 512);
+      renderer.setColormap(display.colormap);
+      rendererRef.current = renderer;
+      setGlError(null);
+      return () => {
+        renderer.dispose();
+        rendererRef.current = null;
+      };
+    } catch (err) {
+      setGlError(err instanceof Error ? err.message : 'WebGL2 initialization failed');
+      return undefined;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Update colormap when changed
+  useEffect(() => {
+    rendererRef.current?.setColormap(display.colormap);
+  }, [display.colormap]);
+
+  // Clear waterfall & peak hold when requested (e.g., center frequency jump / clear button)
+  useEffect(() => {
+    rendererRef.current?.clear();
+    peakHoldRef.current = null;
+  }, [clearSignal]);
+
+  // Reset peak hold when toggled off or FFT size changes
+  useEffect(() => {
+    if (!display.showPeakHold) {
+      peakHoldRef.current = null;
+    }
+  }, [display.showPeakHold, display.fftSize]);
+
+  // Main 60 FPS render loop for spectrum + GPU waterfall + passband overlay
+  useEffect(() => {
+    let rafId = 0;
+
+    const resizeCanvases = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      for (const c of [spectrumCanvasRef.current, waterfallCanvasRef.current, waterfallOverlayRef.current]) {
+        if (!c) continue;
+        const rect = c.getBoundingClientRect();
+        const targetW = Math.max(1, Math.round(rect.width * dpr));
+        const targetH = Math.max(1, Math.round(rect.height * dpr));
+        if (c.width !== targetW || c.height !== targetH) {
+          c.width = targetW;
+          c.height = targetH;
+        }
+      }
+    };
+
+    const draw = () => {
+      resizeCanvases();
+      const s = stateRef.current;
+      const { display: disp, centerFreqHz: cf, vfoOffsetHz: vfo, sampleRateHz: fs, bandwidthHz: bw, modeMeta: meta } = s;
+
+      const viewSpan = 1 / Math.max(1, disp.zoom);
+      const pan = clampPan(disp.panNormalized, disp.zoom);
+      const viewStart = 0.5 + pan - viewSpan * 0.5;
+      const viewEnd = viewStart + viewSpan;
+
+      const latestBins = latestSpectrumRef.current;
+      const currentVersion = spectrumVersionRef.current;
+
+      // Push new FFT row into WebGL2 waterfall ring buffer
+      if (latestBins && currentVersion !== lastConsumedVersionRef.current) {
+        lastConsumedVersionRef.current = currentVersion;
+        frameSkipCounterRef.current++;
+        if (frameSkipCounterRef.current >= Math.max(1, disp.waterfallSpeed)) {
+          frameSkipCounterRef.current = 0;
+          rendererRef.current?.pushRow(latestBins);
+        }
+
+        if (disp.showPeakHold) {
+          if (!peakHoldRef.current || peakHoldRef.current.length !== latestBins.length) {
+            peakHoldRef.current = new Float32Array(latestBins);
+          } else {
+            const peak = peakHoldRef.current;
+            for (let i = 0; i < latestBins.length; i++) {
+              if (latestBins[i] > peak[i]) peak[i] = latestBins[i];
+            }
+          }
+        }
+      }
+
+      // 1. Render GPU Waterfall
+      rendererRef.current?.render({
+        minDb: disp.minDb,
+        maxDb: disp.maxDb,
+        viewStart,
+        viewSpan,
+      });
+
+      // Helper: offsetHz (-fs/2..+fs/2) -> canvas X px
+      const offsetToX = (offsetHz: number, widthPx: number): number => {
+        const u = offsetHz / fs + 0.5;
+        return ((u - viewStart) / viewSpan) * widthPx;
+      };
+
+      const { lowHz, highHz } = getPassbandBoundsHz(vfo, bw, meta.sideband);
+
+      // 2. Render Spectrum + Axis (Canvas 2D)
+      const specCanvas = spectrumCanvasRef.current;
+      if (specCanvas) {
+        const ctx = specCanvas.getContext('2d');
+        if (ctx) {
+          const w = specCanvas.width;
+          const h = specCanvas.height;
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const axisHeight = Math.round(24 * dpr);
+          const plotH = Math.max(10, h - axisHeight);
+
+          ctx.fillStyle = '#090d16';
+          ctx.fillRect(0, 0, w, h);
+
+          // Horizontal dB grid lines
+          const dbRange = Math.max(1, disp.maxDb - disp.minDb);
+          const dbStep = dbRange > 80 ? 20 : dbRange > 40 ? 10 : 5;
+          const firstDb = Math.ceil(disp.minDb / dbStep) * dbStep;
+
+          ctx.font = `${Math.round(10 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.lineWidth = Math.max(1, dpr * 0.75);
+
+          for (let db = firstDb; db <= disp.maxDb; db += dbStep) {
+            const y = plotH - ((db - disp.minDb) / dbRange) * plotH;
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(w, y);
+            ctx.stroke();
+
+            ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
+            ctx.fillText(`${db} dB`, 6 * dpr, Math.max(11 * dpr, y - 3 * dpr));
+          }
+
+          // Vertical frequency grid lines + bottom frequency axis
+          const visStartHz = cf + (viewStart - 0.5) * fs;
+          const visEndHz = cf + (viewEnd - 0.5) * fs;
+          const visSpanHz = visEndHz - visStartHz;
+          const approxTicks = Math.max(4, Math.floor(w / (110 * dpr)));
+          const tickStep = chooseNiceStep(visSpanHz / approxTicks);
+          const firstTick = Math.ceil(visStartHz / tickStep) * tickStep;
+
+          ctx.fillStyle = '#0d1322';
+          ctx.fillRect(0, plotH, w, axisHeight);
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+          ctx.beginPath();
+          ctx.moveTo(0, plotH);
+          ctx.lineTo(w, plotH);
+          ctx.stroke();
+
+          ctx.textAlign = 'center';
+          for (let f = firstTick; f <= visEndHz; f += tickStep) {
+            const x = offsetToX(f - cf, w);
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+            ctx.beginPath();
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, plotH);
+            ctx.stroke();
+
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+            ctx.beginPath();
+            ctx.moveTo(x, plotH);
+            ctx.lineTo(x, plotH + 5 * dpr);
+            ctx.stroke();
+
+            ctx.fillStyle = '#cbd5e1';
+            ctx.fillText(formatFreqTick(f, visSpanHz), x, plotH + 17 * dpr);
+          }
+          ctx.textAlign = 'left';
+
+          // Center DC marker (subtle dashed vertical line)
+          const centerX = offsetToX(0, w);
+          if (centerX >= 0 && centerX <= w) {
+            ctx.save();
+            ctx.setLineDash([3 * dpr, 4 * dpr]);
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+            ctx.beginPath();
+            ctx.moveTo(centerX, 0);
+            ctx.lineTo(centerX, plotH);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Shaded VFO passband filter region
+          const pbLeft = offsetToX(lowHz, w);
+          const pbRight = offsetToX(highHz, w);
+          const vfoX = offsetToX(vfo, w);
+
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+          ctx.fillRect(pbLeft, 0, Math.max(2 * dpr, pbRight - pbLeft), plotH);
+
+          // Passband draggable edge highlights
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+          ctx.lineWidth = Math.max(1, dpr);
+          ctx.beginPath();
+          ctx.moveTo(pbLeft, 0);
+          ctx.lineTo(pbLeft, plotH);
+          ctx.moveTo(pbRight, 0);
+          ctx.lineTo(pbRight, plotH);
+          ctx.stroke();
+
+          // Live FFT trace
+          if (latestBins && latestBins.length > 0) {
+            const n = latestBins.length;
+            const binStart = Math.max(0, Math.floor(viewStart * (n - 1)));
+            const binEnd = Math.min(n - 1, Math.ceil(viewEnd * (n - 1)));
+
+            // Optional peak hold trace
+            if (disp.showPeakHold && peakHoldRef.current && peakHoldRef.current.length === n) {
+              const peak = peakHoldRef.current;
+              ctx.beginPath();
+              for (let i = binStart; i <= binEnd; i++) {
+                const u = i / (n - 1);
+                const x = ((u - viewStart) / viewSpan) * w;
+                const normY = Math.max(0, Math.min(1, (peak[i] - disp.minDb) / dbRange));
+                const y = plotH - normY * plotH;
+                if (i === binStart) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+              }
+              ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+              ctx.lineWidth = Math.max(1, dpr);
+              ctx.stroke();
+            }
+
+            // Filled spectrum curve
+            ctx.beginPath();
+            let firstX = 0;
+            let lastX = w;
+            for (let i = binStart; i <= binEnd; i++) {
+              const u = i / (n - 1);
+              const x = ((u - viewStart) / viewSpan) * w;
+              const normY = Math.max(0, Math.min(1, (latestBins[i] - disp.minDb) / dbRange));
+              const y = plotH - normY * plotH;
+              if (i === binStart) {
+                firstX = x;
+                ctx.moveTo(x, y);
+              } else {
+                ctx.lineTo(x, y);
+              }
+              lastX = x;
+            }
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = Math.max(1.2, 1.3 * dpr);
+            ctx.stroke();
+
+            // Subtle area fill under trace
+            ctx.lineTo(lastX, plotH);
+            ctx.lineTo(firstX, plotH);
+            ctx.closePath();
+            const grad = ctx.createLinearGradient(0, 0, 0, plotH);
+            grad.addColorStop(0, 'rgba(56, 189, 248, 0.30)');
+            grad.addColorStop(1, 'rgba(56, 189, 248, 0.02)');
+            ctx.fillStyle = grad;
+            ctx.fill();
+          }
+
+          // VFO center tune hairline (red-orange)
+          if (vfoX >= -2 && vfoX <= w + 2) {
+            ctx.strokeStyle = '#f97316';
+            ctx.lineWidth = Math.max(1.5, 1.5 * dpr);
+            ctx.beginPath();
+            ctx.moveTo(vfoX, 0);
+            ctx.lineTo(vfoX, plotH);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // 3. Render Waterfall VFO & Passband Overlay
+      const wfOverlay = waterfallOverlayRef.current;
+      if (wfOverlay) {
+        const ctx = wfOverlay.getContext('2d');
+        if (ctx) {
+          const w = wfOverlay.width;
+          const h = wfOverlay.height;
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          ctx.clearRect(0, 0, w, h);
+
+          const pbLeft = offsetToX(lowHz, w);
+          const pbRight = offsetToX(highHz, w);
+          const vfoX = offsetToX(vfo, w);
+
+          // Subtle top passband bracket + faint edge guides over waterfall
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+          ctx.fillRect(pbLeft, 0, Math.max(2 * dpr, pbRight - pbLeft), 12 * dpr);
+
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
+          ctx.lineWidth = Math.max(1, dpr);
+          ctx.beginPath();
+          ctx.moveTo(pbLeft, 0);
+          ctx.lineTo(pbLeft, h);
+          ctx.moveTo(pbRight, 0);
+          ctx.lineTo(pbRight, h);
+          ctx.stroke();
+
+          if (vfoX >= -2 && vfoX <= w + 2) {
+            ctx.strokeStyle = 'rgba(249, 115, 22, 0.85)';
+            ctx.lineWidth = Math.max(1.2, 1.2 * dpr);
+            ctx.beginPath();
+            ctx.moveTo(vfoX, 0);
+            ctx.lineTo(vfoX, h);
+            ctx.stroke();
+          }
+        }
+      }
+
+      rafId = requestAnimationFrame(draw);
+    };
+
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [latestSpectrumRef, spectrumVersionRef]);
+
+  // ---------------------------------------------------------------------------
+  // Pointer & Wheel Interactions (Click-to-Tune, Bandwidth Drag, Zoom, Pan)
+  // ---------------------------------------------------------------------------
+
+  const xToOffsetHz = (clientX: number): { offsetHz: number; u: number; width: number; localX: number } => {
+    const rect = containerRef.current!.getBoundingClientRect();
+    const localX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+    const viewSpan = 1 / Math.max(1, display.zoom);
+    const pan = clampPan(display.panNormalized, display.zoom);
+    const viewStart = 0.5 + pan - viewSpan * 0.5;
+    const u = viewStart + (localX / Math.max(1, rect.width)) * viewSpan;
+    const offsetHz = (u - 0.5) * sampleRateHz;
+    return { offsetHz, u, width: rect.width, localX };
+  };
+
+  const detectHitTarget = (clientX: number): DragMode => {
+    const rect = containerRef.current!.getBoundingClientRect();
+    const localX = clientX - rect.left;
+    const viewSpan = 1 / Math.max(1, display.zoom);
+    const pan = clampPan(display.panNormalized, display.zoom);
+    const viewStart = 0.5 + pan - viewSpan * 0.5;
+
+    const toPx = (hz: number) => ((hz / sampleRateHz + 0.5 - viewStart) / viewSpan) * rect.width;
+    const { lowHz, highHz } = getPassbandBoundsHz(vfoOffsetHz, bandwidthHz, modeMeta.sideband);
+    const leftPx = toPx(lowHz);
+    const rightPx = toPx(highHz);
+    const edgeTol = 7;
+
+    if (Math.abs(localX - leftPx) <= edgeTol && modeMeta.sideband !== 'upper') {
+      return 'bw-left';
+    }
+    if (Math.abs(localX - rightPx) <= edgeTol && modeMeta.sideband !== 'lower') {
+      return 'bw-right';
+    }
+    return 'vfo';
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button === 2) return;
+    const target = e.shiftKey || e.button === 1 ? 'pan' : detectHitTarget(e.clientX);
+    dragRef.current = {
+      mode: target,
+      startX: e.clientX,
+      startPan: display.panNormalized,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (target === 'vfo') {
+      const { offsetHz } = xToOffsetHz(e.clientX);
+      const halfFs = sampleRateHz * 0.49;
+      onTuneVfoOffset(Math.round(Math.max(-halfFs, Math.min(halfFs, offsetHz))));
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const { offsetHz, u, width, localX } = xToOffsetHz(e.clientX);
+
+    // Compute hover readout
+    const bins = latestSpectrumRef.current;
+    let db: number | null = null;
+    if (bins && bins.length > 0 && u >= 0 && u <= 1) {
+      const idx = Math.max(0, Math.min(bins.length - 1, Math.round(u * (bins.length - 1))));
+      db = bins[idx];
+    }
+    setHoverInfo({ freqHz: centerFreqHz + offsetHz, db, x: localX });
+
+    const drag = dragRef.current;
+    if (drag.mode === 'none') {
+      const hit = detectHitTarget(e.clientX);
+      setCursorStyle(hit === 'bw-left' || hit === 'bw-right' ? 'ew-resize' : 'crosshair');
+      return;
+    }
+
+    if (drag.mode === 'pan') {
+      const dx = e.clientX - drag.startX;
+      const viewSpan = 1 / Math.max(1, display.zoom);
+      const nextPan = clampPan(drag.startPan - (dx / Math.max(1, width)) * viewSpan, display.zoom);
+      onChangeZoomPan(display.zoom, nextPan);
+    } else if (drag.mode === 'vfo') {
+      const halfFs = sampleRateHz * 0.49;
+      onTuneVfoOffset(Math.round(Math.max(-halfFs, Math.min(halfFs, offsetHz))));
+    } else if (drag.mode === 'bw-left' || drag.mode === 'bw-right') {
+      let newBw = bandwidthHz;
+      if (modeMeta.sideband === 'symmetric') {
+        newBw = Math.abs(offsetHz - vfoOffsetHz) * 2;
+      } else if (modeMeta.sideband === 'upper') {
+        newBw = Math.max(0, offsetHz - vfoOffsetHz);
+      } else {
+        newBw = Math.max(0, vfoOffsetHz - offsetHz);
+      }
+      const clamped = Math.round(
+        Math.max(modeMeta.minBandwidthHz, Math.min(modeMeta.maxBandwidthHz, newBw)),
+      );
+      onChangeBandwidth(clamped);
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current.mode !== 'none') {
+      dragRef.current.mode = 'none';
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const { u, localX, width } = xToOffsetHz(e.clientX);
+    const factor = e.deltaY < 0 ? 1.25 : 0.8;
+    const nextZoom = Math.max(1, Math.min(32, Number((display.zoom * factor).toFixed(2))));
+
+    // Keep frequency under the mouse cursor stationary while zooming
+    const nextSpan = 1 / nextZoom;
+    const fracX = localX / Math.max(1, width);
+    const nextViewStart = u - fracX * nextSpan;
+    const nextPan = clampPan(nextViewStart + nextSpan * 0.5 - 0.5, nextZoom);
+    onChangeZoomPan(nextZoom, nextPan);
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="waterfall-container"
+      style={{ cursor: cursorStyle }}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerLeave={() => {
+        if (dragRef.current.mode === 'none') setHoverInfo(null);
+      }}
+      onWheel={handleWheel}
+    >
+      <div className="spectrum-pane">
+        <canvas ref={spectrumCanvasRef} className="fill-canvas" />
+        {hoverInfo && (
+          <div className="hover-readout">
+            <span>{(hoverInfo.freqHz / 1_000_000).toFixed(6)} MHz</span>
+            {hoverInfo.db !== null && <span>{hoverInfo.db.toFixed(1)} dBFS</span>}
+          </div>
+        )}
+        <div className="interaction-hint">
+          Click/Drag: Tune · Edge Drag: Bandwidth · Scroll: Zoom ({display.zoom.toFixed(1)}×) · Shift+Drag: Pan
+        </div>
+      </div>
+
+      <div className="waterfall-pane">
+        <canvas ref={waterfallCanvasRef} className="fill-canvas" />
+        <canvas ref={waterfallOverlayRef} className="fill-canvas overlay-canvas" />
+        {glError && <div className="gl-error-banner">WebGL2 error: {glError}</div>}
+      </div>
+    </div>
+  );
+};

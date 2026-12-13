@@ -1,0 +1,370 @@
+import type { AudioAgcSpeed, DemodulationMode, DspTelemetry } from '../types/sdr';
+import { AudioAgc, SpectralDenoiser, SquelchGate } from './audioPost';
+import { ChannelDecimator } from './decimator';
+import { defaultDemodulatorRegistry, type DemodulatorRegistry } from './demodulators/registry';
+import type { Demodulator } from './demodulators/types';
+import { ComplexFft } from './fft';
+import { ComplexNco } from './nco';
+
+export interface DspPipelineConfig {
+  sampleRateHz: number;
+  audioSampleRateHz: number;
+  fftSize: number;
+  fftSmoothing: number;
+  dcRemoval: boolean;
+  vfoOffsetHz: number;
+  mode: DemodulationMode;
+  bandwidthHz: number;
+  demodPlaying: boolean;
+  squelchEnabled: boolean;
+  squelchDb: number;
+  audioAgc: AudioAgcSpeed;
+  denoiseEnabled: boolean;
+  denoiseStrength: number;
+}
+
+export interface DspProcessResult {
+  spectrumDb: Float32Array | null;
+  audioSamples: Float32Array | null;
+  telemetry: DspTelemetry;
+}
+
+/** Precomputed uint8 [0..255] -> float32 [-1..+1] lookup table. */
+const U8_TO_F32_LUT = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  U8_TO_F32_LUT[i] = (i - 127.5) / 127.5;
+}
+
+/**
+ * Core framework-agnostic DSP engine.
+ * Runs inside the Dedicated DSP Web Worker (or directly in Vitest unit tests).
+ */
+export class DspPipeline {
+  private readonly registry: DemodulatorRegistry;
+  private config: DspPipelineConfig;
+
+  private fft: ComplexFft;
+  private rawSpectrumDb: Float32Array;
+  private smoothedSpectrumDb: Float32Array;
+  private hasSmoothedSpectrum = false;
+  private fftRing: Float32Array;
+  private fftRingCount = 0;
+
+  private nco = new ComplexNco();
+  private decimator: ChannelDecimator;
+  private demodulator: Demodulator;
+
+  // Audio post-processing stages
+  private squelch: SquelchGate;
+  private audioAgc: AudioAgc;
+  private denoiser = new SpectralDenoiser();
+
+  // Reusable scratch buffers to keep GC pressure near zero
+  private f32Iq = new Float32Array(0);
+  private shiftedIq = new Float32Array(0);
+  private basebandIq = new Float32Array(0);
+  private audioScratch = new Float32Array(8192);
+
+  // DC offset removal IIR state
+  private dcI = 0;
+  private dcQ = 0;
+
+  // Telemetry state
+  private smoothedSignalPowerDb = -120;
+  private hasPowerSample = false;
+  private squelchOpen = false;
+  private droppedBuffers = 0;
+
+  constructor(
+    initialConfig: DspPipelineConfig,
+    registry: DemodulatorRegistry = defaultDemodulatorRegistry,
+  ) {
+    this.registry = registry;
+    this.config = { ...initialConfig };
+
+    this.fft = new ComplexFft(this.config.fftSize);
+    this.rawSpectrumDb = new Float32Array(this.config.fftSize);
+    this.smoothedSpectrumDb = new Float32Array(this.config.fftSize);
+    this.fftRing = new Float32Array(this.config.fftSize * 2);
+
+    this.demodulator = this.registry.create(this.config.mode);
+    const targetDemodRate = this.demodulator.getPreferredInputRateHz(this.config.audioSampleRateHz);
+    this.decimator = new ChannelDecimator(
+      this.config.sampleRateHz,
+      targetDemodRate,
+      this.config.bandwidthHz,
+    );
+
+    this.squelch = new SquelchGate(this.config.audioSampleRateHz);
+    this.audioAgc = new AudioAgc(this.config.audioSampleRateHz, this.config.audioAgc);
+
+    this.reconfigureChannelizer();
+    this.reconfigureAudioPost();
+  }
+
+  updateConfig(partial: Partial<DspPipelineConfig>): void {
+    const prev = this.config;
+    this.config = { ...prev, ...partial };
+
+    if (this.config.fftSize !== prev.fftSize) {
+      this.fft = new ComplexFft(this.config.fftSize);
+      this.rawSpectrumDb = new Float32Array(this.config.fftSize);
+      this.smoothedSpectrumDb = new Float32Array(this.config.fftSize);
+      this.fftRing = new Float32Array(this.config.fftSize * 2);
+      this.fftRingCount = 0;
+      this.hasSmoothedSpectrum = false;
+    }
+
+    const modeChanged = this.config.mode !== prev.mode;
+    if (modeChanged) {
+      this.demodulator = this.registry.create(this.config.mode);
+      this.audioAgc.reset();
+      this.denoiser.resetNoiseProfile();
+    }
+
+    if (this.config.demodPlaying && !prev.demodPlaying) {
+      // Fresh demod start: clear stale delay lines so resume is click-free
+      this.demodulator.reset();
+      this.squelch.reset();
+      this.audioAgc.reset();
+      this.denoiser.reset();
+      this.hasPowerSample = false;
+    }
+
+    if (
+      modeChanged ||
+      this.config.sampleRateHz !== prev.sampleRateHz ||
+      this.config.audioSampleRateHz !== prev.audioSampleRateHz ||
+      this.config.bandwidthHz !== prev.bandwidthHz ||
+      this.config.vfoOffsetHz !== prev.vfoOffsetHz
+    ) {
+      this.reconfigureChannelizer();
+      if (Math.abs(this.config.vfoOffsetHz - prev.vfoOffsetHz) > 5_000) {
+        this.denoiser.resetNoiseProfile();
+      }
+    }
+
+    if (
+      this.config.audioSampleRateHz !== prev.audioSampleRateHz ||
+      this.config.squelchEnabled !== prev.squelchEnabled ||
+      this.config.squelchDb !== prev.squelchDb ||
+      this.config.audioAgc !== prev.audioAgc ||
+      this.config.denoiseEnabled !== prev.denoiseEnabled ||
+      this.config.denoiseStrength !== prev.denoiseStrength
+    ) {
+      this.reconfigureAudioPost();
+    }
+  }
+
+  resetNoiseProfile(): void {
+    this.denoiser.resetNoiseProfile();
+  }
+
+  reset(): void {
+    this.dcI = 0;
+    this.dcQ = 0;
+    this.fftRingCount = 0;
+    this.hasSmoothedSpectrum = false;
+    this.hasPowerSample = false;
+    this.smoothedSignalPowerDb = -120;
+    this.nco.reset();
+    this.decimator.reset();
+    this.demodulator.reset();
+    this.squelch.reset();
+    this.audioAgc.reset();
+    this.denoiser.reset();
+  }
+
+  recordDroppedBuffer(): void {
+    this.droppedBuffers++;
+  }
+
+  private reconfigureChannelizer(): void {
+    const meta = this.demodulator.meta;
+    // Shift passband center for single-sideband modes so symmetric LPF isolates USB or LSB
+    let mixerOffsetHz = this.config.vfoOffsetHz;
+    if (meta.sideband === 'upper') {
+      mixerOffsetHz += this.config.bandwidthHz * 0.5;
+    } else if (meta.sideband === 'lower') {
+      mixerOffsetHz -= this.config.bandwidthHz * 0.5;
+    }
+
+    this.nco.configure(mixerOffsetHz, this.config.sampleRateHz);
+
+    const preferredRate = this.demodulator.getPreferredInputRateHz(this.config.audioSampleRateHz);
+    const actualDecimRate = this.decimator.configure(
+      this.config.sampleRateHz,
+      preferredRate,
+      this.config.bandwidthHz,
+    );
+    this.demodulator.configure(actualDecimRate, this.config.bandwidthHz, this.config.audioSampleRateHz);
+  }
+
+  private reconfigureAudioPost(): void {
+    this.squelch.configure(
+      this.config.audioSampleRateHz,
+      this.config.squelchEnabled,
+      this.config.squelchDb,
+    );
+    this.audioAgc.configure(this.config.audioSampleRateHz, this.config.audioAgc);
+    this.denoiser.configure(this.config.denoiseEnabled, this.config.denoiseStrength);
+  }
+
+  /**
+   * Processes one chunk of raw interleaved uint8 I/Q bytes from an IQSource.
+   */
+  processU8Chunk(rawU8Iq: Uint8Array, samplesPerSecond = 0): DspProcessResult {
+    const numComplex = rawU8Iq.byteLength >> 1;
+    if (numComplex === 0) {
+      return {
+        spectrumDb: null,
+        audioSamples: null,
+        telemetry: this.buildTelemetry(samplesPerSecond),
+      };
+    }
+
+    if (this.f32Iq.length < numComplex * 2) {
+      this.f32Iq = new Float32Array(numComplex * 2);
+      this.shiftedIq = new Float32Array(numComplex * 2);
+    }
+
+    // 1. Convert U8 -> normalized F32 IQ + optional single-pole IIR DC removal
+    const f32 = this.f32Iq;
+    if (this.config.dcRemoval) {
+      let dcI = this.dcI;
+      let dcQ = this.dcQ;
+      const alpha = 0.0015;
+      for (let n = 0; n < numComplex; n++) {
+        const idx = n * 2;
+        const i = U8_TO_F32_LUT[rawU8Iq[idx]];
+        const q = U8_TO_F32_LUT[rawU8Iq[idx + 1]];
+        dcI += alpha * (i - dcI);
+        dcQ += alpha * (q - dcQ);
+        f32[idx] = i - dcI;
+        f32[idx + 1] = q - dcQ;
+      }
+      this.dcI = dcI;
+      this.dcQ = dcQ;
+    } else {
+      for (let n = 0; n < numComplex; n++) {
+        const idx = n * 2;
+        f32[idx] = U8_TO_F32_LUT[rawU8Iq[idx]];
+        f32[idx + 1] = U8_TO_F32_LUT[rawU8Iq[idx + 1]];
+      }
+    }
+
+    // 2. Spectrum / Waterfall FFT Branch (always active while streaming)
+    const spectrumDb = this.computeSpectrum(f32, numComplex);
+
+    // 3. VFO Channelizer + Demodulator + Audio Post-Processing Branch
+    let audioSamples: Float32Array | null = null;
+    if (this.config.demodPlaying) {
+      this.nco.mix(f32, numComplex, this.shiftedIq);
+
+      if (this.basebandIq.length < numComplex * 2) {
+        this.basebandIq = new Float32Array(numComplex * 2);
+      }
+      const decimatedCount = this.decimator.process(this.shiftedIq, numComplex, this.basebandIq);
+
+      if (decimatedCount > 0) {
+        // Measure in-band channel signal power (dBFS) for S-meter & squelch
+        let powerSum = 0;
+        const bb = this.basebandIq;
+        for (let i = 0; i < decimatedCount; i++) {
+          const re = bb[i * 2];
+          const im = bb[i * 2 + 1];
+          powerSum += re * re + im * im;
+        }
+        const instPowerDb = 10 * Math.log10(powerSum / decimatedCount + 1e-14);
+        if (!this.hasPowerSample) {
+          this.smoothedSignalPowerDb = instPowerDb;
+          this.hasPowerSample = true;
+        } else {
+          this.smoothedSignalPowerDb = 0.75 * this.smoothedSignalPowerDb + 0.25 * instPowerDb;
+        }
+
+        const maxAudioOut = Math.max(decimatedCount + 64, 4096);
+        if (this.audioScratch.length < maxAudioOut) {
+          this.audioScratch = new Float32Array(maxAudioOut);
+        }
+
+        const produced = this.demodulator.process(bb, decimatedCount, this.audioScratch);
+        if (produced > 0) {
+          // Post-processing order:
+          //   a) Spectral Wiener Denoise (operates on pre-AGC linear audio so noise PSD stays stationary)
+          //   b) Hang-AGC + safety soft limiter (levels speech/carriers cleanly)
+          //   c) Soft-ramped Squelch Gate (mutes cleanly below threshold with hysteresis)
+          this.denoiser.processInPlace(this.audioScratch, produced);
+          this.audioAgc.processInPlace(this.audioScratch, produced);
+          this.squelchOpen = this.squelch.processInPlace(
+            this.audioScratch,
+            produced,
+            this.smoothedSignalPowerDb,
+          );
+
+          audioSamples = new Float32Array(produced);
+          audioSamples.set(this.audioScratch.subarray(0, produced));
+        }
+      }
+    } else {
+      this.squelchOpen = false;
+    }
+
+    return {
+      spectrumDb,
+      audioSamples,
+      telemetry: this.buildTelemetry(samplesPerSecond),
+    };
+  }
+
+  private computeSpectrum(f32: Float32Array, numComplex: number): Float32Array | null {
+    const fftSize = this.fft.size;
+
+    if (numComplex >= fftSize) {
+      const startSample = numComplex - fftSize;
+      this.fft.computePowerSpectrumDb(f32, startSample, this.rawSpectrumDb);
+      this.fftRingCount = 0;
+    } else {
+      const spaceLeft = fftSize - this.fftRingCount;
+      const toCopy = Math.min(spaceLeft, numComplex);
+      this.fftRing.set(f32.subarray(0, toCopy * 2), this.fftRingCount * 2);
+      this.fftRingCount += toCopy;
+      if (this.fftRingCount < fftSize) {
+        return null;
+      }
+      this.fft.computePowerSpectrumDb(this.fftRing, 0, this.rawSpectrumDb);
+      this.fftRingCount = 0;
+    }
+
+    const alpha = Math.max(0, Math.min(0.96, this.config.fftSmoothing));
+    const oneMinus = 1 - alpha;
+    const raw = this.rawSpectrumDb;
+    const smoothed = this.smoothedSpectrumDb;
+
+    if (!this.hasSmoothedSpectrum) {
+      smoothed.set(raw);
+      this.hasSmoothedSpectrum = true;
+    } else {
+      for (let i = 0; i < fftSize; i++) {
+        smoothed[i] = alpha * smoothed[i] + oneMinus * raw[i];
+      }
+    }
+
+    return new Float32Array(smoothed);
+  }
+
+  private buildTelemetry(samplesPerSecond: number): DspTelemetry {
+    return {
+      signalPowerDb: this.smoothedSignalPowerDb,
+      squelchOpen: this.squelchOpen,
+      agcGainDb: this.audioAgc.gainDb,
+      demodPlaying: this.config.demodPlaying,
+      droppedBuffers: this.droppedBuffers,
+      sampleRateHz: this.config.sampleRateHz,
+      audioSampleRateHz: this.config.audioSampleRateHz,
+      samplesPerSecond,
+      demodMode: this.config.mode,
+      demodImplemented: this.demodulator.meta.implemented,
+    };
+  }
+}
