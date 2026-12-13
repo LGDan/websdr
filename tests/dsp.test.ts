@@ -42,7 +42,7 @@ function makeBaseConfig(overrides: Partial<DspPipelineConfig> = {}): DspPipeline
     autoNotchEnabled: false,
     voiceEqEnabled: false,
     voiceEqPresenceDb: 4.5,
-    denoiseEnabled: false,
+    denoiseEngine: 'off',
     denoiseStrength: 0.5,
     denoiseMix: 0.85,
     ...overrides,

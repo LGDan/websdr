@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SpectralDenoiser } from '../src/dsp/audioPost';
+import { RnnoiseDenoiser, type RnnoiseStateLike } from '../src/dsp/rnnoiseDenoiser';
 import {
   AdaptiveNotchFilter,
   ImpulseNoiseBlanker,
@@ -102,5 +103,48 @@ describe('Classical SDR Voice Clarity DSP', () => {
     // If wet and dry were misaligned, 1500 Hz would suffer heavy phase cancellation.
     // Phase-aligned blend preserves amplitude cleanly.
     expect(outRms).toBeGreaterThan(inRms * 0.45);
+  });
+
+  it('frames arbitrary chunks into 480-sample PCM16 blocks and reports VAD in RnnoiseDenoiser', () => {
+    let calls = 0;
+    let maxAbsSeen = 0;
+    const mockState: RnnoiseStateLike = {
+      frameSize: 480,
+      processFrame(frame: Float32Array): number {
+        calls++;
+        for (let i = 0; i < frame.length; i++) {
+          const a = Math.abs(frame[i]);
+          if (a > maxAbsSeen) maxAbsSeen = a;
+          // Attenuate by half to verify output scaling back to [-1, 1]
+          frame[i] *= 0.5;
+        }
+        return 0.85;
+      },
+      destroy() {
+        // no-op
+      },
+    };
+
+    const rn = new RnnoiseDenoiser();
+    rn.attachState(mockState);
+    rn.configure(true, 1.0); // 100% wet
+
+    // Feed 3 irregular chunks totaling 1050 samples -> should invoke processFrame twice (960 samples)
+    const c1 = new Float32Array(350).fill(0.5);
+    const c2 = new Float32Array(350).fill(0.5);
+    const c3 = new Float32Array(350).fill(0.5);
+
+    rn.processInPlace(c1, c1.length);
+    rn.processInPlace(c2, c2.length);
+    rn.processInPlace(c3, c3.length);
+
+    expect(calls).toBe(2);
+    // Input 0.5 should be scaled to ~16383.5 for RNNoise PCM16
+    expect(maxAbsSeen).toBeGreaterThan(16300);
+    expect(maxAbsSeen).toBeLessThan(16400);
+    // Output should be scaled back to ~0.25 (0.5 * 0.5)
+    expect(c3[349]).toBeCloseTo(0.25, 3);
+    // VAD smoothed upward toward 0.85
+    expect(rn.voiceActivity).toBeGreaterThan(0.45);
   });
 });

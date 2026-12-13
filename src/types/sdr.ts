@@ -2,6 +2,10 @@ export type DemodulationMode = 'AM' | 'NFM' | 'WFM' | 'LSB' | 'USB';
 
 export type AudioAgcSpeed = 'off' | 'fast' | 'medium' | 'slow';
 
+export type DenoiseEngine = 'off' | 'mmse' | 'rnnoise';
+
+export type RnnoiseStatus = 'idle' | 'loading' | 'ready' | 'error';
+
 export type DirectSamplingMode = 0 | 1 | 2; // 0 = Off, 1 = I-ADC, 2 = Q-ADC (Blog V3 HF)
 
 export type ColormapName = 'classic' | 'viridis' | 'magma' | 'turbo' | 'grayscale';
@@ -43,8 +47,8 @@ export interface RadioConfig {
   autoNotchEnabled: boolean;
   voiceEqEnabled: boolean;
   voiceEqPresenceDb: number; // 0..8 dB at 2.2 kHz
-  denoiseEnabled: boolean;
-  denoiseStrength: number; // 0.0 to 1.0
+  denoiseEngine: DenoiseEngine;
+  denoiseStrength: number; // 0.0 to 1.0 (MMSE-LSA)
   denoiseMix: number; // 0.0 (dry) to 1.0 (wet)
   volume: number;
   muted: boolean;
@@ -82,6 +86,7 @@ export interface DspTelemetry {
   signalPowerDb: number;
   squelchOpen: boolean;
   agcGainDb: number;
+  voiceActivity: number; // 0..1 from RNNoise VAD
   demodPlaying: boolean;
   droppedBuffers: number;
   sampleRateHz: number;

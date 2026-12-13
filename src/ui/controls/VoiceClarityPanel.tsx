@@ -1,4 +1,5 @@
 import React from 'react';
+import type { DenoiseEngine, RnnoiseStatus } from '../../types/sdr';
 
 interface VoiceClarityPanelProps {
   bypass: boolean;
@@ -7,9 +8,12 @@ interface VoiceClarityPanelProps {
   autoNotchEnabled: boolean;
   noiseBlankerEnabled: boolean;
   noiseBlankerThreshold: number;
-  denoiseEnabled: boolean;
+  denoiseEngine: DenoiseEngine;
   denoiseStrength: number;
   denoiseMix: number;
+  rnnoiseStatus: RnnoiseStatus;
+  rnnoiseError: string | null;
+  voiceActivity: number;
   onToggleBypass: () => void;
   onApplyVoicePreset: () => void;
   onToggleVoiceEq: (enabled: boolean) => void;
@@ -17,11 +21,25 @@ interface VoiceClarityPanelProps {
   onToggleAutoNotch: (enabled: boolean) => void;
   onToggleNoiseBlanker: (enabled: boolean) => void;
   onChangeNoiseBlankerThreshold: (factor: number) => void;
-  onToggleDenoise: (enabled: boolean) => void;
+  onChangeDenoiseEngine: (engine: DenoiseEngine) => void;
   onChangeDenoiseStrength: (strength: number) => void;
   onChangeDenoiseMix: (mix: number) => void;
   onResetNoiseProfile: () => void;
 }
+
+const DENOISE_ENGINES: readonly { id: DenoiseEngine; label: string; title: string }[] = [
+  { id: 'off', label: 'Off', title: 'Disable spectral / AI noise reduction' },
+  {
+    id: 'mmse',
+    label: 'MMSE-LSA',
+    title: 'Classical Ephraim-Malah log-spectral denoiser (~5 ms latency)',
+  },
+  {
+    id: 'rnnoise',
+    label: 'RNNoise AI',
+    title: 'Xiph 48 kHz neural GRU speech denoiser in WebAssembly (~10 ms latency)',
+  },
+];
 
 export const VoiceClarityPanel: React.FC<VoiceClarityPanelProps> = ({
   bypass,
@@ -30,9 +48,12 @@ export const VoiceClarityPanel: React.FC<VoiceClarityPanelProps> = ({
   autoNotchEnabled,
   noiseBlankerEnabled,
   noiseBlankerThreshold,
-  denoiseEnabled,
+  denoiseEngine,
   denoiseStrength,
   denoiseMix,
+  rnnoiseStatus,
+  rnnoiseError,
+  voiceActivity,
   onToggleBypass,
   onApplyVoicePreset,
   onToggleVoiceEq,
@@ -40,13 +61,18 @@ export const VoiceClarityPanel: React.FC<VoiceClarityPanelProps> = ({
   onToggleAutoNotch,
   onToggleNoiseBlanker,
   onChangeNoiseBlankerThreshold,
-  onToggleDenoise,
+  onChangeDenoiseEngine,
   onChangeDenoiseStrength,
   onChangeDenoiseMix,
   onResetNoiseProfile,
 }) => {
   const anyEnabled =
-    voiceEqEnabled || autoNotchEnabled || noiseBlankerEnabled || denoiseEnabled;
+    voiceEqEnabled ||
+    autoNotchEnabled ||
+    noiseBlankerEnabled ||
+    denoiseEngine !== 'off';
+
+  const vadPct = Math.round(Math.max(0, Math.min(1, voiceActivity)) * 100);
 
   return (
     <section className="control-card">
@@ -72,7 +98,105 @@ export const VoiceClarityPanel: React.FC<VoiceClarityPanelProps> = ({
       </div>
 
       <div className={bypass ? 'clarity-bypassed' : ''}>
-        {/* 1. Voice Clarity Bandpass + Presence EQ */}
+        {/* 1. Noise Reduction Engine Selector: Off / MMSE-LSA / RNNoise AI */}
+        <div className="field-label-row">
+          <span>Noise Reduction Engine</span>
+          {denoiseEngine === 'mmse' && (
+            <button
+              className="btn-tiny"
+              onClick={onResetNoiseProfile}
+              title="Re-estimate background noise floor from current audio"
+            >
+              Re-learn
+            </button>
+          )}
+          {denoiseEngine === 'rnnoise' && (
+            <span
+              className={`badge ${
+                rnnoiseStatus === 'ready'
+                  ? 'badge-live'
+                  : rnnoiseStatus === 'error'
+                    ? 'badge-err'
+                    : 'badge-scan'
+              }`}
+            >
+              {rnnoiseStatus === 'loading'
+                ? 'LOADING AI…'
+                : rnnoiseStatus === 'ready'
+                  ? 'WASM READY'
+                  : rnnoiseStatus === 'error'
+                    ? 'LOAD ERROR'
+                    : 'AI'}
+            </span>
+          )}
+        </div>
+
+        <div className="nr-grid">
+          {DENOISE_ENGINES.map((eng) => (
+            <button
+              key={eng.id}
+              className={`mode-btn ${denoiseEngine === eng.id ? 'active' : ''}`}
+              onClick={() => onChangeDenoiseEngine(eng.id)}
+              title={eng.title}
+            >
+              {eng.label}
+            </button>
+          ))}
+        </div>
+
+        {denoiseEngine === 'rnnoise' && rnnoiseError && (
+          <div className="error-strip">{rnnoiseError}</div>
+        )}
+
+        {denoiseEngine === 'rnnoise' && rnnoiseStatus === 'ready' && (
+          <div className="meter-block">
+            <div className="field-label-row">
+              <span>AI Voice Activity (VAD)</span>
+              <span className="mono">{vadPct}%</span>
+            </div>
+            <div className="vad-track">
+              <div className="vad-fill" style={{ width: `${vadPct}%` }} />
+            </div>
+          </div>
+        )}
+
+        {denoiseEngine === 'mmse' && (
+          <div className="slider-field">
+            <div className="field-label-row">
+              <span>MMSE-LSA Strength</span>
+              <span className="mono">{Math.round(denoiseStrength * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0.1}
+              max={1.0}
+              step={0.05}
+              value={denoiseStrength}
+              onChange={(e) => onChangeDenoiseStrength(Number(e.target.value))}
+            />
+          </div>
+        )}
+
+        {denoiseEngine !== 'off' && (
+          <div className="slider-field">
+            <div className="field-label-row">
+              <span>Wet / Dry Mix</span>
+              <span className="mono">{Math.round(denoiseMix * 100)}% wet</span>
+            </div>
+            <input
+              type="range"
+              min={0.2}
+              max={1.0}
+              step={0.05}
+              value={denoiseMix}
+              onChange={(e) => onChangeDenoiseMix(Number(e.target.value))}
+            />
+          </div>
+        )}
+
+        <div className="divider" />
+
+        {/* 2. Voice Clarity Bandpass + Presence EQ */}
         <div className="toggle-row">
           <label
             className="checkbox-label"
@@ -106,7 +230,7 @@ export const VoiceClarityPanel: React.FC<VoiceClarityPanelProps> = ({
 
         <div className="divider" />
 
-        {/* 2. Adaptive Auto-Notch + Pre-FIR IQ Impulse Noise Blanker */}
+        {/* 3. Adaptive Auto-Notch + Pre-FIR IQ Impulse Noise Blanker */}
         <div className="toggle-row">
           <label
             className="checkbox-label"
@@ -148,63 +272,6 @@ export const VoiceClarityPanel: React.FC<VoiceClarityPanelProps> = ({
             />
           </div>
         )}
-
-        <div className="divider" />
-
-        {/* 3. MMSE-LSA Spectral Denoiser + Phase-Aligned Wet/Dry Mix */}
-        <div className="toggle-row">
-          <label
-            className="checkbox-label"
-            title="Ephraim-Malah MMSE-LSA log-spectral noise reduction (smoother than Wiener on speech)"
-          >
-            <input
-              type="checkbox"
-              checked={denoiseEnabled}
-              onChange={(e) => onToggleDenoise(e.target.checked)}
-            />
-            <span>MMSE-LSA Denoise</span>
-          </label>
-          <button
-            className="btn-tiny"
-            disabled={!denoiseEnabled}
-            onClick={onResetNoiseProfile}
-            title="Re-estimate background noise floor from current audio"
-          >
-            Re-learn
-          </button>
-        </div>
-
-        <div className={`slider-field ${!denoiseEnabled ? 'disabled' : ''}`}>
-          <div className="field-label-row">
-            <span>NR Strength</span>
-            <span className="mono">{Math.round(denoiseStrength * 100)}%</span>
-          </div>
-          <input
-            type="range"
-            min={0.1}
-            max={1.0}
-            step={0.05}
-            disabled={!denoiseEnabled}
-            value={denoiseStrength}
-            onChange={(e) => onChangeDenoiseStrength(Number(e.target.value))}
-          />
-        </div>
-
-        <div className={`slider-field ${!denoiseEnabled ? 'disabled' : ''}`}>
-          <div className="field-label-row">
-            <span>Wet / Dry Mix</span>
-            <span className="mono">{Math.round(denoiseMix * 100)}% wet</span>
-          </div>
-          <input
-            type="range"
-            min={0.2}
-            max={1.0}
-            step={0.05}
-            disabled={!denoiseEnabled}
-            value={denoiseMix}
-            onChange={(e) => onChangeDenoiseMix(Number(e.target.value))}
-          />
-        </div>
       </div>
     </section>
   );

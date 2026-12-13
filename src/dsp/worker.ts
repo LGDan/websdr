@@ -2,6 +2,9 @@ import { DspPipeline } from './pipeline';
 import type { DspWorkerInbound, DspWorkerOutbound } from './protocol';
 
 let pipeline: DspPipeline | null = null;
+let rnnoiseLoading = false;
+let rnnoiseLoaded = false;
+
 let lastSpectrumPostMs = 0;
 let lastTelemetryPostMs = 0;
 let sampleCounter = 0;
@@ -21,6 +24,36 @@ function postOutbound(msg: DspWorkerOutbound, transfer?: Transferable[]): void {
   }
 }
 
+async function ensureRnnoiseLoaded(): Promise<void> {
+  if (rnnoiseLoaded || rnnoiseLoading) return;
+  rnnoiseLoading = true;
+  postOutbound({ type: 'rnnoiseStatus', status: 'loading' });
+
+  try {
+    const { Rnnoise } = await import('@shiguredo/rnnoise-wasm');
+    const instance = await Rnnoise.load();
+    const state = instance.createDenoiseState();
+    const frameSize = instance.frameSize;
+
+    pipeline?.attachRnnoiseState({
+      frameSize,
+      processFrame: (frame) => state.processFrame(frame),
+      destroy: () => state.destroy(),
+    });
+
+    rnnoiseLoaded = true;
+    postOutbound({ type: 'rnnoiseStatus', status: 'ready' });
+  } catch (err) {
+    postOutbound({
+      type: 'rnnoiseStatus',
+      status: 'error',
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    rnnoiseLoading = false;
+  }
+}
+
 workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
   const msg = event.data;
 
@@ -30,11 +63,17 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
       sampleCounter = 0;
       measuredSps = 0;
       rateWindowStartMs = performance.now();
+      if (msg.config.denoiseEngine === 'rnnoise') {
+        void ensureRnnoiseLoaded();
+      }
       break;
     }
 
     case 'config': {
       pipeline?.updateConfig(msg.partial);
+      if (msg.partial.denoiseEngine === 'rnnoise') {
+        void ensureRnnoiseLoaded();
+      }
       break;
     }
 

@@ -13,6 +13,7 @@ import { SyntheticIqSource } from './sdr/sources/syntheticSource';
 import type {
   AudioAgcSpeed,
   DemodulationMode,
+  DenoiseEngine,
   DeviceInfo,
   DirectSamplingMode,
   DisplayConfig,
@@ -20,6 +21,7 @@ import type {
   MonitorChannel,
   MonitorConfig,
   RadioConfig,
+  RnnoiseStatus,
 } from './types/sdr';
 import { AudioPanel } from './ui/controls/AudioPanel';
 import { DeviceBar } from './ui/controls/DeviceBar';
@@ -52,7 +54,7 @@ const INITIAL_RADIO: RadioConfig = {
   autoNotchEnabled: false,
   voiceEqEnabled: false,
   voiceEqPresenceDb: 4.5,
-  denoiseEnabled: false,
+  denoiseEngine: 'off',
   denoiseStrength: 0.6,
   denoiseMix: 0.85,
   volume: 0.65,
@@ -75,6 +77,7 @@ const INITIAL_TELEMETRY: DspTelemetry = {
   signalPowerDb: -120,
   squelchOpen: false,
   agcGainDb: 0,
+  voiceActivity: 0,
   demodPlaying: INITIAL_RADIO.demodPlaying,
   droppedBuffers: 0,
   sampleRateHz: INITIAL_RADIO.sampleRateHz,
@@ -122,6 +125,8 @@ export const App: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<DspTelemetry>(INITIAL_TELEMETRY);
   const [clearSignal, setClearSignal] = useState(0);
+  const [rnnoiseStatus, setRnnoiseStatus] = useState<RnnoiseStatus>('idle');
+  const [rnnoiseError, setRnnoiseError] = useState<string | null>(null);
 
   // Auto-Monitor / multi-channel scanner state
   const [monitorChannels, setMonitorChannels] = useState<MonitorChannel[]>(initialMonitor.channels);
@@ -238,6 +243,9 @@ export const App: React.FC = () => {
         }
       } else if (msg.type === 'telemetry') {
         setTelemetry(msg.telemetry);
+      } else if (msg.type === 'rnnoiseStatus') {
+        setRnnoiseStatus(msg.status);
+        setRnnoiseError(msg.error ?? null);
       }
     };
 
@@ -264,7 +272,7 @@ export const App: React.FC = () => {
         autoNotchEnabled: r.autoNotchEnabled,
         voiceEqEnabled: r.voiceEqEnabled,
         voiceEqPresenceDb: r.voiceEqPresenceDb,
-        denoiseEnabled: r.denoiseEnabled,
+        denoiseEngine: r.denoiseEngine,
         denoiseStrength: r.denoiseStrength,
         denoiseMix: r.denoiseMix,
       },
@@ -654,10 +662,10 @@ export const App: React.FC = () => {
     [postToWorker],
   );
 
-  const handleToggleDenoise = useCallback(
-    (denoiseEnabled: boolean) => {
-      setRadio((prev) => ({ ...prev, denoiseEnabled }));
-      postToWorker({ type: 'config', partial: { denoiseEnabled } });
+  const handleChangeDenoiseEngine = useCallback(
+    (denoiseEngine: DenoiseEngine) => {
+      setRadio((prev) => ({ ...prev, denoiseEngine }));
+      postToWorker({ type: 'config', partial: { denoiseEngine } });
     },
     [postToWorker],
   );
@@ -734,7 +742,9 @@ export const App: React.FC = () => {
       autoNotchEnabled: true,
       noiseBlankerEnabled: true,
       noiseBlankerThreshold: 10,
-      denoiseEnabled: true,
+      denoiseEngine: (radioRef.current.denoiseEngine === 'off'
+        ? 'mmse'
+        : radioRef.current.denoiseEngine) as DenoiseEngine,
       denoiseStrength: 0.65,
       denoiseMix: 0.85,
     };
@@ -936,9 +946,12 @@ export const App: React.FC = () => {
             autoNotchEnabled={radio.autoNotchEnabled}
             noiseBlankerEnabled={radio.noiseBlankerEnabled}
             noiseBlankerThreshold={radio.noiseBlankerThreshold}
-            denoiseEnabled={radio.denoiseEnabled}
+            denoiseEngine={radio.denoiseEngine}
             denoiseStrength={radio.denoiseStrength}
             denoiseMix={radio.denoiseMix}
+            rnnoiseStatus={rnnoiseStatus}
+            rnnoiseError={rnnoiseError}
+            voiceActivity={telemetry.voiceActivity}
             onToggleBypass={handleToggleClarityBypass}
             onApplyVoicePreset={handleApplyVoicePreset}
             onToggleVoiceEq={handleToggleVoiceEq}
@@ -946,7 +959,7 @@ export const App: React.FC = () => {
             onToggleAutoNotch={handleToggleAutoNotch}
             onToggleNoiseBlanker={handleToggleNoiseBlanker}
             onChangeNoiseBlankerThreshold={handleChangeNoiseBlankerThreshold}
-            onToggleDenoise={handleToggleDenoise}
+            onChangeDenoiseEngine={handleChangeDenoiseEngine}
             onChangeDenoiseStrength={handleChangeDenoiseStrength}
             onChangeDenoiseMix={handleChangeDenoiseMix}
             onResetNoiseProfile={handleResetNoiseProfile}

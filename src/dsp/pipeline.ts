@@ -1,10 +1,16 @@
-import type { AudioAgcSpeed, DemodulationMode, DspTelemetry } from '../types/sdr';
+import type {
+  AudioAgcSpeed,
+  DemodulationMode,
+  DenoiseEngine,
+  DspTelemetry,
+} from '../types/sdr';
 import { AudioAgc, SpectralDenoiser, SquelchGate } from './audioPost';
 import { ChannelDecimator } from './decimator';
 import { defaultDemodulatorRegistry, type DemodulatorRegistry } from './demodulators/registry';
 import type { Demodulator } from './demodulators/types';
 import { ComplexFft } from './fft';
 import { ComplexNco } from './nco';
+import { RnnoiseDenoiser, type RnnoiseStateLike } from './rnnoiseDenoiser';
 import {
   AdaptiveNotchFilter,
   ImpulseNoiseBlanker,
@@ -30,7 +36,7 @@ export interface DspPipelineConfig {
   autoNotchEnabled: boolean;
   voiceEqEnabled: boolean;
   voiceEqPresenceDb: number;
-  denoiseEnabled: boolean;
+  denoiseEngine: DenoiseEngine;
   denoiseStrength: number;
   denoiseMix: number;
 }
@@ -73,6 +79,7 @@ export class DspPipeline {
   private squelch: SquelchGate;
   private audioAgc: AudioAgc;
   private denoiser = new SpectralDenoiser();
+  private rnnoise = new RnnoiseDenoiser();
 
   // Reusable scratch buffers to keep GC pressure near zero
   private f32Iq = new Float32Array(0);
@@ -147,6 +154,7 @@ export class DspPipeline {
       this.squelch.reset();
       this.audioAgc.reset();
       this.denoiser.reset();
+      this.rnnoise.reset();
       this.hasPowerSample = false;
     }
 
@@ -175,12 +183,17 @@ export class DspPipeline {
       this.config.autoNotchEnabled !== prev.autoNotchEnabled ||
       this.config.voiceEqEnabled !== prev.voiceEqEnabled ||
       this.config.voiceEqPresenceDb !== prev.voiceEqPresenceDb ||
-      this.config.denoiseEnabled !== prev.denoiseEnabled ||
+      this.config.denoiseEngine !== prev.denoiseEngine ||
       this.config.denoiseStrength !== prev.denoiseStrength ||
       this.config.denoiseMix !== prev.denoiseMix
     ) {
       this.reconfigureAudioPost();
     }
+  }
+
+  attachRnnoiseState(state: RnnoiseStateLike): void {
+    this.rnnoise.attachState(state);
+    this.reconfigureAudioPost();
   }
 
   resetNoiseProfile(): void {
@@ -203,6 +216,7 @@ export class DspPipeline {
     this.squelch.reset();
     this.audioAgc.reset();
     this.denoiser.reset();
+    this.rnnoise.reset();
   }
 
   recordDroppedBuffer(): void {
@@ -243,8 +257,12 @@ export class DspPipeline {
       this.config.voiceEqPresenceDb,
     );
     this.denoiser.configure(
-      active && this.config.denoiseEnabled,
+      active && this.config.denoiseEngine === 'mmse',
       this.config.denoiseStrength,
+      this.config.denoiseMix,
+    );
+    this.rnnoise.configure(
+      active && this.config.denoiseEngine === 'rnnoise',
       this.config.denoiseMix,
     );
     this.squelch.configure(
@@ -337,16 +355,18 @@ export class DspPipeline {
 
         const produced = this.demodulator.process(bb, decimatedCount, this.audioScratch);
         if (produced > 0) {
-          // Classical SDR Voice Clarity & Post-Processing Order:
+          // Voice Clarity & Post-Processing Order:
           //   a) NLMS Auto-Notch (strips heterodyne whistles / carrier beats)
           //   b) Voice Clarity EQ (300–3000 Hz steep bandpass + 2.2 kHz presence boost)
-          //   c) MMSE-LSA Spectral Denoise + phase-aligned Wet/Dry mix (on pre-AGC audio)
-          //   d) Hang-AGC + safety soft limiter (levels speech smoothly)
-          //   e) Soft-ramped Squelch Gate (mutes cleanly below threshold with hysteresis)
+          //   c) MMSE-LSA Spectral Denoise (when selected — runs pre-AGC for stationary noise PSD)
+          //   d) Hang-AGC + safety soft limiter (levels speech into RNNoise's ideal operating range)
+          //   e) RNNoise AI Neural Denoiser (when selected — runs post-AGC at optimal speech level)
+          //   f) Soft-ramped Squelch Gate (mutes cleanly below threshold with hysteresis)
           this.autoNotch.processInPlace(this.audioScratch, produced);
           this.voiceEq.processInPlace(this.audioScratch, produced);
           this.denoiser.processInPlace(this.audioScratch, produced);
           this.audioAgc.processInPlace(this.audioScratch, produced);
+          this.rnnoise.processInPlace(this.audioScratch, produced);
           this.squelchOpen = this.squelch.processInPlace(
             this.audioScratch,
             produced,
@@ -409,6 +429,7 @@ export class DspPipeline {
       signalPowerDb: this.smoothedSignalPowerDb,
       squelchOpen: this.squelchOpen,
       agcGainDb: this.audioAgc.gainDb,
+      voiceActivity: this.rnnoise.voiceActivity,
       demodPlaying: this.config.demodPlaying,
       droppedBuffers: this.droppedBuffers,
       sampleRateHz: this.config.sampleRateHz,
