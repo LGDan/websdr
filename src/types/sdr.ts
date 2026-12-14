@@ -69,6 +69,7 @@ export interface DisplayConfig {
   waterfallSpeed: number; // 1 to 4 (rows per frame divisor)
   showPeakHold: boolean;
   showRfiMarkers: boolean;
+  showBandPlan: boolean;
 }
 
 export interface DemodulatorMetadata {
@@ -111,11 +112,18 @@ export interface MonitorChannel {
   enabled: boolean;
 }
 
+export type MonitorMode = 'channels' | 'peak';
+
 export interface MonitorConfig {
   enabled: boolean;
+  mode?: MonitorMode;
   thresholdDb: number;
   hangTimeMs: number;
   syncModeAndBandwidth: boolean;
+  /** In 'peak' mode, ignore ±3 kHz around centerFreqHz to avoid locking onto the RTL-SDR DC spike. */
+  peakExcludeDc?: boolean;
+  /** Frequencies temporarily skipped / locked out in 'peak' mode. */
+  peakIgnoredFreqsHz?: number[];
 }
 
 export const STANDARD_SAMPLE_RATES = [

@@ -8,6 +8,7 @@ import type {
   IqBurstCapture,
   IsmPulseBurst,
   PagerRawEvent,
+  TetraRawBurst,
 } from '../decoders/types';
 import type { DspTelemetry, RnnoiseStatus } from '../types/sdr';
 import type { IqRecordingPayload } from './iqRecorder';
@@ -17,7 +18,7 @@ export type DspWorkerInbound =
   | { type: 'init'; config: DspPipelineConfig }
   | { type: 'config'; partial: Partial<DspPipelineConfig> }
   | { type: 'iq'; buffer: ArrayBuffer }
-  | { type: 'startIqRecord'; maxDurationSec?: number }
+  | { type: 'startIqRecord'; maxDurationSec?: number; purpose?: 'download' | 'analyze' }
   | { type: 'stopIqRecord' }
   | { type: 'resetNoiseProfile' }
   | { type: 'resetRds' }
@@ -31,6 +32,7 @@ export type DspWorkerOutbound =
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
+  | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
   | { type: 'pagerEvents'; events: PagerRawEvent[] }
   | { type: 'sstvAudio'; samples: Float32Array; sampleRateHz: number; freqHz: number }
   | {
@@ -59,6 +61,6 @@ export type DspWorkerOutbound =
       maxDurationSec: number;
       sampleRateHz: number;
     }
-  | { type: 'iqRecordingReady'; recording: IqRecordingPayload }
+  | { type: 'iqRecordingReady'; recording: IqRecordingPayload; purpose: 'download' | 'analyze' }
   | { type: 'telemetry'; telemetry: DspTelemetry }
   | { type: 'rnnoiseStatus'; status: RnnoiseStatus; error?: string };

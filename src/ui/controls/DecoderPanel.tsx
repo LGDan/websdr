@@ -38,10 +38,13 @@ import type {
   PagerDecoderConfig,
   PagerLiveState,
   SstvDecoderConfig,
+  TetraDecoderConfig,
+  TetraLiveState,
 } from '../../decoders/types';
 import type { DemodulationMode } from '../../types/sdr';
 import { LrptPanel } from './LrptPanel';
 import { SstvPanel, type SstvGalleryItem } from './SstvPanel';
+import { TetraPanel } from './TetraPanel';
 
 interface DecoderPanelProps {
   regionProfile: RegionProfile;
@@ -61,6 +64,8 @@ interface DecoderPanelProps {
   dmrBook: DmrBookLabels;
   dmrRecording: boolean;
   dmrClips: readonly DmrVoiceClip[];
+  tetraConfig: TetraDecoderConfig;
+  tetraState: TetraLiveState | null;
   pagerConfig: PagerDecoderConfig;
   pagerState: PagerLiveState | null;
   sstvConfig: SstvDecoderConfig;
@@ -78,6 +83,7 @@ interface DecoderPanelProps {
   acarsMessagesDecoded: number;
   ismPacketsDecoded: number;
   dmrPacketsDecoded: number;
+  tetraPacketsDecoded: number;
   pagerMessagesDecoded: number;
   aircraftCount: number;
   hasLastBurst: boolean;
@@ -89,6 +95,9 @@ interface DecoderPanelProps {
   onUpdateIsmConfig: (partial: Partial<IsmDecoderConfig>) => void;
   onUpdateDabConfig: (partial: Partial<DabDecoderConfig>) => void;
   onUpdateDmrConfig: (partial: Partial<DmrDecoderConfig>) => void;
+  onUpdateTetraConfig: (partial: Partial<TetraDecoderConfig>) => void;
+  onTuneTetraFreq: (freqHz?: number) => void;
+  onClearTetra: () => void;
   onUpdatePagerConfig: (partial: Partial<PagerDecoderConfig>) => void;
   onClearPager: () => void;
   onTunePagerFreq: (freqHz?: number) => void;
@@ -124,6 +133,7 @@ interface DecoderPanelProps {
       | 'ism'
       | 'dab'
       | 'dmr'
+      | 'tetra'
       | 'pocsag'
       | 'flex'
       | 'sstv_pd120'
@@ -155,6 +165,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   dmrBook,
   dmrRecording,
   dmrClips,
+  tetraConfig,
+  tetraState,
   pagerConfig,
   pagerState,
   sstvConfig,
@@ -172,6 +184,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   acarsMessagesDecoded,
   ismPacketsDecoded,
   dmrPacketsDecoded,
+  tetraPacketsDecoded,
   pagerMessagesDecoded,
   aircraftCount,
   hasLastBurst,
@@ -183,6 +196,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateIsmConfig,
   onUpdateDabConfig,
   onUpdateDmrConfig,
+  onUpdateTetraConfig,
+  onTuneTetraFreq,
+  onClearTetra,
   onUpdatePagerConfig,
   onClearPager,
   onTunePagerFreq,
@@ -323,6 +339,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('dmr')}
         >
           DMR {dmrConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'tetra' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('tetra')}
+        >
+          TETRA {tetraConfig.enabled ? '●' : ''}
         </button>
         <button
           className={`mode-btn ${activeDecoder === 'pager' ? 'active' : ''}`}
@@ -573,34 +595,10 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
               <span>FIB: {dabEnsemble ? `${dabEnsemble.fibCrcRatePct}%` : '—'}</span>
             </div>
 
-            {dabEnsemble?.dateTimeLabel && (
-              <div className="dab-meta-line mono">
-                <span className="dab-meta-key">Clock</span>
-                <span>{dabEnsemble.dateTimeLabel}</span>
-              </div>
-            )}
-
-            {dabEnsemble && dabEnsemble.tiiTransmitters.length > 0 && (
-              <div className="dab-tii-box">
-                <span className="dab-meta-key mono">TII Masts</span>
-                <div className="dab-tii-chips">
-                  {dabEnsemble.tiiTransmitters.map((tx) => {
-                    const code = `${String(tx.mainId).padStart(2, '0')}-${String(tx.subId).padStart(2, '0')}`;
-                    return (
-                      <span
-                        key={code}
-                        className="dab-tii-chip mono"
-                        title={`MainId ${tx.mainId}, SubId ${tx.subId} (+${tx.strengthDb.toFixed(1)} dB)`}
-                      >
-                        <strong>{code}</strong>
-                        {tx.siteHint ? ` ${tx.siteHint}` : ''}
-                        <span className="dab-tii-db">+{tx.strengthDb.toFixed(0)}dB</span>
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            <div className="dab-meta-line mono">
+              <span className="dab-meta-key">Clock</span>
+              <span>{dabEnsemble?.dateTimeLabel ?? '—'}</span>
+            </div>
 
             {dabEnsemble && dabEnsemble.services.length > 0 ? (
               <div className="dab-station-list">
@@ -657,6 +655,32 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                 for local multiplex presets), or click <strong>Test DAB</strong> below.
               </div>
             )}
+
+            <div className="dab-tii-box">
+              <span className="dab-meta-key mono">TII Masts</span>
+              <div className="dab-tii-chips">
+                {dabEnsemble && dabEnsemble.tiiTransmitters.length > 0 ? (
+                  dabEnsemble.tiiTransmitters.map((tx) => {
+                    const code = `${String(tx.mainId).padStart(2, '0')}-${String(tx.subId).padStart(2, '0')}`;
+                    return (
+                      <span
+                        key={code}
+                        className="dab-tii-chip mono"
+                        title={`MainId ${tx.mainId}, SubId ${tx.subId} (+${tx.strengthDb.toFixed(1)} dB)`}
+                      >
+                        <strong>{code}</strong>
+                        {tx.siteHint ? ` ${tx.siteHint}` : ''}
+                        <span className="dab-tii-db">+{tx.strengthDb.toFixed(0)}dB</span>
+                      </span>
+                    );
+                  })
+                ) : (
+                  <span className="dab-tii-empty mono">
+                    {dabEnsemble?.synced ? 'Scanning null symbol…' : '—'}
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
 
           <div className="toggle-row">
@@ -1238,6 +1262,17 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             CSBK, and Data Headers.
           </p>
         </>
+      ) : activeDecoder === 'tetra' ? (
+        <TetraPanel
+          config={tetraConfig}
+          state={tetraState}
+          tunedFreqHz={centerFreqHz + vfoOffsetHz}
+          packetsDecoded={tetraPacketsDecoded}
+          onUpdateConfig={onUpdateTetraConfig}
+          onTuneTetraFreq={onTuneTetraFreq}
+          onClearTetra={onClearTetra}
+          onRunLoopback={() => onRunLoopback('tetra')}
+        />
       ) : activeDecoder === 'pager' ? (
         <>
           <div className="card-header">

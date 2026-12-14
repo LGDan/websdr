@@ -14,6 +14,7 @@ import {
   type LrptPhyChunkResult,
 } from '../decoders/lrpt/lrptPhy';
 import { PagerPhyScanner } from '../decoders/pager/pagerPhy';
+import { TetraPhyScanner } from '../decoders/tetra/tetraPhy';
 import type {
   AcarsRawFrame,
   AdsbRawFrame,
@@ -21,6 +22,7 @@ import type {
   IqBurstCapture,
   IsmPulseBurst,
   PagerRawEvent,
+  TetraRawBurst,
 } from '../decoders/types';
 import type {
   AudioAgcSpeed,
@@ -80,6 +82,7 @@ export interface DspPipelineConfig {
   dabDecoderEnabled?: boolean;
   dabSelectedSubchannel?: DabMscSelection | null;
   dmrDecoderEnabled?: boolean;
+  tetraDecoderEnabled?: boolean;
   pagerDecoderEnabled?: boolean;
   pagerPocsagEnabled?: boolean;
   pagerFlexEnabled?: boolean;
@@ -98,6 +101,7 @@ export interface DspProcessResult {
   acarsFrames: AcarsRawFrame[];
   ismBursts: IsmPulseBurst[];
   dmrBursts: DmrRawBurst[];
+  tetraBursts: TetraRawBurst[];
   pagerEvents: PagerRawEvent[];
   dabResult: DabPhyStepResult | null;
   completedRecording: IqRecordingPayload | null;
@@ -152,6 +156,9 @@ export class DspPipeline {
   private dmrNco = new ComplexNco();
   private dmrDecimator: ChannelDecimator;
   private dmrScanner = new DmrPhyScanner();
+  private tetraNco = new ComplexNco();
+  private tetraDecimator: ChannelDecimator;
+  private tetraScanner = new TetraPhyScanner();
   private pagerNco = new ComplexNco();
   private pagerDecimator: ChannelDecimator;
   private pagerScanner = new PagerPhyScanner();
@@ -207,6 +214,7 @@ export class DspPipeline {
     );
     this.ismDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 120_000);
     this.dmrDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
+    this.tetraDecimator = new ChannelDecimator(this.config.sampleRateHz, 72_000, 26_000);
     this.pagerDecimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 16_000);
     this.lrptDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 145_000);
 
@@ -308,6 +316,7 @@ export class DspPipeline {
       this.config.dabDecoderEnabled !== prev.dabDecoderEnabled ||
       this.config.dabSelectedSubchannel !== prev.dabSelectedSubchannel ||
       this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled ||
+      this.config.tetraDecoderEnabled !== prev.tetraDecoderEnabled ||
       this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled ||
       this.config.pagerPocsagEnabled !== prev.pagerPocsagEnabled ||
       this.config.pagerFlexEnabled !== prev.pagerFlexEnabled ||
@@ -323,6 +332,12 @@ export class DspPipeline {
       }
       if (this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled) {
         this.dmrScanner.reset();
+      }
+      if (
+        this.config.tetraDecoderEnabled !== prev.tetraDecoderEnabled ||
+        Math.abs(nextTunedHz - prevTunedHz) > 5_000
+      ) {
+        this.tetraScanner.reset();
       }
       if (this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled) {
         this.pagerScanner.reset();
@@ -381,6 +396,9 @@ export class DspPipeline {
     this.dmrNco.reset();
     this.dmrDecimator.reset();
     this.dmrScanner.reset();
+    this.tetraNco.reset();
+    this.tetraDecimator.reset();
+    this.tetraScanner.reset();
     this.pagerNco.reset();
     this.pagerDecimator.reset();
     this.pagerScanner.reset();
@@ -509,6 +527,9 @@ export class DspPipeline {
     this.dmrNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const dmrRate = this.dmrDecimator.configure(this.config.sampleRateHz, 48_000, 12_500);
     this.dmrScanner.configure(dmrRate);
+    this.tetraNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const tetraRate = this.tetraDecimator.configure(this.config.sampleRateHz, 72_000, 26_000);
+    this.tetraScanner.configure(tetraRate);
     this.pagerNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const pagerRate = this.pagerDecimator.configure(this.config.sampleRateHz, 32_000, 16_000);
     this.pagerScanner.configure(
@@ -539,6 +560,7 @@ export class DspPipeline {
         acarsFrames: [],
         ismBursts: [],
         dmrBursts: [],
+        tetraBursts: [],
         pagerEvents: [],
         dabResult: null,
         completedRecording: null,
@@ -744,6 +766,28 @@ export class DspPipeline {
       }
     }
 
+    // 8b. TETRA (18 ksps pi/4-DQPSK) VFO scanner
+    let tetraBursts: TetraRawBurst[] = [];
+    if (this.config.tetraDecoderEnabled) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      this.tetraNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const tetraCount = this.tetraDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (tetraCount > 0) {
+        tetraBursts = this.tetraScanner.processBasebandIq(
+          this.decoderBasebandIq,
+          tetraCount,
+          this.config.centerFreqHz + this.config.vfoOffsetHz,
+        );
+      }
+    }
+
     // 9. Pager (POCSAG 512/1200/2400 + Motorola FLEX 1600/3200/6400) VFO scanner
     let pagerEvents: PagerRawEvent[] = [];
     if (this.config.pagerDecoderEnabled) {
@@ -807,6 +851,7 @@ export class DspPipeline {
       acarsFrames,
       ismBursts,
       dmrBursts,
+      tetraBursts,
       pagerEvents,
       dabResult,
       completedRecording,

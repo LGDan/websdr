@@ -1,5 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BAND_CATEGORY_COLORS,
+  findBandsAtFrequency,
+  getVisibleBands,
+  type BandAllocation,
+} from '../../data/bandPlan';
+import type { RegionId } from '../../data/regionProfiles';
+import {
   findNearestRfiMarker,
   getVisibleRfiMarkers,
   type RfiMarker,
@@ -19,6 +26,7 @@ export interface SpectrumWaterfallProps {
   bandwidthHz: number;
   modeMeta: DemodulatorMetadata;
   display: DisplayConfig;
+  regionId?: RegionId;
   monitorChannels: readonly MonitorChannel[];
   monitorConfig: MonitorConfig;
   activeMonitorId: string | null;
@@ -82,6 +90,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   bandwidthHz,
   modeMeta,
   display,
+  regionId = 'global',
   monitorChannels,
   monitorConfig,
   activeMonitorId,
@@ -135,6 +144,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     bandwidthHz,
     modeMeta,
     display,
+    regionId,
     monitorChannels,
     monitorConfig,
     activeMonitorId,
@@ -146,6 +156,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     bandwidthHz,
     modeMeta,
     display,
+    regionId,
     monitorChannels,
     monitorConfig,
     activeMonitorId,
@@ -212,6 +223,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
       const s = stateRef.current;
       const {
         display: disp,
+        regionId: activeRegionId,
         centerFreqHz: cf,
         vfoOffsetHz: vfo,
         sampleRateHz: fs,
@@ -276,7 +288,28 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
           const h = specCanvas.height;
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const axisHeight = Math.round(24 * dpr);
-          const plotH = Math.max(10, h - axisHeight);
+
+          const visStartHz = cf + (viewStart - 0.5) * fs;
+          const visEndHz = cf + (viewEnd - 0.5) * fs;
+          const visSpanHz = visEndHz - visStartHz;
+
+          // Compute visible band allocations for top bracket strip
+          const visibleBands: BandAllocation[] = disp.showBandPlan
+            ? getVisibleBands(visStartHz, visEndHz, activeRegionId)
+            : [];
+          const tier0Bands = visibleBands.filter((b) => b.tier === 0);
+          const tier1Bands = visibleBands.filter((b) => {
+            if (b.tier !== 1) return false;
+            const x0 = Math.max(0, offsetToX(b.startHz - cf, w));
+            const x1 = Math.min(w, offsetToX(b.endHz - cf, w));
+            return x1 - x0 >= 6 * dpr;
+          });
+          const hasTier1 = tier1Bands.length > 0;
+          const tier0H = Math.round(20 * dpr);
+          const tier1H = Math.round(17 * dpr);
+          const plotTop = disp.showBandPlan ? (hasTier1 ? tier0H + tier1H + Math.round(2 * dpr) : tier0H + Math.round(2 * dpr)) : 0;
+          const plotBottom = Math.max(plotTop + 10, h - axisHeight);
+          const plotH = Math.max(10, plotBottom - plotTop);
 
           ctx.fillStyle = '#090d16';
           ctx.fillRect(0, 0, w, h);
@@ -290,7 +323,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
           ctx.lineWidth = Math.max(1, dpr * 0.75);
 
           for (let db = firstDb; db <= disp.maxDb; db += dbStep) {
-            const y = plotH - ((db - disp.minDb) / dbRange) * plotH;
+            const y = plotBottom - ((db - disp.minDb) / dbRange) * plotH;
             ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
             ctx.beginPath();
             ctx.moveTo(0, y);
@@ -298,23 +331,20 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             ctx.stroke();
 
             ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
-            ctx.fillText(`${db} dB`, 6 * dpr, Math.max(11 * dpr, y - 3 * dpr));
+            ctx.fillText(`${db} dB`, 6 * dpr, Math.max(plotTop + 11 * dpr, y - 3 * dpr));
           }
 
           // Vertical frequency grid lines + bottom frequency axis
-          const visStartHz = cf + (viewStart - 0.5) * fs;
-          const visEndHz = cf + (viewEnd - 0.5) * fs;
-          const visSpanHz = visEndHz - visStartHz;
           const approxTicks = Math.max(4, Math.floor(w / (110 * dpr)));
           const tickStep = chooseNiceStep(visSpanHz / approxTicks);
           const firstTick = Math.ceil(visStartHz / tickStep) * tickStep;
 
           ctx.fillStyle = '#0d1322';
-          ctx.fillRect(0, plotH, w, axisHeight);
+          ctx.fillRect(0, plotBottom, w, axisHeight);
           ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
           ctx.beginPath();
-          ctx.moveTo(0, plotH);
-          ctx.lineTo(w, plotH);
+          ctx.moveTo(0, plotBottom);
+          ctx.lineTo(w, plotBottom);
           ctx.stroke();
 
           ctx.textAlign = 'center';
@@ -322,18 +352,18 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             const x = offsetToX(f - cf, w);
             ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
             ctx.beginPath();
-            ctx.moveTo(x, 0);
-            ctx.lineTo(x, plotH);
+            ctx.moveTo(x, plotTop);
+            ctx.lineTo(x, plotBottom);
             ctx.stroke();
 
             ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
             ctx.beginPath();
-            ctx.moveTo(x, plotH);
-            ctx.lineTo(x, plotH + 5 * dpr);
+            ctx.moveTo(x, plotBottom);
+            ctx.lineTo(x, plotBottom + 5 * dpr);
             ctx.stroke();
 
             ctx.fillStyle = '#cbd5e1';
-            ctx.fillText(formatFreqTick(f, visSpanHz), x, plotH + 17 * dpr);
+            ctx.fillText(formatFreqTick(f, visSpanHz), x, plotBottom + 17 * dpr);
           }
           ctx.textAlign = 'left';
 
@@ -355,8 +385,8 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
                 ctx.strokeStyle = 'rgba(249, 115, 22, 0.52)';
                 ctx.lineWidth = Math.max(1, dpr);
                 ctx.beginPath();
-                ctx.moveTo(rx, 0);
-                ctx.lineTo(rx, plotH);
+                ctx.moveTo(rx, plotTop);
+                ctx.lineTo(rx, plotBottom);
                 ctx.stroke();
                 ctx.restore();
 
@@ -377,8 +407,8 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
                 rowRightEnds[row] = pillX + pillW;
 
                 const pillY = Math.max(
-                  22 * dpr,
-                  plotH - (row + 1) * (pillH + 3 * dpr) - 2 * dpr,
+                  plotTop + 20 * dpr,
+                  plotBottom - (row + 1) * (pillH + 3 * dpr) - 2 * dpr,
                 );
 
                 ctx.fillStyle = 'rgba(124, 45, 18, 0.86)';
@@ -402,8 +432,8 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             ctx.setLineDash([3 * dpr, 4 * dpr]);
             ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
             ctx.beginPath();
-            ctx.moveTo(centerX, 0);
-            ctx.lineTo(centerX, plotH);
+            ctx.moveTo(centerX, plotTop);
+            ctx.lineTo(centerX, plotBottom);
             ctx.stroke();
             ctx.restore();
           }
@@ -414,16 +444,16 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
           const vfoX = offsetToX(vfo, w);
 
           ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
-          ctx.fillRect(pbLeft, 0, Math.max(2 * dpr, pbRight - pbLeft), plotH);
+          ctx.fillRect(pbLeft, plotTop, Math.max(2 * dpr, pbRight - pbLeft), plotH);
 
           // Passband draggable edge highlights
           ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
           ctx.lineWidth = Math.max(1, dpr);
           ctx.beginPath();
-          ctx.moveTo(pbLeft, 0);
-          ctx.lineTo(pbLeft, plotH);
-          ctx.moveTo(pbRight, 0);
-          ctx.lineTo(pbRight, plotH);
+          ctx.moveTo(pbLeft, plotTop);
+          ctx.lineTo(pbLeft, plotBottom);
+          ctx.moveTo(pbRight, plotTop);
+          ctx.lineTo(pbRight, plotBottom);
           ctx.stroke();
 
           // Live FFT trace
@@ -440,7 +470,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
                 const u = i / (n - 1);
                 const x = ((u - viewStart) / viewSpan) * w;
                 const normY = Math.max(0, Math.min(1, (peak[i] - disp.minDb) / dbRange));
-                const y = plotH - normY * plotH;
+                const y = plotBottom - normY * plotH;
                 if (i === binStart) ctx.moveTo(x, y);
                 else ctx.lineTo(x, y);
               }
@@ -457,7 +487,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
               const u = i / (n - 1);
               const x = ((u - viewStart) / viewSpan) * w;
               const normY = Math.max(0, Math.min(1, (latestBins[i] - disp.minDb) / dbRange));
-              const y = plotH - normY * plotH;
+              const y = plotBottom - normY * plotH;
               if (i === binStart) {
                 firstX = x;
                 ctx.moveTo(x, y);
@@ -471,10 +501,10 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             ctx.stroke();
 
             // Subtle area fill under trace
-            ctx.lineTo(lastX, plotH);
-            ctx.lineTo(firstX, plotH);
+            ctx.lineTo(lastX, plotBottom);
+            ctx.lineTo(firstX, plotBottom);
             ctx.closePath();
-            const grad = ctx.createLinearGradient(0, 0, 0, plotH);
+            const grad = ctx.createLinearGradient(0, plotTop, 0, plotBottom);
             grad.addColorStop(0, 'rgba(56, 189, 248, 0.30)');
             grad.addColorStop(1, 'rgba(56, 189, 248, 0.02)');
             ctx.fillStyle = grad;
@@ -486,16 +516,17 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             ctx.strokeStyle = '#f97316';
             ctx.lineWidth = Math.max(1.5, 1.5 * dpr);
             ctx.beginPath();
-            ctx.moveTo(vfoX, 0);
-            ctx.lineTo(vfoX, plotH);
+            ctx.moveTo(vfoX, plotTop);
+            ctx.lineTo(vfoX, plotBottom);
             ctx.stroke();
           }
 
           // Monitor Threshold horizontal dashed line
-          if (monCfg.enabled || monChannels.length > 0) {
+          const isPeakMonitor = monCfg.mode === 'peak';
+          if (monCfg.enabled || monChannels.length > 0 || isPeakMonitor) {
             const thNorm = (monCfg.thresholdDb - disp.minDb) / dbRange;
             if (thNorm >= 0 && thNorm <= 1) {
-              const thY = plotH - thNorm * plotH;
+              const thY = plotBottom - thNorm * plotH;
               ctx.save();
               ctx.setLineDash([5 * dpr, 4 * dpr]);
               ctx.strokeStyle = monCfg.enabled
@@ -511,12 +542,33 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
               ctx.fillStyle = monCfg.enabled ? '#34d399' : 'rgba(251, 191, 36, 0.72)';
               ctx.textAlign = 'right';
               ctx.fillText(
-                `MON ${monCfg.thresholdDb} dB`,
+                `${isPeakMonitor ? 'PEAK' : 'MON'} ${monCfg.thresholdDb} dB`,
                 w - 8 * dpr,
-                Math.max(12 * dpr, thY - 4 * dpr),
+                Math.max(plotTop + 12 * dpr, thY - 4 * dpr),
               );
               ctx.textAlign = 'left';
             }
+          }
+
+          // Visible Peak Mode skipped/lockout notch markers
+          if (isPeakMonitor && monCfg.peakIgnoredFreqsHz && monCfg.peakIgnoredFreqsHz.length > 0) {
+            const skipRadiusHz = Math.max(8_000, bw * 0.6);
+            ctx.save();
+            ctx.fillStyle = 'rgba(239, 68, 68, 0.14)';
+            ctx.strokeStyle = 'rgba(248, 113, 113, 0.45)';
+            ctx.lineWidth = Math.max(1, dpr);
+            for (const fSkip of monCfg.peakIgnoredFreqsHz) {
+              const x0 = offsetToX(fSkip - skipRadiusHz - cf, w);
+              const x1 = offsetToX(fSkip + skipRadiusHz - cf, w);
+              if (x1 < 0 || x0 > w) continue;
+              const rw = Math.max(4 * dpr, x1 - x0);
+              ctx.fillRect(x0, plotTop, rw, plotH);
+              ctx.beginPath();
+              ctx.moveTo((x0 + x1) * 0.5, plotTop);
+              ctx.lineTo((x0 + x1) * 0.5, plotBottom);
+              ctx.stroke();
+            }
+            ctx.restore();
           }
 
           // Monitor channel vertical pins & label tags
@@ -538,8 +590,8 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
                 : 'rgba(251, 191, 36, 0.85)';
             ctx.lineWidth = isActive ? Math.max(2, 2 * dpr) : Math.max(1, dpr);
             ctx.beginPath();
-            ctx.moveTo(chX, 0);
-            ctx.lineTo(chX, plotH);
+            ctx.moveTo(chX, plotTop);
+            ctx.lineTo(chX, plotBottom);
             ctx.stroke();
             ctx.restore();
 
@@ -550,7 +602,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             const pillW = textW + padX * 2;
             const pillH = 15 * dpr;
             const pillX = Math.max(2 * dpr, Math.min(w - pillW - 2 * dpr, chX - pillW / 2));
-            const pillY = 4 * dpr;
+            const pillY = plotTop + 4 * dpr;
 
             ctx.fillStyle = !ch.enabled
               ? 'rgba(30, 41, 59, 0.85)'
@@ -562,6 +614,93 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             ctx.textAlign = 'center';
             ctx.fillText(tagText, pillX + pillW / 2, pillY + 11 * dpr);
             ctx.textAlign = 'left';
+          }
+
+          // Top Band Plan Bracket Header Strip
+          if (disp.showBandPlan && plotTop > 0) {
+            ctx.fillStyle = '#070b14';
+            ctx.fillRect(0, 0, w, plotTop);
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+            ctx.lineWidth = Math.max(1, 0.8 * dpr);
+            ctx.beginPath();
+            ctx.moveTo(0, plotTop - 0.5 * dpr);
+            ctx.lineTo(w, plotTop - 0.5 * dpr);
+            ctx.stroke();
+
+            const drawBracketRow = (
+              bands: readonly BandAllocation[],
+              yTop: number,
+              rowH: number,
+              fontPx: number,
+            ) => {
+              ctx.font = `600 ${Math.round(fontPx * dpr)}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+              for (const band of bands) {
+                const rawX0 = offsetToX(band.startHz - cf, w);
+                const rawX1 = offsetToX(band.endHz - cf, w);
+                const vx0 = Math.max(0, rawX0);
+                const vx1 = Math.min(w, rawX1);
+                const vw = vx1 - vx0;
+                if (vw < 2 * dpr) continue;
+
+                const colors = BAND_CATEGORY_COLORS[band.category];
+                const leftClosed = rawX0 >= 0;
+                const rightClosed = rawX1 <= w;
+
+                // Soft translucent bracket fill
+                ctx.fillStyle = colors.fill;
+                ctx.fillRect(vx0, yTop + 2 * dpr, vw, rowH - 3 * dpr);
+
+                // Crisp top bracket line + end-caps (┌───────┐)
+                const barY = yTop + 2.5 * dpr;
+                const tickBottom = yTop + rowH - 2 * dpr;
+                ctx.strokeStyle = colors.stroke;
+                ctx.lineWidth = Math.max(1.2, 1.3 * dpr);
+                ctx.beginPath();
+                ctx.moveTo(vx0 + (leftClosed ? 0.5 * dpr : 0), barY);
+                ctx.lineTo(vx1 - (rightClosed ? 0.5 * dpr : 0), barY);
+                if (leftClosed) {
+                  ctx.moveTo(vx0 + 0.5 * dpr, barY);
+                  ctx.lineTo(vx0 + 0.5 * dpr, tickBottom);
+                }
+                if (rightClosed) {
+                  ctx.moveTo(vx1 - 0.5 * dpr, barY);
+                  ctx.lineTo(vx1 - 0.5 * dpr, tickBottom);
+                }
+                ctx.stroke();
+
+                // Center label cleanly inside visible bracket span (with continuation arrows if clipped)
+                const fullW = ctx.measureText(band.label).width;
+                const shortW = ctx.measureText(band.shortLabel).width;
+                const arrowPad = ((!leftClosed ? 9 : 0) + (!rightClosed ? 9 : 0)) * dpr;
+                const textToDraw =
+                  fullW + 12 * dpr + arrowPad <= vw
+                    ? band.label
+                    : shortW + 8 * dpr + arrowPad <= vw
+                      ? band.shortLabel
+                      : null;
+
+                ctx.fillStyle = colors.text;
+                const textY = yTop + rowH - 4.5 * dpr;
+                if (!leftClosed && vw > 18 * dpr) {
+                  ctx.textAlign = 'left';
+                  ctx.fillText('◂', vx0 + 3 * dpr, textY);
+                }
+                if (!rightClosed && vw > 18 * dpr) {
+                  ctx.textAlign = 'right';
+                  ctx.fillText('▸', vx1 - 3 * dpr, textY);
+                }
+                if (textToDraw) {
+                  ctx.textAlign = 'center';
+                  ctx.fillText(textToDraw, (vx0 + vx1) * 0.5, textY);
+                }
+                ctx.textAlign = 'left';
+              }
+            };
+
+            drawBracketRow(tier0Bands, 1 * dpr, tier0H, 10);
+            if (hasTier1) {
+              drawBracketRow(tier1Bands, tier0H + 1 * dpr, tier1H, 9);
+            }
           }
         }
       }
@@ -851,10 +990,19 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
           const nearRfi: RfiMarker | null = display.showRfiMarkers
             ? findNearestRfiMarker(hoverInfo.freqHz, Math.max(8_000, visSpanHz * 0.018))
             : null;
+          const hoverBands = display.showBandPlan
+            ? findBandsAtFrequency(hoverInfo.freqHz, regionId)
+            : [];
+          const specificBand = hoverBands.length > 0 ? hoverBands[hoverBands.length - 1] : null;
           return (
-            <div className="hover-readout">
+            <div className={`hover-readout ${display.showBandPlan ? 'below-bands' : ''}`}>
               <span>{(hoverInfo.freqHz / 1_000_000).toFixed(6)} MHz</span>
               {hoverInfo.db !== null && <span>{hoverInfo.db.toFixed(1)} dBFS</span>}
+              {specificBand && (
+                <span className="hover-band-info" title={specificBand.usage}>
+                  {hoverBands.map((b) => b.shortLabel).join(' › ')} · {specificBand.usage}
+                </span>
+              )}
               {nearRfi && (
                 <span className="hover-rfi-warn" title={nearRfi.detail}>
                   ⚠ Likely RFI: {nearRfi.detail}

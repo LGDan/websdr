@@ -521,6 +521,7 @@ const CSBK_OPCODES: Record<number, string> = {
   0x2a: 'Protect / Channel Grant',
   0x38: 'BS Outbound Activation',
   0x3d: 'Preamble',
+  0x3e: 'Cap+ Rest Channel',
 };
 
 const DATA_SAP_NAMES: Record<number, string> = {
@@ -1068,25 +1069,36 @@ export class DmrSessionTracker {
     // CSBK (dt = 3)
     if (dt === 3) {
       const rxCrc = (bptc.bytes[10] << 8) | bptc.bytes[11];
-      const calcCrc = computeDmrCrcCcitt(bptc.bytes, 10, 0xa5a5);
-      const crcOk = rxCrc === calcCrc;
+      const calcEtsi = computeDmrCrcCcitt(bptc.bytes, 10, 0xa5a5);
+      const calcCapPlus = computeDmrCrcCcitt(bptc.bytes, 10, 0x5a5a);
       const opcode = bptc.bytes[0] & 0x3f;
+      const fid = bptc.bytes[1];
+      const isCapPlusBeacon = opcode === 0x3e && fid === 0x10;
+      const crcOk = rxCrc === calcEtsi || (isCapPlusBeacon && rxCrc === calcCapPlus);
       const opName =
         CSBK_OPCODES[opcode] ?? `CSBK 0x${opcode.toString(16).toUpperCase().padStart(2, '0')}`;
       const dstId = (bptc.bytes[4] << 16) | (bptc.bytes[5] << 8) | bptc.bytes[6];
       const srcId = (bptc.bytes[7] << 16) | (bptc.bytes[8] << 8) | bptc.bytes[9];
 
-      this.upsertSeenRadio(srcId, slot, cc, burst.timestampMs, { dstId, dstIsGroup: false });
+      const capRestCh = isCapPlusBeacon ? bptc.bytes[2] & 0x0f : null;
+      const summary = isCapPlusBeacon
+        ? `TS${slot} CC${cc} Motorola Cap+ Beacon · Rest Ch LSN ${capRestCh}`
+        : `TS${slot} CC${cc} ${opName} · ${srcId} → ${dstId}`;
+      const sourceLabel = isCapPlusBeacon ? `Cap+ LSN ${capRestCh}` : `${srcId} → ${dstId}`;
+
+      if (!isCapPlusBeacon) {
+        this.upsertSeenRadio(srcId, slot, cc, burst.timestampMs, { dstId, dstIsGroup: false });
+      }
       this.slots[slot] = {
         timeslot: slot,
         colorCode: cc,
         sourceType: syncKindLabel(burst.syncKind),
-        callType: opName,
-        srcId,
-        dstId,
+        callType: isCapPlusBeacon ? `Cap+ Rest Ch ${capRestCh}` : opName,
+        srcId: isCapPlusBeacon ? null : srcId,
+        dstId: isCapPlusBeacon ? capRestCh : dstId,
         dstIsGroup: false,
-        talkerAlias: this.seenRadiosMap.get(srcId)?.talkerAlias ?? null,
-        gps: this.seenRadiosMap.get(srcId)?.lastGps ?? null,
+        talkerAlias: !isCapPlusBeacon ? this.seenRadiosMap.get(srcId)?.talkerAlias ?? null : null,
+        gps: !isCapPlusBeacon ? this.seenRadiosMap.get(srcId)?.lastGps ?? null : null,
         encrypted: false,
         active: false,
         lastSeenMs: burst.timestampMs,
@@ -1110,16 +1122,17 @@ export class DmrSessionTracker {
             .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
             .join(' '),
           payloadBytes: Array.from(bptc.bytes),
-          sourceLabel: `${srcId} → ${dstId}`,
-          summary: `TS${slot} CC${cc} ${opName} · ${srcId} → ${dstId}`,
+          sourceLabel,
+          summary,
           details: {
             Mode: syncKindLabel(burst.syncKind),
             Slot: `TS${slot}`,
             'Color Code': cc,
             Type: dtName,
             Opcode: opName,
-            'Src ID': srcId,
-            'Dst ID': dstId,
+            ...(isCapPlusBeacon
+              ? { System: 'Motorola Capacity Plus', 'Rest Channel LSN': capRestCh }
+              : { 'Src ID': srcId, 'Dst ID': dstId }),
             CRC: crcOk ? 'OK' : 'FAIL',
           },
         },

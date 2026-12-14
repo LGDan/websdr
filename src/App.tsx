@@ -32,6 +32,8 @@ import type {
   PagerDecoderConfig,
   PagerLiveState,
   SstvDecoderConfig,
+  TetraDecoderConfig,
+  TetraLiveState,
 } from './decoders/types';
 import {
   compositeLrptStrip,
@@ -60,6 +62,10 @@ import { defaultDemodulatorRegistry } from './dsp/demodulators/registry';
 import { encodeIqWav } from './dsp/iqRecorder';
 import type { DspWorkerInbound, DspWorkerOutbound } from './dsp/protocol';
 import {
+  parseIqWavBuffer,
+  type SignalDetectiveReport,
+} from './dsp/signalDetective';
+import {
   buildFavouriteFromState,
   loadFavouritesFromStorage,
   mergeImportedFavourites,
@@ -68,8 +74,10 @@ import {
 } from './sdr/favouritesStore';
 import type { IQSource } from './sdr/iqSource';
 import {
+  computeVisibleSpanNorm,
   MonitorScannerEngine,
   type MonitorChannelReading,
+  type MonitorPeakReading,
 } from './sdr/monitorScanner';
 import { R820T_GAINS_TENTHS_DB } from './sdr/rtl2832u/r820t';
 import { WebUsbRtlSdrSource } from './sdr/rtl2832u/rtlSdrSource';
@@ -107,6 +115,7 @@ import { GainPanel } from './ui/controls/GainPanel';
 import { MonitorPanel } from './ui/controls/MonitorPanel';
 import { PacketConsole } from './ui/controls/PacketConsole';
 import { RdsPanel } from './ui/controls/RdsPanel';
+import { SignalDetectivePanel } from './ui/controls/SignalDetectivePanel';
 import type { SstvGalleryItem } from './ui/controls/SstvPanel';
 import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { AdsbRadarView } from './ui/radar/AdsbRadarView';
@@ -154,6 +163,7 @@ const INITIAL_DISPLAY: DisplayConfig = {
   waterfallSpeed: 1,
   showPeakHold: false,
   showRfiMarkers: true,
+  showBandPlan: true,
 };
 
 const INITIAL_TELEMETRY: DspTelemetry = {
@@ -172,9 +182,12 @@ const INITIAL_TELEMETRY: DspTelemetry = {
 
 const INITIAL_MONITOR_CONFIG: MonitorConfig = {
   enabled: false,
+  mode: 'channels',
   thresholdDb: -60,
   hangTimeMs: 1200,
   syncModeAndBandwidth: true,
+  peakExcludeDc: true,
+  peakIgnoredFreqsHz: [],
 };
 
 const INITIAL_LORA_CONFIG: LoraDecoderConfig = {
@@ -358,6 +371,8 @@ export const App: React.FC = () => {
   const [monitorConfig, setMonitorConfig] = useState<MonitorConfig>(initialMonitor.config);
   const [monitorReadings, setMonitorReadings] = useState<Record<string, MonitorChannelReading>>({});
   const [activeMonitorId, setActiveMonitorId] = useState<string | null>(null);
+  const [activeMonitorPeak, setActiveMonitorPeak] = useState<MonitorPeakReading | null>(null);
+  const [strongestVisiblePeak, setStrongestVisiblePeak] = useState<MonitorPeakReading | null>(null);
   const [pinMode, setPinMode] = useState(false);
 
   // Saved Favourites state
@@ -381,6 +396,8 @@ export const App: React.FC = () => {
   const [dmrBook, setDmrBook] = useState<DmrBookLabels>(() => loadDmrBookFromStorage());
   const [dmrRecording, setDmrRecording] = useState(false);
   const [dmrClips, setDmrClips] = useState<DmrVoiceClip[]>([]);
+  const [tetraConfig, setTetraConfig] = useState<TetraDecoderConfig>({ enabled: false });
+  const [tetraState, setTetraState] = useState<TetraLiveState | null>(null);
   const [pagerConfig, setPagerConfig] = useState<PagerDecoderConfig>(INITIAL_PAGER_CONFIG);
   const [pagerState, setPagerState] = useState<PagerLiveState | null>(null);
   const [sstvConfig, setSstvConfig] = useState<SstvDecoderConfig>(INITIAL_SSTV_CONFIG);
@@ -399,7 +416,13 @@ export const App: React.FC = () => {
   const [burstsDetected, setBurstsDetected] = useState(0);
   const [consoleOpen, setConsoleOpen] = useState(false);
 
-  // Sonic Antenna Tuner state
+  // Sonic Antenna Tuner + Signal Detective state (Tune tab)
+  const [tuneSubTab, setTuneSubTab] = useState<'detective' | 'antenna'>('detective');
+  const [detectiveCapturing, setDetectiveCapturing] = useState(false);
+  const [detectiveElapsedSec, setDetectiveElapsedSec] = useState(0);
+  const [detectiveAnalyzing, setDetectiveAnalyzing] = useState(false);
+  const [detectiveReport, setDetectiveReport] = useState<SignalDetectiveReport | null>(null);
+  const [detectiveError, setDetectiveError] = useState<string | null>(null);
   const [tunerState, setTunerState] = useState<AntennaTunerState>(INITIAL_ANTENNA_TUNER);
   const [tunerMeasurement, setTunerMeasurement] = useState<AntennaMeasurement | null>(null);
   const [tunerHistoryDb, setTunerHistoryDb] = useState<number[]>([]);
@@ -441,6 +464,8 @@ export const App: React.FC = () => {
   dabConfigRef.current = dabConfig;
   const dmrConfigRef = useRef(dmrConfig);
   dmrConfigRef.current = dmrConfig;
+  const tetraConfigRef = useRef(tetraConfig);
+  tetraConfigRef.current = tetraConfig;
   const pagerConfigRef = useRef(pagerConfig);
   pagerConfigRef.current = pagerConfig;
   const sstvConfigRef = useRef(sstvConfig);
@@ -541,6 +566,10 @@ export const App: React.FC = () => {
   tunerStateRef.current = tunerState;
   const rxPosRef = useRef(rxPos);
   rxPosRef.current = rxPos;
+  const regionIdRef = useRef(regionId);
+  regionIdRef.current = regionId;
+  const detectiveCapturingRef = useRef(detectiveCapturing);
+  detectiveCapturingRef.current = detectiveCapturing;
 
   // Persist monitor channels & threshold settings
   useEffect(() => {
@@ -816,6 +845,12 @@ export const App: React.FC = () => {
         audio.pushStereoSamples(msg.left, msg.right);
       } else if (msg.type === 'burstEvaluated') {
         setBurstLogs((prev) => [msg.diagnostic, ...prev].slice(0, 50));
+      } else if (msg.type === 'signalReport') {
+        setDetectiveReport(msg.report);
+        setDetectiveAnalyzing(false);
+        setDetectiveError(null);
+      } else if (msg.type === 'tetraState') {
+        setTetraState(msg.state);
       }
     };
 
@@ -841,10 +876,12 @@ export const App: React.FC = () => {
         spectrumVersionRef.current++;
 
         const channels = monitorChannelsRef.current;
-        if (channels.length > 0) {
+        const mCfg = monitorConfigRef.current;
+        if (channels.length > 0 || mCfg.mode === 'peak') {
           const r = radioRef.current;
-          const mCfg = monitorConfigRef.current;
+          const d = displayRef.current;
           const now = performance.now();
+          const { viewStartNorm, viewEndNorm } = computeVisibleSpanNorm(d.zoom, d.panNormalized);
           const evalRes = scannerRef.current.evaluate(
             msg.bins,
             r.centerFreqHz,
@@ -852,6 +889,11 @@ export const App: React.FC = () => {
             now,
             channels,
             mCfg,
+            {
+              viewStartNorm,
+              viewEndNorm,
+              vfoBandwidthHz: r.bandwidthHz,
+            },
           );
 
           if (evalRes.jumpToChannel) {
@@ -875,11 +917,33 @@ export const App: React.FC = () => {
               },
             } satisfies DspWorkerInbound);
             setActiveMonitorId(evalRes.activeChannelId);
+            setActiveMonitorPeak(evalRes.activePeak);
+            setStrongestVisiblePeak(evalRes.strongestVisiblePeak);
             setMonitorReadings(evalRes.readings);
+            lastMonitorUiMsRef.current = now;
+          } else if (evalRes.jumpToFreqHz !== null) {
+            const maxOff = Math.round(msg.sampleRateHz * 0.48);
+            const nextOffset = Math.max(
+              -maxOff,
+              Math.min(maxOff, Math.round(evalRes.jumpToFreqHz - r.centerFreqHz)),
+            );
+            setRadio((prev) => ({
+              ...prev,
+              vfoOffsetHz: nextOffset,
+            }));
+            worker.postMessage({
+              type: 'config',
+              partial: { vfoOffsetHz: nextOffset },
+            } satisfies DspWorkerInbound);
+            setActiveMonitorId(null);
+            setActiveMonitorPeak(evalRes.activePeak);
+            setStrongestVisiblePeak(evalRes.strongestVisiblePeak);
             lastMonitorUiMsRef.current = now;
           } else if (now - lastMonitorUiMsRef.current >= 100) {
             lastMonitorUiMsRef.current = now;
             setActiveMonitorId(evalRes.activeChannelId);
+            setActiveMonitorPeak(evalRes.activePeak);
+            setStrongestVisiblePeak(evalRes.strongestVisiblePeak);
             setMonitorReadings(evalRes.readings);
           }
         }
@@ -925,6 +989,14 @@ export const App: React.FC = () => {
           type: 'dmrBursts',
           bursts: msg.bursts,
         } satisfies DecoderWorkerInbound);
+      } else if (msg.type === 'tetraBursts' && msg.bursts.length > 0) {
+        decoderWorker.postMessage(
+          {
+            type: 'tetraBursts',
+            bursts: msg.bursts,
+          } satisfies DecoderWorkerInbound,
+          msg.bursts.map((b) => b.softBits.buffer),
+        );
       } else if (msg.type === 'pagerEvents' && msg.events.length > 0) {
         decoderWorker.postMessage({
           type: 'pagerEvents',
@@ -972,19 +1044,39 @@ export const App: React.FC = () => {
           transfers,
         );
       } else if (msg.type === 'iqRecordingStatus') {
-        setIqRecording(msg.recording);
-        setIqRecordElapsedSec(msg.elapsedSec);
+        if (detectiveCapturingRef.current) {
+          setDetectiveElapsedSec(msg.elapsedSec);
+          if (!msg.recording) setDetectiveCapturing(false);
+        } else {
+          setIqRecording(msg.recording);
+          setIqRecordElapsedSec(msg.elapsedSec);
+        }
       } else if (msg.type === 'iqRecordingReady') {
         const rec = msg.recording;
-        const wavBuf = encodeIqWav(rec);
-        const blob = new Blob([wavBuf], { type: 'audio/wav' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        const freqMhz = (rec.tunedFreqHz / 1_000_000).toFixed(3);
-        a.href = url;
-        a.download = `websdr-iq-${freqMhz}MHz-${rec.sampleRateHz}Hz.wav`;
-        a.click();
-        URL.revokeObjectURL(url);
+        if (msg.purpose === 'analyze') {
+          setDetectiveCapturing(false);
+          setDetectiveAnalyzing(true);
+          decoderWorker.postMessage(
+            {
+              type: 'analyzeSignal',
+              samplesI16: rec.samplesI16,
+              sampleRateHz: rec.sampleRateHz,
+              tunedFreqHz: rec.tunedFreqHz,
+              regionId: regionIdRef.current,
+            } satisfies DecoderWorkerInbound,
+            [rec.samplesI16.buffer],
+          );
+        } else {
+          const wavBuf = encodeIqWav(rec);
+          const blob = new Blob([wavBuf], { type: 'audio/wav' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          const freqMhz = (rec.tunedFreqHz / 1_000_000).toFixed(3);
+          a.href = url;
+          a.download = `websdr-iq-${freqMhz}MHz-${rec.sampleRateHz}Hz.wav`;
+          a.click();
+          URL.revokeObjectURL(url);
+        }
       } else if (msg.type === 'telemetry') {
         setTelemetry(msg.telemetry);
       } else if (msg.type === 'rnnoiseStatus') {
@@ -1038,6 +1130,7 @@ export const App: React.FC = () => {
         ismThresholdDb: ism.thresholdDb,
         dabDecoderEnabled: dab.enabled,
         dmrDecoderEnabled: dmrConfigRef.current.enabled,
+        tetraDecoderEnabled: tetraConfigRef.current.enabled,
         pagerDecoderEnabled: pagerConfigRef.current.enabled,
         pagerPocsagEnabled: pagerConfigRef.current.pocsagEnabled,
         pagerFlexEnabled: pagerConfigRef.current.flexEnabled,
@@ -1071,6 +1164,8 @@ export const App: React.FC = () => {
     setDeviceInfo(null);
     setIqRecording(false);
     setIqRecordElapsedSec(0);
+    setDetectiveCapturing(false);
+    setDetectiveElapsedSec(0);
     toneEngineRef.current?.stop();
     setTunerState((prev) => (prev.toneEnabled ? { ...prev, toneEnabled: false } : prev));
     setTunerMeasurement(null);
@@ -1192,11 +1287,49 @@ export const App: React.FC = () => {
     if (iqRecording) {
       postToWorker({ type: 'stopIqRecord' });
     } else {
+      setDetectiveCapturing(false);
       setIqRecording(true);
       setIqRecordElapsedSec(0);
-      postToWorker({ type: 'startIqRecord', maxDurationSec: 5 });
+      postToWorker({ type: 'startIqRecord', maxDurationSec: 5, purpose: 'download' });
     }
   }, [iqRecording, postToWorker]);
+
+  const handleStartSignalAnalyze = useCallback(() => {
+    setDetectiveError(null);
+    setDetectiveAnalyzing(false);
+    setDetectiveCapturing(true);
+    setDetectiveElapsedSec(0);
+    setIqRecording(false);
+    postToWorker({ type: 'startIqRecord', maxDurationSec: 2.5, purpose: 'analyze' });
+  }, [postToWorker]);
+
+  const handleAnalyzeWavFile = useCallback(
+    async (file: File) => {
+      setDetectiveError(null);
+      setDetectiveAnalyzing(true);
+      try {
+        const buf = await file.arrayBuffer();
+        const parsed = parseIqWavBuffer(buf, file.name);
+        const fallbackFreq = radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
+        postToDecoder(
+          {
+            type: 'analyzeSignal',
+            samplesI16: parsed.samplesI16,
+            sampleRateHz: parsed.sampleRateHz,
+            tunedFreqHz: parsed.tunedFreqHz ?? fallbackFreq,
+            regionId: regionIdRef.current,
+          },
+          [parsed.samplesI16.buffer],
+        );
+      } catch (err) {
+        setDetectiveAnalyzing(false);
+        setDetectiveError(
+          err instanceof Error ? err.message : `Failed to parse WAV: ${String(err)}`,
+        );
+      }
+    },
+    [postToDecoder],
+  );
 
   // Auto-handle physical USB unplug events
   useEffect(() => {
@@ -1910,12 +2043,39 @@ export const App: React.FC = () => {
   const handleUpdateMonitorConfig = useCallback((partial: Partial<MonitorConfig>) => {
     setMonitorConfig((prev) => {
       const next = { ...prev, ...partial };
-      if (!next.enabled) {
+      if (!next.enabled || (partial.mode && partial.mode !== prev.mode)) {
         scannerRef.current.reset();
         setActiveMonitorId(null);
+        setActiveMonitorPeak(null);
       }
       return next;
     });
+  }, []);
+
+  const handleSkipMonitorPeak = useCallback((freqHz: number) => {
+    const rounded = Math.round(freqHz / 100) * 100;
+    setMonitorConfig((prev) => {
+      const existing = prev.peakIgnoredFreqsHz ?? [];
+      if (existing.some((f) => Math.abs(f - rounded) <= 5_000)) return prev;
+      return {
+        ...prev,
+        peakIgnoredFreqsHz: [...existing, rounded].slice(-16),
+      };
+    });
+  }, []);
+
+  const handleRemoveSkippedPeak = useCallback((freqHz: number) => {
+    setMonitorConfig((prev) => ({
+      ...prev,
+      peakIgnoredFreqsHz: (prev.peakIgnoredFreqsHz ?? []).filter((f) => f !== freqHz),
+    }));
+  }, []);
+
+  const handleClearSkippedPeaks = useCallback(() => {
+    setMonitorConfig((prev) => ({
+      ...prev,
+      peakIgnoredFreqsHz: [],
+    }));
   }, []);
 
   const handleJumpToMonitorChannel = useCallback(
@@ -2121,6 +2281,7 @@ export const App: React.FC = () => {
         | 'ism'
         | 'dab'
         | 'dmr'
+        | 'tetra'
         | 'pocsag'
         | 'flex'
         | 'sstv_pd120'
@@ -2528,6 +2689,69 @@ export const App: React.FC = () => {
     setDmrState(null);
     postToDecoder({ type: 'clearDmr' });
   }, [postToDecoder]);
+
+  const handleUpdateTetraConfig = useCallback(
+    (partial: Partial<TetraDecoderConfig>) => {
+      setTetraConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: { tetraDecoderEnabled: next.enabled },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleClearTetra = useCallback(() => {
+    setTetraState(null);
+    postToDecoder({ type: 'clearTetra' });
+  }, [postToDecoder]);
+
+  const handleTuneTetraFreq = useCallback(
+    async (freqHz?: number) => {
+      const targetFreq = freqHz ?? radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
+      setTetraConfig({ enabled: true });
+      setTetraState(null);
+      setConsoleOpen(true);
+
+      const r = radioRef.current;
+      let nextCenter = r.centerFreqHz;
+      let nextVfo = Math.round(targetFreq - r.centerFreqHz);
+
+      const halfSpan = r.sampleRateHz * 0.42;
+      if (Math.abs(nextVfo) > halfSpan || Math.abs(nextVfo) < 20_000) {
+        nextCenter = Math.round(targetFreq - 150_000);
+        nextVfo = 150_000;
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(nextCenter);
+        }
+        setClearSignal((n) => n + 1);
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: nextCenter,
+        vfoOffsetHz: nextVfo,
+        mode: 'NFM',
+        bandwidthHz: 25_000,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          centerFreqHz: nextCenter,
+          vfoOffsetHz: nextVfo,
+          mode: 'NFM',
+          bandwidthHz: 25_000,
+          tetraDecoderEnabled: true,
+        },
+      });
+      postToDecoder({ type: 'clearTetra' });
+    },
+    [postToDecoder, postToWorker],
+  );
 
   const handleTuneDmrBand = useCallback(
     async (freqHz?: number) => {
@@ -3085,6 +3309,7 @@ export const App: React.FC = () => {
                 bandwidthHz={effectiveBandwidthHz}
                 modeMeta={effectiveModeMeta}
                 display={display}
+                regionId={regionId}
                 monitorChannels={monitorChannels}
                 monitorConfig={monitorConfig}
                 activeMonitorId={activeMonitorId}
@@ -3125,6 +3350,7 @@ export const App: React.FC = () => {
               acarsEnabled={acarsConfig.enabled}
               ismEnabled={ismConfig.enabled}
               dmrEnabled={dmrConfig.enabled}
+              tetraEnabled={tetraConfig.enabled}
               pagerEnabled={pagerConfig.enabled}
               sstvEnabled={sstvConfig.enabled}
               lrptEnabled={lrptConfig.enabled}
@@ -3134,9 +3360,11 @@ export const App: React.FC = () => {
                 setBurstLogs([]);
                 setBurstsDetected(0);
                 setDmrState(null);
+                setTetraState(null);
                 setPagerState(null);
                 postToDecoder({ type: 'clearAdsb' });
                 postToDecoder({ type: 'clearDmr' });
+                postToDecoder({ type: 'clearTetra' });
                 postToDecoder({ type: 'clearPager' });
               }}
               onExportBurst={handleExportBurst}
@@ -3237,6 +3465,7 @@ export const App: React.FC = () => {
                 ismConfig.enabled ||
                 dabConfig.enabled ||
                 dmrConfig.enabled ||
+                tetraConfig.enabled ||
                 pagerConfig.enabled ||
                 sstvConfig.enabled ||
                 lrptConfig.enabled) && <span className="tab-dot live" />}
@@ -3324,24 +3553,41 @@ export const App: React.FC = () => {
               />
             )}
 
-            {activeTab === 'monitor' && (
-              <MonitorPanel
-                channels={monitorChannels}
-                config={monitorConfig}
-                readings={monitorReadings}
-                activeChannelId={activeMonitorId}
-                pinMode={pinMode}
-                onUpdateConfig={handleUpdateMonitorConfig}
-                onTogglePinMode={() => setPinMode((p) => !p)}
-                onPinCurrentVfo={handlePinCurrentVfo}
-                onCenterOnChannels={() => void handleCenterOnMonitorChannels()}
-                onClearAll={handleClearAllMonitorChannels}
-                onJumpToChannel={(ch) => void handleJumpToMonitorChannel(ch)}
-                onToggleChannelEnabled={handleToggleMonitorChannelEnabled}
-                onRenameChannel={handleRenameMonitorChannel}
-                onRemoveChannel={handleRemoveMonitorChannel}
-              />
-            )}
+            {activeTab === 'monitor' && (() => {
+              const { viewStartNorm, viewEndNorm } = computeVisibleSpanNorm(
+                display.zoom,
+                display.panNormalized,
+              );
+              const visibleRangeHz = {
+                minHz: radio.centerFreqHz + (viewStartNorm - 0.5) * radio.sampleRateHz,
+                maxHz: radio.centerFreqHz + (viewEndNorm - 0.5) * radio.sampleRateHz,
+              };
+              return (
+                <MonitorPanel
+                  channels={monitorChannels}
+                  config={monitorConfig}
+                  readings={monitorReadings}
+                  activeChannelId={activeMonitorId}
+                  activePeak={activeMonitorPeak}
+                  strongestVisiblePeak={strongestVisiblePeak}
+                  visibleRangeHz={visibleRangeHz}
+                  pinMode={pinMode}
+                  onUpdateConfig={handleUpdateMonitorConfig}
+                  onTogglePinMode={() => setPinMode((p) => !p)}
+                  onPinCurrentVfo={handlePinCurrentVfo}
+                  onPinFrequency={handleAddMonitorAtFreq}
+                  onSkipPeakFreq={handleSkipMonitorPeak}
+                  onRemoveSkippedFreq={handleRemoveSkippedPeak}
+                  onClearSkippedFreqs={handleClearSkippedPeaks}
+                  onCenterOnChannels={() => void handleCenterOnMonitorChannels()}
+                  onClearAll={handleClearAllMonitorChannels}
+                  onJumpToChannel={(ch) => void handleJumpToMonitorChannel(ch)}
+                  onToggleChannelEnabled={handleToggleMonitorChannelEnabled}
+                  onRenameChannel={handleRenameMonitorChannel}
+                  onRemoveChannel={handleRemoveMonitorChannel}
+                />
+              );
+            })()}
 
             {activeTab === 'rf' && (
               <>
@@ -3388,6 +3634,8 @@ export const App: React.FC = () => {
                 dmrBook={dmrBook}
                 dmrRecording={dmrRecording}
                 dmrClips={dmrClips}
+                tetraConfig={tetraConfig}
+                tetraState={tetraState}
                 pagerConfig={pagerConfig}
                 pagerState={pagerState}
                 sstvConfig={sstvConfig}
@@ -3407,6 +3655,7 @@ export const App: React.FC = () => {
                       p.protocol !== 'acars' &&
                       p.protocol !== 'ism' &&
                       p.protocol !== 'dmr' &&
+                      p.protocol !== 'tetra' &&
                       p.protocol !== 'pocsag' &&
                       p.protocol !== 'flex' &&
                       p.protocol !== 'sstv' &&
@@ -3425,6 +3674,9 @@ export const App: React.FC = () => {
                 dmrPacketsDecoded={
                   decodedPackets.filter((p) => p.protocol === 'dmr').length
                 }
+                tetraPacketsDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'tetra').length
+                }
                 pagerMessagesDecoded={
                   decodedPackets.filter(
                     (p) => p.protocol === 'pocsag' || p.protocol === 'flex',
@@ -3440,6 +3692,9 @@ export const App: React.FC = () => {
                 onUpdateIsmConfig={handleUpdateIsmConfig}
                 onUpdateDabConfig={handleUpdateDabConfig}
                 onUpdateDmrConfig={handleUpdateDmrConfig}
+                onUpdateTetraConfig={handleUpdateTetraConfig}
+                onTuneTetraFreq={(f) => void handleTuneTetraFreq(f)}
+                onClearTetra={handleClearTetra}
                 onUpdatePagerConfig={handleUpdatePagerConfig}
                 onClearPager={handleClearPager}
                 onTunePagerFreq={(f) => void handleTunePagerFreq(f)}
@@ -3476,19 +3731,70 @@ export const App: React.FC = () => {
             )}
 
             {activeTab === 'tune' && (
-              <AntennaTunerPanel
-                isConnected={deviceInfo !== null}
-                tunedFreqHz={tunedFreqHz}
-                autoGain={radio.autoGain}
-                tunerState={tunerState}
-                measurement={tunerMeasurement}
-                historyDb={tunerHistoryDb}
-                onUpdateState={handleUpdateTunerState}
-                onToggleTone={() => void handleToggleTunerTone()}
-                onSetBaseline={handleSetTunerBaseline}
-                onResetPeak={handleResetTunerPeak}
-                onDisableHardwareAgc={() => void handleToggleAutoGain(false)}
-              />
+              <>
+                <div className="tune-subtabs">
+                  <button
+                    className={`tune-subtab ${tuneSubTab === 'detective' ? 'active' : ''}`}
+                    onClick={() => setTuneSubTab('detective')}
+                  >
+                    Signal ID
+                  </button>
+                  <button
+                    className={`tune-subtab ${tuneSubTab === 'antenna' ? 'active' : ''}`}
+                    onClick={() => setTuneSubTab('antenna')}
+                  >
+                    Antenna Tuner
+                    {tunerState.toneEnabled && <span className="tab-dot live" />}
+                  </button>
+                </div>
+
+                {tuneSubTab === 'detective' ? (
+                  <SignalDetectivePanel
+                    isConnected={deviceInfo !== null}
+                    tunedFreqHz={tunedFreqHz}
+                    capturing={detectiveCapturing}
+                    captureElapsedSec={detectiveElapsedSec}
+                    captureTargetSec={2.5}
+                    analyzing={detectiveAnalyzing}
+                    report={detectiveReport}
+                    error={detectiveError}
+                    onStartLiveCapture={handleStartSignalAnalyze}
+                    onAnalyzeWavFile={(f) => void handleAnalyzeWavFile(f)}
+                    onOpenDecoder={(dec) => {
+                      setActiveTab('decoders');
+                      setActiveDecoder(dec);
+                      if (dec === 'dmr') void handleTuneDmrBand();
+                      else if (dec === 'tetra') void handleTuneTetraFreq();
+                      else if (dec === 'pager') void handleTunePagerFreq();
+                      else if (dec === 'ism') handleUpdateIsmConfig({ enabled: true });
+                      else if (dec === 'sstv') handleUpdateSstvConfig({ enabled: true });
+                      else if (dec === 'lrpt') handleUpdateLrptConfig({ enabled: true });
+                      else if (dec === 'lora') handleUpdateLoraConfig({ enabled: true });
+                      else if (dec === 'acars') handleUpdateAcarsConfig({ enabled: true });
+                      else if (dec === 'adsb') handleUpdateAdsbConfig({ enabled: true });
+                      else if (dec === 'dab') handleUpdateDabConfig({ enabled: true });
+                    }}
+                    onClearReport={() => {
+                      setDetectiveReport(null);
+                      setDetectiveError(null);
+                    }}
+                  />
+                ) : (
+                  <AntennaTunerPanel
+                    isConnected={deviceInfo !== null}
+                    tunedFreqHz={tunedFreqHz}
+                    autoGain={radio.autoGain}
+                    tunerState={tunerState}
+                    measurement={tunerMeasurement}
+                    historyDb={tunerHistoryDb}
+                    onUpdateState={handleUpdateTunerState}
+                    onToggleTone={() => void handleToggleTunerTone()}
+                    onSetBaseline={handleSetTunerBaseline}
+                    onResetPeak={handleResetTunerPeak}
+                    onDisableHardwareAgc={() => void handleToggleAutoGain(false)}
+                  />
+                )}
+              </>
             )}
           </div>
         </aside>

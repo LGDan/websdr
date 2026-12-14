@@ -30,7 +30,95 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora' | 'dab' | 'dmr' | 'pager' | 'sstv' | 'lrpt';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'pager' | 'sstv' | 'lrpt';
+
+export interface TetraDecoderConfig {
+  enabled: boolean;
+}
+
+export type TetraBurstKind = 'SB' | 'NDB1' | 'NDB2';
+
+export interface TetraRawBurst {
+  timestampMs: number;
+  freqHz: number;
+  cfoHz: number;
+  snrDb: number;
+  kind: TetraBurstKind;
+  syncErrors: number;
+  /** 510 quantized soft bits (-127..+127; negative => bit 0, positive => bit 1). */
+  softBits: Int8Array;
+}
+
+export type TetraSlotUsageKind = 'idle' | 'control' | 'traffic' | 'encrypted';
+
+export interface TetraSlotState {
+  timeslot: 1 | 2 | 3 | 4;
+  usage: TetraSlotUsageKind;
+  usageMarker: number | null;
+  label: string;
+  ssi: number | null;
+  encrypted: boolean;
+  lastSeenMs: number;
+}
+
+export interface TetraNeighbourCell {
+  freqHz: number;
+  carrier: number;
+  locationArea: number | null;
+  colorCode: number | null;
+  lastSeenMs: number;
+}
+
+export interface TetraSdsMessage {
+  id: string;
+  timestampMs: number;
+  srcSsi: number | null;
+  dstSsi: number | null;
+  protocol: string;
+  text: string;
+  gps: { lat: number; lon: number } | null;
+}
+
+export interface TetraSeenEntity {
+  ssi: number;
+  kind: 'SSI' | 'GSSI' | 'Broadcast';
+  encrypted: boolean;
+  hits: number;
+  lastActivity: string;
+  lastSeenMs: number;
+}
+
+export interface TetraLiveState {
+  locked: boolean;
+  freqHz: number;
+  snrDb: number;
+  cfoHz: number;
+  mcc: number | null;
+  mnc: number | null;
+  countryName: string | null;
+  networkHint: string | null;
+  colorCode: number | null;
+  locationArea: number | null;
+  sysCode: number | null;
+  mainCarrierFreqHz: number | null;
+  duplexSpacingMhz: number | null;
+  airEncryption: boolean | null;
+  voiceService: boolean | null;
+  sndcpService: boolean | null;
+  sharingMode: string | null;
+  frameNum: number | null;
+  multiframeNum: number | null;
+  timeslotNum: number | null;
+  hyperframeNum: number | null;
+  bschDecoded: number;
+  sysinfoDecoded: number;
+  macDecoded: number;
+  crcFailed: number;
+  slots: [TetraSlotState, TetraSlotState, TetraSlotState, TetraSlotState];
+  neighbours: TetraNeighbourCell[];
+  seenEntities: TetraSeenEntity[];
+  sdsMessages: TetraSdsMessage[];
+}
 
 export interface SstvDecoderConfig {
   enabled: boolean;
@@ -417,6 +505,7 @@ export type DecodedProtocolKind =
   | 'acars'
   | 'ism'
   | 'dmr'
+  | 'tetra'
   | 'pocsag'
   | 'flex'
   | 'sstv'

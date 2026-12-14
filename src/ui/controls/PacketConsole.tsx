@@ -15,6 +15,7 @@ interface PacketConsoleProps {
   acarsEnabled: boolean;
   ismEnabled: boolean;
   dmrEnabled: boolean;
+  tetraEnabled: boolean;
   pagerEnabled: boolean;
   sstvEnabled: boolean;
   lrptEnabled: boolean;
@@ -39,6 +40,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   acarsEnabled,
   ismEnabled,
   dmrEnabled,
+  tetraEnabled,
   pagerEnabled,
   sstvEnabled,
   lrptEnabled,
@@ -58,6 +60,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   if (adsbEnabled) activeLabels.push('ADS-B');
   if (acarsEnabled) activeLabels.push('ACARS');
   if (dmrEnabled) activeLabels.push('DMR');
+  if (tetraEnabled) activeLabels.push('TETRA');
   if (pagerEnabled) activeLabels.push('PAGER');
   if (sstvEnabled) activeLabels.push('SSTV');
   if (lrptEnabled) activeLabels.push('METEOR');

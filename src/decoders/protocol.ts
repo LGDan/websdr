@@ -1,3 +1,5 @@
+import type { RegionId } from '../data/regionProfiles';
+import type { SignalDetectiveReport } from '../dsp/signalDetective';
 import type { LrptCompositeMode, LrptStripEvent } from './lrpt/lrptMsuMr';
 import type { SstvRowEvent, SstvStatusSnapshot } from './sstv/sstvDecoder';
 import type { SstvModeId } from './sstv/sstvModes';
@@ -24,6 +26,8 @@ import type {
   LrptLiveState,
   PagerLiveState,
   PagerRawEvent,
+  TetraLiveState,
+  TetraRawBurst,
 } from './types';
 
 export type DecoderWorkerInbound =
@@ -34,6 +38,7 @@ export type DecoderWorkerInbound =
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
+  | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
   | { type: 'pagerEvents'; events: PagerRawEvent[] }
   | { type: 'sstvAudio'; samples: Float32Array; sampleRateHz: number; freqHz: number }
   | { type: 'sstvConfig'; slantMsPerLine?: number; autoSync?: boolean }
@@ -51,6 +56,13 @@ export type DecoderWorkerInbound =
     }
   | { type: 'lrptSetComposite'; compositeMode: LrptCompositeMode }
   | { type: 'clearLrpt' }
+  | {
+      type: 'analyzeSignal';
+      samplesI16: Int16Array;
+      sampleRateHz: number;
+      tunedFreqHz: number;
+      regionId: RegionId;
+    }
   | {
       type: 'dabFic';
       blocks: DabFicBlock[];
@@ -74,6 +86,7 @@ export type DecoderWorkerInbound =
       audioSampleRateHz?: number;
     }
   | { type: 'clearDmr' }
+  | { type: 'clearTetra' }
   | { type: 'clearPager' }
   | { type: 'clearAdsb' }
   | {
@@ -86,6 +99,7 @@ export type DecoderWorkerInbound =
         | 'ism'
         | 'dab'
         | 'dmr'
+        | 'tetra'
         | 'pocsag'
         | 'flex'
         | 'sstv_pd120'
@@ -97,10 +111,12 @@ export type DecoderWorkerOutbound =
   | { type: 'packets'; packets: DecodedPacket[]; burstId?: string; durationMs?: number }
   | { type: 'adsbAircraft'; aircraft: AdsbAircraftState[] }
   | { type: 'dmrState'; state: DmrLiveState }
+  | { type: 'tetraState'; state: TetraLiveState }
   | { type: 'pagerState'; state: PagerLiveState }
   | { type: 'sstvRows'; rows: SstvRowEvent[]; status: SstvStatusSnapshot }
   | { type: 'sstvStatus'; status: SstvStatusSnapshot }
   | { type: 'lrptUpdate'; state: LrptLiveState; strips: LrptStripEvent[] }
+  | { type: 'signalReport'; report: SignalDetectiveReport }
   | {
       type: 'dmrAudio';
       samples: Float32Array;

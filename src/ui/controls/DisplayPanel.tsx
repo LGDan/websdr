@@ -171,6 +171,18 @@ export const DisplayPanel: React.FC<DisplayPanelProps> = ({
 
         <label
           className="checkbox-label"
+          title="Show RF band allocation brackets along the top of the FFT spectrum plot"
+        >
+          <input
+            type="checkbox"
+            checked={display.showBandPlan}
+            onChange={(e) => onUpdateDisplay({ showBandPlan: e.target.checked })}
+          />
+          <span>Band Plan</span>
+        </label>
+
+        <label
+          className="checkbox-label"
           title="Highlight common HDMI, USB, Ethernet, and oscillator RFI frequencies on the spectrum"
         >
           <input
@@ -178,7 +190,7 @@ export const DisplayPanel: React.FC<DisplayPanelProps> = ({
             checked={display.showRfiMarkers}
             onChange={(e) => onUpdateDisplay({ showRfiMarkers: e.target.checked })}
           />
-          <span>RFI Warnings</span>
+          <span>RFI</span>
         </label>
       </div>
 

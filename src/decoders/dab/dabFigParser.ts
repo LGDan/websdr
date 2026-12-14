@@ -80,6 +80,7 @@ export class DabEnsembleParser {
   private hasLto = false;
   private dateTimeLabel: string | null = null;
   private tiiTransmitters: DabTiiTransmitter[] = [];
+  private tiiCache = new Map<string, { tx: DabTiiTransmitter; lastSeenMs: number }>();
   private subchannels = new Map<number, SubchannelMeta>();
   private services = new Map<number, InternalService>();
 
@@ -98,6 +99,7 @@ export class DabEnsembleParser {
     this.hasLto = false;
     this.dateTimeLabel = null;
     this.tiiTransmitters = [];
+    this.tiiCache.clear();
     this.subchannels.clear();
     this.services.clear();
     this.fibTotal = 0;
@@ -121,9 +123,34 @@ export class DabEnsembleParser {
     this.synced = status.synced;
     this.snrDb = status.snrDb;
     this.cfoHz = status.cfoHz;
-    if (status.tiiTransmitters) {
-      this.tiiTransmitters = status.tiiTransmitters;
+
+    // TII is only broadcast on every second DAB Mode I null symbol; persist detected masts
+    // with smoothed strength and a 12-second hold TTL so they never flicker between frames.
+    const nowMs = Date.now();
+    if (status.tiiTransmitters && status.tiiTransmitters.length > 0) {
+      for (const tx of status.tiiTransmitters) {
+        const key = `${tx.mainId}-${tx.subId}`;
+        const prev = this.tiiCache.get(key);
+        if (prev) {
+          prev.tx = {
+            ...tx,
+            strengthDb: prev.tx.strengthDb * 0.65 + tx.strengthDb * 0.35,
+          };
+          prev.lastSeenMs = nowMs;
+        } else {
+          this.tiiCache.set(key, { tx: { ...tx }, lastSeenMs: nowMs });
+        }
+      }
     }
+    for (const [key, entry] of this.tiiCache.entries()) {
+      if (nowMs - entry.lastSeenMs > 12_000) {
+        this.tiiCache.delete(key);
+      }
+    }
+    this.tiiTransmitters = Array.from(this.tiiCache.values())
+      .map((e) => e.tx)
+      .sort((a, b) => b.strengthDb - a.strengthDb)
+      .slice(0, 4);
   }
 
   recordFibStats(crcOkCount: number, totalCount = 3): void {

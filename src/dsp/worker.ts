@@ -8,6 +8,7 @@ let rnnoiseLoaded = false;
 let lastSpectrumPostMs = 0;
 let lastTelemetryPostMs = 0;
 let lastRecStatusPostMs = 0;
+let currentRecPurpose: 'download' | 'analyze' = 'download';
 let lastDabStatusPostMs = 0;
 let sampleCounter = 0;
 let rateWindowStartMs = performance.now();
@@ -91,6 +92,7 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
 
     case 'startIqRecord': {
       if (!pipeline) return;
+      currentRecPurpose = msg.purpose ?? 'download';
       pipeline.startIqRecording(msg.maxDurationSec ?? 5);
       const st = pipeline.iqRecordingStatus;
       lastRecStatusPostMs = performance.now();
@@ -104,8 +106,12 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
       const st = pipeline.iqRecordingStatus;
       postOutbound({ type: 'iqRecordingStatus', ...st });
       if (rec) {
-        postOutbound({ type: 'iqRecordingReady', recording: rec }, [rec.samplesI16.buffer]);
+        postOutbound(
+          { type: 'iqRecordingReady', recording: rec, purpose: currentRecPurpose },
+          [rec.samplesI16.buffer],
+        );
       }
+      currentRecPurpose = 'download';
       break;
     }
 
@@ -193,6 +199,16 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         });
       }
 
+      if (result.tetraBursts.length > 0) {
+        postOutbound(
+          {
+            type: 'tetraBursts',
+            bursts: result.tetraBursts,
+          },
+          result.tetraBursts.map((b) => b.softBits.buffer),
+        );
+      }
+
       if (result.pagerEvents.length > 0) {
         postOutbound({
           type: 'pagerEvents',
@@ -261,7 +277,11 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         const rec = result.completedRecording;
         const st = pipeline.iqRecordingStatus;
         postOutbound({ type: 'iqRecordingStatus', ...st });
-        postOutbound({ type: 'iqRecordingReady', recording: rec }, [rec.samplesI16.buffer]);
+        postOutbound(
+          { type: 'iqRecordingReady', recording: rec, purpose: currentRecPurpose },
+          [rec.samplesI16.buffer],
+        );
+        currentRecPurpose = 'download';
       } else if (pipeline.iqRecordingStatus.recording && now - lastRecStatusPostMs >= 100) {
         lastRecStatusPostMs = now;
         postOutbound({ type: 'iqRecordingStatus', ...pipeline.iqRecordingStatus });

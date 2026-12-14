@@ -1,5 +1,5 @@
 import React from 'react';
-import type { MonitorChannelReading } from '../../sdr/monitorScanner';
+import type { MonitorChannelReading, MonitorPeakReading } from '../../sdr/monitorScanner';
 import type { MonitorChannel, MonitorConfig } from '../../types/sdr';
 
 interface MonitorPanelProps {
@@ -7,10 +7,17 @@ interface MonitorPanelProps {
   config: MonitorConfig;
   readings: Record<string, MonitorChannelReading>;
   activeChannelId: string | null;
+  activePeak: MonitorPeakReading | null;
+  strongestVisiblePeak: MonitorPeakReading | null;
+  visibleRangeHz: { minHz: number; maxHz: number };
   pinMode: boolean;
   onUpdateConfig: (partial: Partial<MonitorConfig>) => void;
   onTogglePinMode: () => void;
   onPinCurrentVfo: () => void;
+  onPinFrequency: (freqHz: number) => void;
+  onSkipPeakFreq: (freqHz: number) => void;
+  onRemoveSkippedFreq: (freqHz: number) => void;
+  onClearSkippedFreqs: () => void;
   onCenterOnChannels: () => void;
   onClearAll: () => void;
   onJumpToChannel: (channel: MonitorChannel) => void;
@@ -24,10 +31,17 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
   config,
   readings,
   activeChannelId,
+  activePeak,
+  strongestVisiblePeak,
+  visibleRangeHz,
   pinMode,
   onUpdateConfig,
   onTogglePinMode,
   onPinCurrentVfo,
+  onPinFrequency,
+  onSkipPeakFreq,
+  onRemoveSkippedFreq,
+  onClearSkippedFreqs,
   onCenterOnChannels,
   onClearAll,
   onJumpToChannel,
@@ -35,11 +49,22 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
   onRenameChannel,
   onRemoveChannel,
 }) => {
+  const mode = config.mode ?? 'channels';
+  const isPeakMode = mode === 'peak';
   const activeChannel = activeChannelId
     ? channels.find((c) => c.id === activeChannelId) ?? null
     : null;
 
   const enabledCount = channels.filter((c) => c.enabled).length;
+  const skippedFreqs = config.peakIgnoredFreqsHz ?? [];
+
+  const displayPeak = activePeak ?? strongestVisiblePeak;
+  const peakAboveThresh = Boolean(
+    displayPeak && displayPeak.powerDb >= config.thresholdDb,
+  );
+  const peakBarPct = displayPeak
+    ? Math.max(0, Math.min(100, ((displayPeak.powerDb + 115) / 105) * 100))
+    : 0;
 
   return (
     <section className="control-card">
@@ -47,52 +72,52 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
         <h3>Auto-Monitor</h3>
         <div className="header-actions">
           {config.enabled && (
-            <span className={`badge ${activeChannel ? 'badge-live' : 'badge-scan'}`}>
-              {activeChannel ? `LOCK: ${activeChannel.label}` : 'SCANNING'}
+            <span
+              className={`badge ${
+                (isPeakMode ? activePeak : activeChannel) ? 'badge-live' : 'badge-scan'
+              }`}
+            >
+              {isPeakMode
+                ? activePeak
+                  ? `${(activePeak.freqHz / 1_000_000).toFixed(3)}M`
+                  : 'HUNTING'
+                : activeChannel
+                  ? `LOCK: ${activeChannel.label}`
+                  : 'SCANNING'}
             </span>
           )}
           <button
             className={`btn-tiny ${config.enabled ? 'btn-play' : ''}`}
-            disabled={channels.length === 0 && !config.enabled}
+            disabled={!isPeakMode && channels.length === 0 && !config.enabled}
             onClick={() => onUpdateConfig({ enabled: !config.enabled })}
-            title="Automatically jump VFO to whichever monitored channel crosses the threshold"
+            title={
+              isPeakMode
+                ? 'Automatically jump VFO to the highest peak above threshold across the visible spectrum'
+                : 'Automatically jump VFO to whichever monitored channel crosses the threshold'
+            }
           >
             {config.enabled ? 'Active' : 'Enable'}
           </button>
         </div>
       </div>
 
-      <div className="preset-row">
+      {/* Mode Switcher: Pinned Channels vs Visible Spectrum Peak Hunt */}
+      <div className="tune-subtabs">
         <button
-          className="btn-tiny"
-          onClick={onPinCurrentVfo}
-          title="Pin the current VFO frequency, mode, and bandwidth"
+          className={`tune-subtab ${!isPeakMode ? 'active' : ''}`}
+          onClick={() => onUpdateConfig({ mode: 'channels' })}
         >
-          + Pin VFO
+          Pinned ({channels.length})
         </button>
         <button
-          className={`btn-tiny ${pinMode ? 'btn-warn' : ''}`}
-          onClick={onTogglePinMode}
-          title="Click anywhere on the spectrum or waterfall to drop monitor pins (or use Right-Click / Alt+Click)"
+          className={`tune-subtab ${isPeakMode ? 'active' : ''}`}
+          onClick={() => onUpdateConfig({ mode: 'peak' })}
         >
-          {pinMode ? 'Done Pinning' : 'Pin on Click'}
+          Visible Peak
         </button>
-        {enabledCount >= 2 && (
-          <button
-            className="btn-tiny"
-            onClick={onCenterOnChannels}
-            title="Move RF center to the midpoint of all enabled pins so they sit in-span simultaneously"
-          >
-            Center Span
-          </button>
-        )}
-        {channels.length > 0 && (
-          <button className="btn-tiny" onClick={onClearAll} title="Remove all monitor pins">
-            Clear
-          </button>
-        )}
       </div>
 
+      {/* Shared Trigger Threshold & Hold Time Sliders */}
       <div className="slider-field">
         <div className="field-label-row">
           <span>Trigger Threshold</span>
@@ -123,102 +148,234 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
         />
       </div>
 
-      <div className="toggle-row">
-        <label
-          className="checkbox-label"
-          title="Automatically switch modulation mode and filter bandwidth to match the active monitor channel"
-        >
-          <input
-            type="checkbox"
-            checked={config.syncModeAndBandwidth}
-            onChange={(e) => onUpdateConfig({ syncModeAndBandwidth: e.target.checked })}
-          />
-          <span>Auto-switch Mode &amp; BW</span>
-        </label>
-        <span className="device-meta">{enabledCount} active</span>
-      </div>
+      {isPeakMode ? (
+        <>
+          <div className={`monitor-peak-card ${activePeak ? 'locked' : ''}`}>
+            <div className="monitor-peak-head">
+              <span className="device-meta">
+                {activePeak ? 'Locked Peak' : 'Strongest Visible Peak'}
+              </span>
+              <span className={`mono monitor-db ${peakAboveThresh ? 'hot' : ''}`}>
+                {displayPeak ? `${displayPeak.powerDb.toFixed(1)} dBFS` : '—'}
+              </span>
+            </div>
 
-      {channels.length === 0 ? (
-        <p className="monitor-empty">
-          Right-click (or <strong>Alt+Click</strong>) peaks on the spectrum/waterfall, or click{' '}
-          <strong>+ Pin VFO</strong> to monitor channels and auto-follow conversations.
-        </p>
-      ) : (
-        <div className="monitor-list">
-          {channels.map((ch) => {
-            const reading = readings[ch.id];
-            const isActive = ch.id === activeChannelId;
-            const inSpan = reading?.inSpan ?? true;
-            const powerDb = reading?.powerDb ?? null;
-            const pct =
-              powerDb !== null
-                ? Math.max(0, Math.min(100, ((powerDb + 115) / 105) * 100))
-                : 0;
+            <div className="monitor-peak-freq mono">
+              {displayPeak
+                ? `${(displayPeak.freqHz / 1_000_000).toFixed(4)} MHz`
+                : 'Waiting for spectrum…'}
+            </div>
 
-            return (
+            <div className="mini-bar-track">
               <div
-                key={ch.id}
-                className={`monitor-row ${isActive ? 'active' : ''} ${!ch.enabled ? 'muted' : ''}`}
+                className={`mini-bar-fill ${peakAboveThresh ? 'hot' : ''}`}
+                style={{ width: `${peakBarPct}%` }}
+              />
+            </div>
+
+            <div className="monitor-peak-span mono">
+              Span {(visibleRangeHz.minHz / 1_000_000).toFixed(3)} –{' '}
+              {(visibleRangeHz.maxHz / 1_000_000).toFixed(3)} MHz
+            </div>
+
+            <div className="preset-row">
+              <button
+                className="btn-tiny"
+                disabled={!displayPeak}
+                onClick={() => {
+                  if (displayPeak) onSkipPeakFreq(displayPeak.freqHz);
+                }}
+                title="Temporarily ignore this frequency (e.g. RFI or constant carrier) so Peak Hunt jumps to the next highest peak"
               >
-                <input
-                  type="checkbox"
-                  checked={ch.enabled}
-                  onChange={(e) => onToggleChannelEnabled(ch.id, e.target.checked)}
-                  title="Include channel in auto-monitor"
-                />
+                Skip Peak
+              </button>
+              <button
+                className="btn-tiny"
+                disabled={!displayPeak}
+                onClick={() => {
+                  if (displayPeak) onPinFrequency(displayPeak.freqHz);
+                }}
+                title="Save this peak frequency to your Pinned Channels list"
+              >
+                + Pin Peak
+              </button>
+            </div>
+          </div>
 
-                <input
-                  className="monitor-label-input"
-                  type="text"
-                  value={ch.label}
-                  maxLength={10}
-                  onChange={(e) => onRenameChannel(ch.id, e.target.value)}
-                  aria-label="Channel label"
-                />
+          <div className="toggle-row">
+            <label
+              className="checkbox-label"
+              title="Ignore ±3 kHz around the RF center frequency to avoid locking onto the RTL-SDR DC spike"
+            >
+              <input
+                type="checkbox"
+                checked={config.peakExcludeDc !== false}
+                onChange={(e) => onUpdateConfig({ peakExcludeDc: e.target.checked })}
+              />
+              <span>Ignore DC spike (±3 kHz)</span>
+            </label>
+          </div>
 
-                <button
-                  className="monitor-freq-btn"
-                  onClick={() => onJumpToChannel(ch)}
-                  title={`Jump to ${(ch.freqHz / 1_000_000).toFixed(4)} MHz (${ch.mode})`}
-                >
-                  <span className="mono">{(ch.freqHz / 1_000_000).toFixed(4)}</span>
-                  <span className="monitor-mode-tag">{ch.mode}</span>
-                </button>
-
-                <div className="monitor-meter-col">
-                  {inSpan && powerDb !== null ? (
-                    <>
-                      <span
-                        className={`mono monitor-db ${reading?.aboveThreshold ? 'hot' : ''}`}
-                      >
-                        {powerDb.toFixed(0)} dB
-                      </span>
-                      <div className="mini-bar-track">
-                        <div
-                          className={`mini-bar-fill ${reading?.aboveThreshold ? 'hot' : ''}`}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <span className="out-of-span" title="Outside current RF bandwidth">
-                      OUT
-                    </span>
-                  )}
-                </div>
-
-                <button
-                  className="monitor-del-btn"
-                  onClick={() => onRemoveChannel(ch.id)}
-                  title="Remove monitor point"
-                  aria-label={`Remove ${ch.label}`}
-                >
-                  ×
+          {skippedFreqs.length > 0 && (
+            <div className="monitor-skip-box">
+              <div className="field-label-row">
+                <span>Skipped Frequencies ({skippedFreqs.length})</span>
+                <button className="btn-tiny" onClick={onClearSkippedFreqs}>
+                  Clear Skips
                 </button>
               </div>
-            );
-          })}
-        </div>
+              <div className="preset-row">
+                {skippedFreqs.map((f) => (
+                  <button
+                    key={f}
+                    className="btn-chip mono"
+                    onClick={() => onRemoveSkippedFreq(f)}
+                    title="Click to remove lockout"
+                  >
+                    {(f / 1_000_000).toFixed(3)} ×
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <p className="monitor-empty">
+            Automatically jumps your VFO to the strongest signal above{' '}
+            <strong>{config.thresholdDb} dBFS</strong> inside the currently visible spectrum. Zoom
+            or pan the waterfall to narrow the scan window.
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="preset-row">
+            <button
+              className="btn-tiny"
+              onClick={onPinCurrentVfo}
+              title="Pin the current VFO frequency, mode, and bandwidth"
+            >
+              + Pin VFO
+            </button>
+            <button
+              className={`btn-tiny ${pinMode ? 'btn-warn' : ''}`}
+              onClick={onTogglePinMode}
+              title="Click anywhere on the spectrum or waterfall to drop monitor pins (or use Right-Click / Alt+Click)"
+            >
+              {pinMode ? 'Done Pinning' : 'Pin on Click'}
+            </button>
+            {enabledCount >= 2 && (
+              <button
+                className="btn-tiny"
+                onClick={onCenterOnChannels}
+                title="Move RF center to the midpoint of all enabled pins so they sit in-span simultaneously"
+              >
+                Center Span
+              </button>
+            )}
+            {channels.length > 0 && (
+              <button className="btn-tiny" onClick={onClearAll} title="Remove all monitor pins">
+                Clear
+              </button>
+            )}
+          </div>
+
+          <div className="toggle-row">
+            <label
+              className="checkbox-label"
+              title="Automatically switch modulation mode and filter bandwidth to match the active monitor channel"
+            >
+              <input
+                type="checkbox"
+                checked={config.syncModeAndBandwidth}
+                onChange={(e) => onUpdateConfig({ syncModeAndBandwidth: e.target.checked })}
+              />
+              <span>Auto-switch Mode &amp; BW</span>
+            </label>
+            <span className="device-meta">{enabledCount} active</span>
+          </div>
+
+          {channels.length === 0 ? (
+            <p className="monitor-empty">
+              Right-click (or <strong>Alt+Click</strong>) peaks on the spectrum/waterfall, or click{' '}
+              <strong>+ Pin VFO</strong> to monitor channels and auto-follow conversations.
+            </p>
+          ) : (
+            <div className="monitor-list">
+              {channels.map((ch) => {
+                const reading = readings[ch.id];
+                const isActive = ch.id === activeChannelId;
+                const inSpan = reading?.inSpan ?? true;
+                const powerDb = reading?.powerDb ?? null;
+                const pct =
+                  powerDb !== null
+                    ? Math.max(0, Math.min(100, ((powerDb + 115) / 105) * 100))
+                    : 0;
+
+                return (
+                  <div
+                    key={ch.id}
+                    className={`monitor-row ${isActive ? 'active' : ''} ${!ch.enabled ? 'muted' : ''}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={ch.enabled}
+                      onChange={(e) => onToggleChannelEnabled(ch.id, e.target.checked)}
+                      title="Include channel in auto-monitor"
+                    />
+
+                    <input
+                      className="monitor-label-input"
+                      type="text"
+                      value={ch.label}
+                      maxLength={10}
+                      onChange={(e) => onRenameChannel(ch.id, e.target.value)}
+                      aria-label="Channel label"
+                    />
+
+                    <button
+                      className="monitor-freq-btn"
+                      onClick={() => onJumpToChannel(ch)}
+                      title={`Jump to ${(ch.freqHz / 1_000_000).toFixed(4)} MHz (${ch.mode})`}
+                    >
+                      <span className="mono">{(ch.freqHz / 1_000_000).toFixed(4)}</span>
+                      <span className="monitor-mode-tag">{ch.mode}</span>
+                    </button>
+
+                    <div className="monitor-meter-col">
+                      {inSpan && powerDb !== null ? (
+                        <>
+                          <span
+                            className={`mono monitor-db ${reading?.aboveThreshold ? 'hot' : ''}`}
+                          >
+                            {powerDb.toFixed(0)} dB
+                          </span>
+                          <div className="mini-bar-track">
+                            <div
+                              className={`mini-bar-fill ${reading?.aboveThreshold ? 'hot' : ''}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <span className="out-of-span" title="Outside current RF bandwidth">
+                          OUT
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      className="monitor-del-btn"
+                      onClick={() => onRemoveChannel(ch.id)}
+                      title="Remove monitor point"
+                      aria-label={`Remove ${ch.label}`}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </section>
   );

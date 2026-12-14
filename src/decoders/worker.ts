@@ -1,3 +1,4 @@
+import { analyzeIqSignal } from '../dsp/signalDetective';
 import { dissectAcarsFrame } from './acars/acarsDissector';
 import { AcarsMultiChannelScanner, modulateAcarsFrameIq } from './acars/acarsPhy';
 import { AdsbDissector } from './adsb/adsbDissector';
@@ -45,6 +46,8 @@ import {
   type SstvRowEvent,
 } from './sstv/sstvDecoder';
 import type { SstvModeId } from './sstv/sstvModes';
+import { buildTetraSyncSlotBits, TetraSessionTracker } from './tetra/tetraDissector';
+import { modulateTetraSlotsIq, TetraPhyScanner } from './tetra/tetraPhy';
 import type {
   DecodedPacket,
   DmrVoiceSlotFilter,
@@ -60,7 +63,9 @@ const dabFicDecoder = new DabFicDecoder();
 const dabEnsembleParser = new DabEnsembleParser();
 const dabAudioSession = new DabAudioSession();
 const dmrTracker = new DmrSessionTracker();
+const tetraTracker = new TetraSessionTracker();
 const pagerTracker = new PagerSessionTracker();
+let lastTetraStatePostMs = 0;
 const sstvDecoder = new SstvDecoder(12_000);
 const lrptDeframer = new CcsdsCaduDeframer();
 const lrptMsu = new MeteorMsuMrAssembler();
@@ -629,6 +634,17 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'analyzeSignal') {
+    const report = analyzeIqSignal({
+      samplesI16: msg.samplesI16,
+      sampleRateHz: msg.sampleRateHz,
+      tunedFreqHz: msg.tunedFreqHz,
+      regionId: msg.regionId,
+    });
+    postOut({ type: 'signalReport', report });
+    return;
+  }
+
   if (msg.type === 'clearDab') {
     dabEnsembleParser.reset(msg.freqHz ?? 0);
     await dabAudioSession.selectSubchannel(null);
@@ -797,6 +813,29 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
   if (msg.type === 'clearDmr') {
     dmrTracker.reset();
     postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
+    return;
+  }
+
+  if (msg.type === 'tetraBursts') {
+    const packets: DecodedPacket[] = [];
+    for (const b of msg.bursts) {
+      const pkts = tetraTracker.processBurst(b);
+      for (const p of pkts) packets.push(p);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    const now = performance.now();
+    if (packets.length > 0 || now - lastTetraStatePostMs >= 200) {
+      lastTetraStatePostMs = now;
+      postOut({ type: 'tetraState', state: tetraTracker.getLiveState() });
+    }
+    return;
+  }
+
+  if (msg.type === 'clearTetra') {
+    tetraTracker.reset();
+    postOut({ type: 'tetraState', state: tetraTracker.getLiveState() });
     return;
   }
 
@@ -983,6 +1022,58 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     }
     if (msg.kind === 'lrpt') {
       await runLrptLoopbackTest();
+      return;
+    }
+    if (msg.kind === 'tetra') {
+      const slots = [
+        buildTetraSyncSlotBits({
+          mcc: 234,
+          mnc: 84,
+          colorCode: 3,
+          timeslot: 1,
+          frameNum: 1,
+          multiframeNum: 5,
+          freqBand: 4,
+          mainCarrier: 1626,
+          locationArea: 3,
+          airEncryption: false,
+        }),
+        buildTetraSyncSlotBits({
+          mcc: 234,
+          mnc: 84,
+          colorCode: 3,
+          timeslot: 2,
+          frameNum: 1,
+          multiframeNum: 5,
+          freqBand: 4,
+          mainCarrier: 1626,
+          locationArea: 3,
+          airEncryption: false,
+        }),
+        buildTetraSyncSlotBits({
+          mcc: 234,
+          mnc: 84,
+          colorCode: 3,
+          timeslot: 3,
+          frameNum: 1,
+          multiframeNum: 5,
+          freqBand: 4,
+          mainCarrier: 1626,
+          locationArea: 3,
+          airEncryption: false,
+        }),
+      ];
+      const mod = modulateTetraSlotsIq({ slots, sampleRateHz: 72_000, cfoHz: -680, snrDb: 18 });
+      const phy = new TetraPhyScanner(mod.sampleRateHz);
+      const bursts = phy.processBasebandIq(mod.iq, mod.iq.length >>> 1, 440_650_000);
+      const packets: DecodedPacket[] = [];
+      for (const b of bursts) {
+        packets.push(...tetraTracker.processBurst(b));
+      }
+      if (packets.length > 0) {
+        postOut({ type: 'packets', packets });
+      }
+      postOut({ type: 'tetraState', state: tetraTracker.getLiveState() });
       return;
     }
     const t0 = performance.now();

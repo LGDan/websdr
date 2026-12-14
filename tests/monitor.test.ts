@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { measureChannelPowerDb, MonitorScannerEngine } from '../src/sdr/monitorScanner';
+import {
+  computeVisibleSpanNorm,
+  findHighestVisiblePeak,
+  measureChannelPowerDb,
+  MonitorScannerEngine,
+} from '../src/sdr/monitorScanner';
 import type { MonitorChannel, MonitorConfig } from '../src/types/sdr';
 
 function makeSpectrum(
@@ -125,5 +130,63 @@ describe('MonitorScannerEngine', () => {
     const released = scanner.evaluate(quiet, centerFreq, fs, 1300, [CH1, CH2], DEFAULT_CFG);
     expect(released.activeChannelId).toBeNull();
     expect(released.jumpToChannel).toBeNull();
+  });
+
+  it('Visible Peak mode finds and jumps to highest peak inside zoomed visible span while excluding DC & skips', () => {
+    const scanner = new MonitorScannerEngine();
+    const peakCfg: MonitorConfig = {
+      enabled: true,
+      mode: 'peak',
+      thresholdDb: -60,
+      hangTimeMs: 800,
+      syncModeAndBandwidth: false,
+      peakExcludeDc: true,
+      peakIgnoredFreqsHz: [],
+    };
+
+    // Visible span zoomed 2x centered at 119.0 MHz -> visible [118.488 .. 119.512 MHz]
+    const vis = computeVisibleSpanNorm(2, 0);
+    const ctx = { ...vis, vfoBandwidthHz: 12_500 };
+
+    // Put a huge out-of-view signal at 119.8 MHz (-20 dB), a DC spike at 119.0 MHz (-15 dB),
+    // and two in-view signals: 118.7 MHz (-45 dB) and 119.3 MHz (-38 dB).
+    const bins = makeSpectrum(2048, centerFreq, fs, -90, [
+      { freqHz: 119_800_000, db: -20 }, // outside zoomed view
+      { freqHz: 119_000_000, db: -15 }, // center DC spike -> ignored
+      { freqHz: 118_700_000, db: -45 },
+      { freqHz: 119_300_000, db: -38 }, // highest valid visible peak!
+    ]);
+
+    const found = findHighestVisiblePeak(bins, centerFreq, fs, {
+      ...vis,
+      excludeDc: true,
+    });
+    expect(found).not.toBeNull();
+    expect(Math.abs(found!.freqHz - 119_300_000)).toBeLessThanOrEqual(1_000);
+
+    // 2-frame debounce -> jumps to 119.3 MHz
+    const r1 = scanner.evaluate(bins, centerFreq, fs, 100, [], peakCfg, ctx);
+    expect(r1.jumpToFreqHz).toBeNull();
+    const r2 = scanner.evaluate(bins, centerFreq, fs, 130, [], peakCfg, ctx);
+    expect(r2.jumpToFreqHz).not.toBeNull();
+    expect(Math.abs(r2.jumpToFreqHz! - 119_300_000)).toBeLessThanOrEqual(1_000);
+
+    // Now skip 119.3 MHz -> should immediately unlock and jump to 118.7 MHz after debounce
+    const skipCfg: MonitorConfig = { ...peakCfg, peakIgnoredFreqsHz: [119_300_000] };
+    scanner.evaluate(bins, centerFreq, fs, 200, [], skipCfg, ctx);
+    const r4 = scanner.evaluate(bins, centerFreq, fs, 230, [], skipCfg, ctx);
+    expect(r4.jumpToFreqHz).not.toBeNull();
+    expect(Math.abs(r4.jumpToFreqHz! - 118_700_000)).toBeLessThanOrEqual(1_000);
+
+    // A decisively stronger peak (+10 dB) pops up at 119.15 MHz -> preempts after 3 frames
+    const strongerBins = makeSpectrum(2048, centerFreq, fs, -90, [
+      { freqHz: 118_700_000, db: -45 },
+      { freqHz: 119_150_000, db: -30 },
+    ]);
+    expect(scanner.evaluate(strongerBins, centerFreq, fs, 300, [], skipCfg, ctx).jumpToFreqHz).toBeNull();
+    expect(scanner.evaluate(strongerBins, centerFreq, fs, 330, [], skipCfg, ctx).jumpToFreqHz).toBeNull();
+    const preempt = scanner.evaluate(strongerBins, centerFreq, fs, 360, [], skipCfg, ctx);
+    expect(preempt.jumpToFreqHz).not.toBeNull();
+    expect(Math.abs(preempt.jumpToFreqHz! - 119_150_000)).toBeLessThanOrEqual(1_000);
   });
 });

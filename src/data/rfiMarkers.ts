@@ -174,6 +174,23 @@ export const COMMON_RFI_MARKERS: readonly RfiMarker[] = [
     detail: '445.500 MHz HDMI 1080p 60 Hz pixel clock 3rd harmonic (3×148.5 MHz)',
   },
   {
+    freqHz: 450_000_000,
+    shortLabel: 'Eth 18×25M',
+    detail: '450.000 MHz Ethernet / PC clock harmonic (18×25 MHz / 9×50 MHz)',
+    toleranceHz: 30_000,
+  },
+  {
+    freqHz: 459_000_000,
+    shortLabel: 'Video 17×27M',
+    detail: '459.000 MHz 27 MHz video / HDMI / STB reference clock 17th harmonic',
+    toleranceHz: 20_000,
+  },
+  {
+    freqHz: 460_800_000,
+    shortLabel: 'RTL 16×XO',
+    detail: '460.800 MHz RTL-SDR internal 28.8 MHz TCXO 16th harmonic',
+  },
+  {
     freqHz: 480_000_000,
     shortLabel: 'USB HS 480M',
     detail: '480 MHz USB 2.0 High-Speed bus clock',
