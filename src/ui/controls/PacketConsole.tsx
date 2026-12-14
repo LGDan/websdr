@@ -12,6 +12,7 @@ interface PacketConsoleProps {
   burstsDetected: number;
   loraEnabled: boolean;
   adsbEnabled: boolean;
+  acarsEnabled: boolean;
   onClearPackets: () => void;
   onExportBurst: (burstId: string) => void;
   hasSavedBurst: (burstId: string) => boolean;
@@ -30,6 +31,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   burstsDetected,
   loraEnabled,
   adsbEnabled,
+  acarsEnabled,
   onClearPackets,
   onExportBurst,
   hasSavedBurst,
@@ -42,12 +44,12 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
     : null;
 
   const latestSavedBurst = burstLogs.find((b) => hasSavedBurst(b.burstId));
-  const statusBadge = adsbEnabled
-    ? 'ADS-B LIVE'
-    : loraEnabled
-      ? 'LORA LIVE'
-      : 'STANDBY';
-  const anyActive = adsbEnabled || loraEnabled;
+  const activeLabels: string[] = [];
+  if (adsbEnabled) activeLabels.push('ADS-B');
+  if (acarsEnabled) activeLabels.push('ACARS');
+  if (loraEnabled) activeLabels.push('LORA');
+  const statusBadge = activeLabels.length > 0 ? `${activeLabels.join(' + ')} LIVE` : 'STANDBY';
+  const anyActive = activeLabels.length > 0;
 
   return (
     <section className="packet-console">
@@ -104,9 +106,9 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
           <>
             {packets.length === 0 ? (
               <div className="packet-empty">
-                No decoded packets yet. Tune to <strong>1090 MHz (ADS-B)</strong> or{' '}
-                <strong>868 MHz (LoRa)</strong> in the Decoders tab, or click a{' '}
-                <strong>Test</strong> loopback button.
+                No decoded packets yet. Tune to <strong>1090 MHz (ADS-B)</strong>,{' '}
+                <strong>131 MHz (ACARS)</strong>, or <strong>868 MHz (LoRa)</strong> in the
+                Decoders tab, or click a <strong>Test</strong> loopback button.
               </div>
             ) : (
               <table className="packet-table">
@@ -168,7 +170,9 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                   <span className="mono">
                     {selectedPacket.protocol === 'adsb'
                       ? `Mode S DF${selectedPacket.syncWord} · ${selectedPacket.payloadBytes.length} bytes`
-                      : `CFO: ${selectedPacket.cfoHz >= 0 ? '+' : ''}${selectedPacket.cfoHz} Hz · Sync: 0x${selectedPacket.syncWord.toString(16).padStart(2, '0').toUpperCase()} · ${selectedPacket.payloadBytes.length} bytes`}
+                      : selectedPacket.protocol === 'acars'
+                        ? `ACARS VHF ${(selectedPacket.freqHz / 1_000_000).toFixed(3)} MHz · ${selectedPacket.payloadBytes.length} bytes`
+                        : `CFO: ${selectedPacket.cfoHz >= 0 ? '+' : ''}${selectedPacket.cfoHz} Hz · Sync: 0x${selectedPacket.syncWord.toString(16).padStart(2, '0').toUpperCase()} · ${selectedPacket.payloadBytes.length} bytes`}
                   </span>
                   {selectedPacket.burstId && hasSavedBurst(selectedPacket.burstId) && (
                     <button
@@ -180,13 +184,21 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                   )}
                 </div>
                 <div className="inspector-kv-grid">
-                  {Object.entries(selectedPacket.details).map(([k, v]) => (
-                    <div key={k} className="inspector-kv">
-                      <span>{k}</span>
-                      <strong className="mono">{v === null ? '—' : String(v)}</strong>
-                    </div>
-                  ))}
+                  {Object.entries(selectedPacket.details)
+                    .filter(([k]) => k !== 'Message Text')
+                    .map(([k, v]) => (
+                      <div key={k} className="inspector-kv">
+                        <span>{k}</span>
+                        <strong className="mono">{v === null ? '—' : String(v)}</strong>
+                      </div>
+                    ))}
                 </div>
+                {typeof selectedPacket.details['Message Text'] === 'string' &&
+                  selectedPacket.details['Message Text'].length > 0 && (
+                    <pre className="inspector-message-box">
+                      {selectedPacket.details['Message Text']}
+                    </pre>
+                  )}
                 <div className="inspector-hex mono">{selectedPacket.payloadHex}</div>
               </div>
             )}

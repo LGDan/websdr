@@ -1002,6 +1002,54 @@ input[type='number'] {
   color: #d8b4fe;
 }
 
+.proto-acars {
+  background: rgba(251, 191, 36, 0.2);
+  color: #fcd34d;
+}
+
+.three-col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.acars-channel-chip {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.acars-channel-chip.in-span {
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #86efac;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.acars-channel-chip:hover {
+  border-color: var(--accent);
+}
+
+.inspector-message-box {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.7);
+  border: 1px solid var(--border-strong);
+  color: #f8fafc;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 90px;
+  overflow-y: auto;
+}
+
 .crc-pill {
   font-family: var(--mono);
   font-size: 9px;

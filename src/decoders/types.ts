@@ -30,7 +30,26 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'lora' | 'adsb';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'lora';
+
+export type AcarsRegionPresetId = 'europe_uk' | 'north_america' | 'global' | 'vfo';
+
+export interface AcarsDecoderConfig {
+  enabled: boolean;
+  region: AcarsRegionPresetId;
+  /** Target VHF ACARS frequencies in Hz monitored simultaneously when inside the SDR span. */
+  channelsHz: number[];
+}
+
+export interface AcarsRawFrame {
+  timestampMs: number;
+  freqHz: number;
+  /** 7-bit stripped ARINC 618 bytes from Mode through ETX/ETB inclusive. */
+  bytes: Uint8Array;
+  crcValid: boolean;
+  corrected: boolean;
+  snrDb: number;
+}
 
 export interface AdsbDecoderConfig {
   enabled: boolean;
@@ -73,7 +92,7 @@ export interface AdsbAircraftState {
   trail: AdsbTrailPoint[];
 }
 
-export type DecodedProtocolKind = 'meshtastic' | 'lorawan' | 'lora' | 'adsb';
+export type DecodedProtocolKind = 'meshtastic' | 'lorawan' | 'lora' | 'adsb' | 'acars';
 
 export interface BurstDiagnostic {
   burstId: string;

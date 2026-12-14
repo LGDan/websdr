@@ -1,3 +1,5 @@
+import { dissectAcarsFrame } from './acars/acarsDissector';
+import { AcarsMultiChannelScanner, modulateAcarsFrameIq } from './acars/acarsPhy';
 import { AdsbDissector } from './adsb/adsbDissector';
 import {
   AdsbPhyScanner,
@@ -178,6 +180,45 @@ function runAdsbLoopbackTest(): void {
   }
 }
 
+function runAcarsLoopbackTest(): void {
+  // Synthesize two simultaneous Heathrow UK VHF ACARS channels (131.725 & 131.525 MHz)
+  // inside a 1.024 MSPS span centered at 131.650 MHz and run them through the full multi-channel scanner.
+  const centerHz = 131_650_000;
+  const fs = 1_024_000;
+  const enc = new TextEncoder();
+
+  // Downlink on 131.725 MHz (+75 kHz offset): Mode '2', Reg '.G-XWBA', NAK (0x15), Label 'H1', Block '1', STX (0x02), Seq 'M42A', Flt 'BA0117', Text, ETX (0x03)
+  const downlinkStr = '2.G-XWBA\x15H11\x02M42ABA0117POSN N5128.4W00027.3 FL110 ETA EGLL 1425Z\x03';
+  // Uplink on 131.525 MHz (-125 kHz offset): Mode '2', Reg '.G-EUUU', ACK '0', Label 'A9', Block 'A', STX (0x02), ATIS Text, ETX (0x03)
+  const uplinkStr = '2.G-EUUU0A9A\x02EGLL INFO K 1420Z RWY 27L/27R WIND 260/12KT CAVOK Q1018\x03';
+
+  const iq1 = modulateAcarsFrameIq({
+    asciiBodyWithTerminator: enc.encode(downlinkStr),
+    sampleRateHz: fs,
+    freqOffsetHz: 75_000,
+    snrDb: 18,
+  });
+  const iq2 = modulateAcarsFrameIq({
+    asciiBodyWithTerminator: enc.encode(uplinkStr),
+    sampleRateHz: fs,
+    freqOffsetHz: -125_000,
+    snrDb: 16,
+  });
+
+  // Superimpose both channels simultaneously into one wideband IQ capture
+  const len = Math.max(iq1.length, iq2.length);
+  const combined = new Float32Array(len);
+  for (let i = 0; i < iq1.length; i++) combined[i] += iq1[i];
+  for (let i = 0; i < iq2.length; i++) combined[i] += iq2[i];
+
+  const scanner = new AcarsMultiChannelScanner();
+  scanner.configure(centerHz, fs, [131_525_000, 131_725_000, 131_825_000]);
+  const frames = scanner.processF32Iq(combined, len >> 1, Date.now());
+  if (frames.length > 0) {
+    postOut({ type: 'packets', packets: frames.map(dissectAcarsFrame) });
+  }
+}
+
 workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
   const msg = event.data;
 
@@ -210,9 +251,21 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'acarsFrames') {
+    const packets = msg.frames.map(dissectAcarsFrame);
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    return;
+  }
+
   if (msg.type === 'runLoopback') {
     if (msg.kind === 'adsb') {
       runAdsbLoopbackTest();
+      return;
+    }
+    if (msg.kind === 'acars') {
+      runAcarsLoopbackTest();
       return;
     }
     const t0 = performance.now();

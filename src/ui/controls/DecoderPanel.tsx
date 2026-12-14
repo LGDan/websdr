@@ -1,5 +1,7 @@
 import React, { useRef } from 'react';
 import type {
+  AcarsDecoderConfig,
+  AcarsRegionPresetId,
   ActiveDecoderId,
   AdsbDecoderConfig,
   LoraDecoderConfig,
@@ -7,20 +9,48 @@ import type {
   LoraSpreadFactor,
 } from '../../decoders/types';
 
+export const ACARS_REGION_PRESETS: Record<
+  Exclude<AcarsRegionPresetId, 'vfo'>,
+  { label: string; centerFreqHz: number; channelsHz: number[] }
+> = {
+  europe_uk: {
+    label: 'Europe / UK',
+    centerFreqHz: 131_650_000,
+    channelsHz: [131_450_000, 131_525_000, 131_725_000, 131_825_000, 131_850_000],
+  },
+  north_america: {
+    label: 'North America',
+    centerFreqHz: 131_450_000,
+    channelsHz: [131_125_000, 131_450_000, 131_475_000, 131_550_000, 131_725_000],
+  },
+  global: {
+    label: 'Global Mix',
+    centerFreqHz: 131_600_000,
+    channelsHz: [131_450_000, 131_525_000, 131_550_000, 131_725_000, 131_825_000],
+  },
+};
+
 interface DecoderPanelProps {
   activeDecoder: ActiveDecoderId;
+  centerFreqHz: number;
+  vfoOffsetHz: number;
   sampleRateHz: number;
   loraConfig: LoraDecoderConfig;
   adsbConfig: AdsbDecoderConfig;
+  acarsConfig: AcarsDecoderConfig;
   burstsDetected: number;
   loraPacketsDecoded: number;
   adsbFramesDecoded: number;
+  acarsMessagesDecoded: number;
   aircraftCount: number;
   hasLastBurst: boolean;
   consoleOpen: boolean;
   onSelectDecoder: (id: ActiveDecoderId) => void;
   onUpdateLoraConfig: (partial: Partial<LoraDecoderConfig>) => void;
   onUpdateAdsbConfig: (partial: Partial<AdsbDecoderConfig>) => void;
+  onUpdateAcarsConfig: (partial: Partial<AcarsDecoderConfig>) => void;
+  onTuneAcarsPreset: (region: Exclude<AcarsRegionPresetId, 'vfo'>) => void;
+  onJumpToFreq: (freqHz: number) => void;
   onApplyEu868Preset: (preset: {
     label: string;
     freqHz: number;
@@ -30,7 +60,7 @@ interface DecoderPanelProps {
     spreadingFactors: LoraSpreadFactor[];
   }) => void;
   onTuneAdsb1090: () => void;
-  onRunLoopback: (kind: 'meshtastic' | 'lorawan' | 'adsb') => void;
+  onRunLoopback: (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars') => void;
   onExportLastBurst: () => void;
   onImportBurstFile: (file: File) => void;
   onToggleConsole: () => void;
@@ -82,18 +112,25 @@ const EU868_PRESETS: readonly {
 
 export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   activeDecoder,
+  centerFreqHz,
+  vfoOffsetHz,
   sampleRateHz,
   loraConfig,
   adsbConfig,
+  acarsConfig,
   burstsDetected,
   loraPacketsDecoded,
   adsbFramesDecoded,
+  acarsMessagesDecoded,
   aircraftCount,
   hasLastBurst,
   consoleOpen,
   onSelectDecoder,
   onUpdateLoraConfig,
   onUpdateAdsbConfig,
+  onUpdateAcarsConfig,
+  onTuneAcarsPreset,
+  onJumpToFreq,
   onApplyEu868Preset,
   onTuneAdsb1090,
   onRunLoopback,
@@ -143,18 +180,24 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
       </div>
 
       {/* Modular Protocol Selector */}
-      <div className="two-col">
+      <div className="three-col">
         <button
           className={`mode-btn ${activeDecoder === 'adsb' ? 'active' : ''}`}
           onClick={() => onSelectDecoder('adsb')}
         >
-          ADS-B 1090 {adsbConfig.enabled ? '●' : ''}
+          ADS-B {adsbConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'acars' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('acars')}
+        >
+          ACARS {acarsConfig.enabled ? '●' : ''}
         </button>
         <button
           className={`mode-btn ${activeDecoder === 'lora' ? 'active' : ''}`}
           onClick={() => onSelectDecoder('lora')}
         >
-          LoRa 868 {loraConfig.enabled ? '●' : ''}
+          LoRa {loraConfig.enabled ? '●' : ''}
         </button>
       </div>
 
@@ -235,6 +278,108 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             Tip: At 1090 MHz, a short vertical dipole (~6.5–7 cm per element) with gain around 38–48
             dB picks up Heathrow &amp; London traffic easily. Open the <strong>Aircraft</strong>{' '}
             tab in the Packet Console for live per-ICAO telemetry.
+          </p>
+        </>
+      ) : activeDecoder === 'acars' ? (
+        <>
+          <div className="card-header">
+            <span className="device-meta">VHF ACARS 2400 bps AM-MSK (Multi-Ch)</span>
+            <button
+              className={`btn-tiny ${acarsConfig.enabled ? 'btn-play' : ''}`}
+              onClick={() => onUpdateAcarsConfig({ enabled: !acarsConfig.enabled })}
+            >
+              {acarsConfig.enabled ? 'Listening' : 'Enable'}
+            </button>
+          </div>
+
+          <button
+            className="btn btn-primary"
+            onClick={() =>
+              onTuneAcarsPreset(
+                acarsConfig.region === 'vfo' ? 'europe_uk' : acarsConfig.region,
+              )
+            }
+            title="Tunes center to 131.650 MHz at 1.024 MSPS and decodes all active ACARS channels simultaneously"
+          >
+            Tune{' '}
+            {acarsConfig.region === 'vfo'
+              ? 'Europe / UK'
+              : ACARS_REGION_PRESETS[acarsConfig.region].label}{' '}
+            ACARS &amp; Start
+          </button>
+
+          <div className="kv-row">
+            <span>Decoded Messages</span>
+            <span className="mono">
+              <strong className="accent-text">{acarsMessagesDecoded} msgs</strong>
+            </span>
+          </div>
+
+          <div className="field-label-row">
+            <span>Region Channel Bank</span>
+          </div>
+          <div className="preset-row">
+            {(['europe_uk', 'north_america', 'global'] as const).map((key) => (
+              <button
+                key={key}
+                className={`btn-chip ${acarsConfig.region === key ? 'active' : ''}`}
+                onClick={() => onTuneAcarsPreset(key)}
+              >
+                {ACARS_REGION_PRESETS[key].label}
+              </button>
+            ))}
+            <button
+              className={`btn-chip ${acarsConfig.region === 'vfo' ? 'active' : ''}`}
+              onClick={() =>
+                onUpdateAcarsConfig({
+                  region: 'vfo',
+                  channelsHz: [],
+                  enabled: true,
+                })
+              }
+              title="Decode only the single frequency your VFO is currently tuned to"
+            >
+              Current VFO
+            </button>
+          </div>
+
+          <div className="field-label-row">
+            <span>Monitored Channels (green = in span)</span>
+          </div>
+          <div className="preset-row">
+            {(acarsConfig.region === 'vfo'
+              ? [centerFreqHz + vfoOffsetHz]
+              : acarsConfig.channelsHz
+            ).map((f) => {
+              const inSpan = Math.abs(f - centerFreqHz) <= sampleRateHz * 0.46;
+              return (
+                <button
+                  key={f}
+                  className={`acars-channel-chip ${inSpan ? 'in-span' : ''}`}
+                  onClick={() => onJumpToFreq(f)}
+                  title="Click to tune audio VFO to this ACARS channel"
+                >
+                  {(f / 1_000_000).toFixed(3)}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="toggle-row">
+            <span className="device-meta">ARINC 618/620 + 1-bit CRC FEC</span>
+            <button
+              className="btn-tiny"
+              onClick={() => onRunLoopback('acars')}
+              title="Synthesize simultaneous 131.725 & 131.525 MHz Heathrow ACARS bursts and decode through the multi-channel scanner"
+            >
+              Test ACARS
+            </button>
+          </div>
+
+          <p className="monitor-empty">
+            Tip: Around London, <strong>131.725</strong> and <strong>131.525 MHz</strong> carry
+            constant Heathrow/Gatwick traffic. All green channels above are decoded simultaneously
+            even if audio is paused.
           </p>
         </>
       ) : (

@@ -1,6 +1,7 @@
+import { AcarsMultiChannelScanner } from '../decoders/acars/acarsPhy';
 import { AdsbPhyScanner } from '../decoders/adsb/adsbPhy';
 import { IqBurstDetector } from '../decoders/burstDetector';
-import type { AdsbRawFrame, IqBurstCapture } from '../decoders/types';
+import type { AcarsRawFrame, AdsbRawFrame, IqBurstCapture } from '../decoders/types';
 import type {
   AudioAgcSpeed,
   DemodulationMode,
@@ -49,6 +50,8 @@ export interface DspPipelineConfig {
   adsbDecoderEnabled: boolean;
   adsbIncludeDf11: boolean;
   adsbMinSnrDb: number;
+  acarsDecoderEnabled?: boolean;
+  acarsChannelsHz?: number[];
 }
 
 export interface DspProcessResult {
@@ -56,6 +59,7 @@ export interface DspProcessResult {
   audioSamples: Float32Array | null;
   burstCapture: IqBurstCapture | null;
   adsbFrames: AdsbRawFrame[];
+  acarsFrames: AcarsRawFrame[];
   telemetry: DspTelemetry;
 }
 
@@ -100,6 +104,7 @@ export class DspPipeline {
   private decoderShiftedIq = new Float32Array(0);
   private decoderBasebandIq = new Float32Array(0);
   private adsbScanner = new AdsbPhyScanner();
+  private acarsScanner = new AcarsMultiChannelScanner();
 
   // Reusable scratch buffers to keep GC pressure near zero
   private f32Iq = new Float32Array(0);
@@ -217,6 +222,7 @@ export class DspPipeline {
     }
 
     if (
+      this.config.centerFreqHz !== prev.centerFreqHz ||
       this.config.sampleRateHz !== prev.sampleRateHz ||
       this.config.vfoOffsetHz !== prev.vfoOffsetHz ||
       this.config.loraDecoderEnabled !== prev.loraDecoderEnabled ||
@@ -224,7 +230,9 @@ export class DspPipeline {
       this.config.loraBurstThresholdDb !== prev.loraBurstThresholdDb ||
       this.config.adsbDecoderEnabled !== prev.adsbDecoderEnabled ||
       this.config.adsbIncludeDf11 !== prev.adsbIncludeDf11 ||
-      this.config.adsbMinSnrDb !== prev.adsbMinSnrDb
+      this.config.adsbMinSnrDb !== prev.adsbMinSnrDb ||
+      this.config.acarsDecoderEnabled !== prev.acarsDecoderEnabled ||
+      this.config.acarsChannelsHz !== prev.acarsChannelsHz
     ) {
       this.reconfigureDecoderTap();
     }
@@ -260,6 +268,7 @@ export class DspPipeline {
     this.decoderDecimator.reset();
     this.burstDetector.reset();
     this.adsbScanner.reset();
+    this.acarsScanner.reset();
   }
 
   recordDroppedBuffer(): void {
@@ -335,6 +344,13 @@ export class DspPipeline {
       this.config.adsbIncludeDf11,
       this.config.adsbMinSnrDb,
     );
+    if (this.config.acarsDecoderEnabled) {
+      const channels =
+        this.config.acarsChannelsHz && this.config.acarsChannelsHz.length > 0
+          ? this.config.acarsChannelsHz
+          : [this.config.centerFreqHz + this.config.vfoOffsetHz];
+      this.acarsScanner.configure(this.config.centerFreqHz, this.config.sampleRateHz, channels);
+    }
   }
 
   /**
@@ -348,6 +364,7 @@ export class DspPipeline {
         audioSamples: null,
         burstCapture: null,
         adsbFrames: [],
+        acarsFrames: [],
         telemetry: this.buildTelemetry(samplesPerSecond),
       };
     }
@@ -475,11 +492,17 @@ export class DspPipeline {
       ? this.adsbScanner.processU8Iq(rawU8Iq)
       : [];
 
+    // 6. Multi-channel VHF ACARS 2400 bps AM-MSK Scanner
+    const acarsFrames = this.config.acarsDecoderEnabled
+      ? this.acarsScanner.processF32Iq(f32, numComplex)
+      : [];
+
     return {
       spectrumDb,
       audioSamples,
       burstCapture,
       adsbFrames,
+      acarsFrames,
       telemetry: this.buildTelemetry(samplesPerSecond),
     };
   }

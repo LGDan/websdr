@@ -5,6 +5,8 @@ import type {
   DecoderWorkerOutbound,
 } from './decoders/protocol';
 import type {
+  AcarsDecoderConfig,
+  AcarsRegionPresetId,
   ActiveDecoderId,
   AdsbAircraftState,
   AdsbDecoderConfig,
@@ -40,7 +42,7 @@ import type {
   RnnoiseStatus,
 } from './types/sdr';
 import { AudioPanel } from './ui/controls/AudioPanel';
-import { DecoderPanel } from './ui/controls/DecoderPanel';
+import { ACARS_REGION_PRESETS, DecoderPanel } from './ui/controls/DecoderPanel';
 import { DeviceBar, type MainViewMode } from './ui/controls/DeviceBar';
 import { DisplayPanel } from './ui/controls/DisplayPanel';
 import { FrequencyPanel } from './ui/controls/FrequencyPanel';
@@ -128,6 +130,12 @@ const INITIAL_ADSB_CONFIG: AdsbDecoderConfig = {
   enabled: false,
   includeDf11: false,
   minSnrDb: 3.5,
+};
+
+const INITIAL_ACARS_CONFIG: AcarsDecoderConfig = {
+  enabled: false,
+  region: 'europe_uk',
+  channelsHz: ACARS_REGION_PRESETS.europe_uk.channelsHz,
 };
 
 const MONITOR_STORAGE_KEY = 'websdr.monitor.v1';
@@ -218,10 +226,11 @@ export const App: React.FC = () => {
   const [activeMonitorId, setActiveMonitorId] = useState<string | null>(null);
   const [pinMode, setPinMode] = useState(false);
 
-  // Protocol Decoder state (ADS-B 1090 + LoRa 868)
+  // Protocol Decoder state (ADS-B 1090 + ACARS 131 + LoRa 868)
   const [activeDecoder, setActiveDecoder] = useState<ActiveDecoderId>('adsb');
   const [loraConfig, setLoraConfig] = useState<LoraDecoderConfig>(INITIAL_LORA_CONFIG);
   const [adsbConfig, setAdsbConfig] = useState<AdsbDecoderConfig>(INITIAL_ADSB_CONFIG);
+  const [acarsConfig, setAcarsConfig] = useState<AcarsDecoderConfig>(INITIAL_ACARS_CONFIG);
   const [decodedPackets, setDecodedPackets] = useState<DecodedPacket[]>([]);
   const [adsbAircraft, setAdsbAircraft] = useState<AdsbAircraftState[]>([]);
   const [burstLogs, setBurstLogs] = useState<BurstDiagnostic[]>([]);
@@ -251,6 +260,8 @@ export const App: React.FC = () => {
   loraConfigRef.current = loraConfig;
   const adsbConfigRef = useRef(adsbConfig);
   adsbConfigRef.current = adsbConfig;
+  const acarsConfigRef = useRef(acarsConfig);
+  acarsConfigRef.current = acarsConfig;
   const rxPosRef = useRef(rxPos);
   rxPosRef.current = rxPos;
 
@@ -403,6 +414,11 @@ export const App: React.FC = () => {
           type: 'adsbFrames',
           frames: msg.frames,
         } satisfies DecoderWorkerInbound);
+      } else if (msg.type === 'acarsFrames' && msg.frames.length > 0) {
+        decoderWorker.postMessage({
+          type: 'acarsFrames',
+          frames: msg.frames,
+        } satisfies DecoderWorkerInbound);
       } else if (msg.type === 'telemetry') {
         setTelemetry(msg.telemetry);
       } else if (msg.type === 'rnnoiseStatus') {
@@ -415,6 +431,7 @@ export const App: React.FC = () => {
     const d = displayRef.current;
     const l = loraConfigRef.current;
     const a = adsbConfigRef.current;
+    const ac = acarsConfigRef.current;
     worker.postMessage({
       type: 'init',
       config: {
@@ -446,6 +463,8 @@ export const App: React.FC = () => {
         adsbDecoderEnabled: a.enabled,
         adsbIncludeDf11: a.includeDf11,
         adsbMinSnrDb: a.minSnrDb,
+        acarsDecoderEnabled: ac.enabled,
+        acarsChannelsHz: ac.channelsHz,
       },
     } satisfies DspWorkerInbound);
 
@@ -1164,11 +1183,90 @@ export const App: React.FC = () => {
   }, [handleSetManualLocation]);
 
   const handleRunLoopback = useCallback(
-    (kind: 'meshtastic' | 'lorawan' | 'adsb') => {
+    (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars') => {
       setConsoleOpen(true);
       postToDecoder({ type: 'runLoopback', kind });
     },
     [postToDecoder],
+  );
+
+  const handleUpdateAcarsConfig = useCallback(
+    (partial: Partial<AcarsDecoderConfig>) => {
+      setAcarsConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: {
+            acarsDecoderEnabled: next.enabled,
+            acarsChannelsHz: next.channelsHz,
+          },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleTuneAcarsPreset = useCallback(
+    async (region: Exclude<AcarsRegionPresetId, 'vfo'>) => {
+      setErrorMessage(null);
+      const preset = ACARS_REGION_PRESETS[region];
+      const targetCenter = preset.centerFreqHz;
+      // Primary channel for VFO if user wants to monitor audio too
+      const primaryFreq =
+        region === 'europe_uk'
+          ? 131_725_000
+          : region === 'north_america'
+            ? 131_550_000
+            : 131_725_000;
+      const vfoOffsetHz = primaryFreq - targetCenter;
+      const targetRate = 1_024_000;
+
+      try {
+        let actualRate = targetRate;
+        if (sourceRef.current) {
+          actualRate = await sourceRef.current.setSampleRate(targetRate);
+          await sourceRef.current.setCenterFrequency(targetCenter);
+        }
+
+        setRadio((prev) => ({
+          ...prev,
+          centerFreqHz: targetCenter,
+          vfoOffsetHz,
+          sampleRateHz: actualRate,
+          mode: 'AM',
+          bandwidthHz: 10_000,
+        }));
+        setLoraConfig((prev) => ({ ...prev, enabled: false }));
+        setAdsbConfig((prev) => ({ ...prev, enabled: false }));
+        setAcarsConfig({
+          enabled: true,
+          region,
+          channelsHz: preset.channelsHz,
+        });
+        setConsoleOpen(true);
+        setClearSignal((n) => n + 1);
+
+        postToWorker({
+          type: 'config',
+          partial: {
+            centerFreqHz: targetCenter,
+            vfoOffsetHz,
+            sampleRateHz: actualRate,
+            mode: 'AM',
+            bandwidthHz: 10_000,
+            loraDecoderEnabled: false,
+            adsbDecoderEnabled: false,
+            acarsDecoderEnabled: true,
+            acarsChannelsHz: preset.channelsHz,
+          },
+        });
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [postToWorker],
   );
 
   const handleUpdateAdsbConfig = useCallback(
@@ -1215,6 +1313,7 @@ export const App: React.FC = () => {
         demodPlaying: false,
       }));
       setLoraConfig((prev) => ({ ...prev, enabled: false }));
+      setAcarsConfig((prev) => ({ ...prev, enabled: false }));
       setAdsbConfig((prev) => ({ ...prev, enabled: true }));
       setConsoleOpen(true);
       setClearSignal((n) => n + 1);
@@ -1227,6 +1326,7 @@ export const App: React.FC = () => {
           sampleRateHz: actualRate,
           demodPlaying: false,
           loraDecoderEnabled: false,
+          acarsDecoderEnabled: false,
           adsbDecoderEnabled: true,
           adsbIncludeDf11: adsbConfigRef.current.includeDf11,
           adsbMinSnrDb: adsbConfigRef.current.minSnrDb,
@@ -1366,6 +1466,7 @@ export const App: React.FC = () => {
               burstsDetected={burstsDetected}
               loraEnabled={loraConfig.enabled}
               adsbEnabled={adsbConfig.enabled}
+              acarsEnabled={acarsConfig.enabled}
               onClearPackets={() => {
                 setDecodedPackets([]);
                 setAdsbAircraft([]);
@@ -1435,7 +1536,9 @@ export const App: React.FC = () => {
               onClick={() => setActiveTab('decoders')}
             >
               Decoders
-              {(loraConfig.enabled || adsbConfig.enabled) && <span className="tab-dot live" />}
+              {(loraConfig.enabled || adsbConfig.enabled || acarsConfig.enabled) && (
+                <span className="tab-dot live" />
+              )}
               {decodedPackets.length > 0 && (
                 <span className="tab-count">{decodedPackets.length}</span>
               )}
@@ -1533,15 +1636,23 @@ export const App: React.FC = () => {
             {activeTab === 'decoders' && (
               <DecoderPanel
                 activeDecoder={activeDecoder}
+                centerFreqHz={radio.centerFreqHz}
+                vfoOffsetHz={radio.vfoOffsetHz}
                 sampleRateHz={radio.sampleRateHz}
                 loraConfig={loraConfig}
                 adsbConfig={adsbConfig}
+                acarsConfig={acarsConfig}
                 burstsDetected={burstsDetected}
                 loraPacketsDecoded={
-                  decodedPackets.filter((p) => p.protocol !== 'adsb').length
+                  decodedPackets.filter(
+                    (p) => p.protocol !== 'adsb' && p.protocol !== 'acars',
+                  ).length
                 }
                 adsbFramesDecoded={
                   decodedPackets.filter((p) => p.protocol === 'adsb').length
+                }
+                acarsMessagesDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'acars').length
                 }
                 aircraftCount={adsbAircraft.length}
                 hasLastBurst={lastBurstId !== null && savedBurstsRef.current.has(lastBurstId)}
@@ -1549,6 +1660,9 @@ export const App: React.FC = () => {
                 onSelectDecoder={setActiveDecoder}
                 onUpdateLoraConfig={handleUpdateLoraConfig}
                 onUpdateAdsbConfig={handleUpdateAdsbConfig}
+                onUpdateAcarsConfig={handleUpdateAcarsConfig}
+                onTuneAcarsPreset={(r) => void handleTuneAcarsPreset(r)}
+                onJumpToFreq={(f) => void handleSetTunedFrequency(f)}
                 onApplyEu868Preset={(p) => void handleApplyEu868Preset(p)}
                 onTuneAdsb1090={() => void handleTuneAdsb1090()}
                 onRunLoopback={handleRunLoopback}

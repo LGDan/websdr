@@ -1,4 +1,5 @@
 import type {
+  AcarsRawFrame,
   AdsbAircraftState,
   AdsbRawFrame,
   BurstDiagnostic,
@@ -13,8 +14,9 @@ export type DecoderWorkerInbound =
   | { type: 'setRefPos'; pos: GeoPoint | null }
   | { type: 'burst'; burst: IqBurstCapture }
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
+  | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'clearAdsb' }
-  | { type: 'runLoopback'; kind: 'meshtastic' | 'lorawan' | 'adsb' };
+  | { type: 'runLoopback'; kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' };
 
 export type DecoderWorkerOutbound =
   | { type: 'packets'; packets: DecodedPacket[]; burstId?: string; durationMs?: number }

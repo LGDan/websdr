@@ -145,6 +145,13 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         });
       }
 
+      if (result.acarsFrames.length > 0) {
+        postOutbound({
+          type: 'acarsFrames',
+          frames: result.acarsFrames,
+        });
+      }
+
       if (now - lastTelemetryPostMs >= TELEMETRY_MIN_INTERVAL_MS) {
         lastTelemetryPostMs = now;
         postOutbound({

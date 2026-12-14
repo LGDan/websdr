@@ -140,16 +140,35 @@ export class ChannelDecimator {
 
     const totalDecim = Math.max(1, Math.floor(inputRateHz / targetOutputRateHz));
 
-    // Factor totalDecim into two stages so Stage 1 stays fast with few taps
-    // and Stage 2 applies a tighter channel selectivity filter.
+    // Factor totalDecim into two balanced stages so Stage 1 stays fast with few taps
+    // and Stage 2 applies a tight anti-aliasing filter. If totalDecim is prime (e.g. 163),
+    // search nearby integers so we never fall back to a lopsided 2 × 81 split.
     let d1 = 1;
     let d2 = totalDecim;
     if (totalDecim >= 8) {
-      d1 = Math.max(2, Math.floor(Math.sqrt(totalDecim) * 1.4));
-      while (d1 > 1 && totalDecim % d1 !== 0 && d1 > 2) {
-        d1--;
+      let bestD1 = Math.max(2, Math.round(Math.sqrt(totalDecim)));
+      let bestD2 = Math.max(1, Math.round(totalDecim / bestD1));
+      let bestErr = Infinity;
+      const maxSearch = Math.max(2, Math.floor(Math.sqrt(totalDecim) * 1.5));
+      for (let cand = Math.max(8, totalDecim - 3); cand <= totalDecim + 2; cand++) {
+        for (let f1 = maxSearch; f1 >= 2; f1--) {
+          if (cand % f1 === 0) {
+            const f2 = cand / f1;
+            const balance = Math.max(f1 / f2, f2 / f1);
+            if (balance <= 3.0) {
+              const err = Math.abs(cand - totalDecim) * 2 + balance * 0.1;
+              if (err < bestErr) {
+                bestErr = err;
+                bestD1 = f1;
+                bestD2 = f2;
+              }
+            }
+            break;
+          }
+        }
       }
-      d2 = Math.max(1, Math.floor(totalDecim / d1));
+      d1 = bestD1;
+      d2 = bestD2;
     }
 
     const midRateHz = inputRateHz / d1;
