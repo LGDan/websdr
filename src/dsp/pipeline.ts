@@ -23,6 +23,7 @@ import { AudioAgc, SpectralDenoiser, SquelchGate } from './audioPost';
 import { ChannelDecimator } from './decimator';
 import { defaultDemodulatorRegistry, type DemodulatorRegistry } from './demodulators/registry';
 import type { Demodulator } from './demodulators/types';
+import { WfmDemodulator } from './demodulators/wfm';
 import { ComplexFft } from './fft';
 import { BasebandIqRecorder, type IqRecordingPayload } from './iqRecorder';
 import { ComplexNco } from './nco';
@@ -215,6 +216,16 @@ export class DspPipeline {
       this.hasPowerSample = false;
     }
 
+    const prevTunedHz = prev.centerFreqHz + prev.vfoOffsetHz;
+    const nextTunedHz = this.config.centerFreqHz + this.config.vfoOffsetHz;
+    if (
+      !modeChanged &&
+      this.demodulator instanceof WfmDemodulator &&
+      Math.abs(nextTunedHz - prevTunedHz) > 25_000
+    ) {
+      this.demodulator.resetRds();
+    }
+
     if (
       modeChanged ||
       this.config.sampleRateHz !== prev.sampleRateHz ||
@@ -284,6 +295,12 @@ export class DspPipeline {
 
   resetNoiseProfile(): void {
     this.denoiser.resetNoiseProfile();
+  }
+
+  resetRds(): void {
+    if (this.demodulator instanceof WfmDemodulator) {
+      this.demodulator.resetRds();
+    }
   }
 
   reset(): void {
@@ -672,6 +689,10 @@ export class DspPipeline {
       samplesPerSecond,
       demodMode: this.config.mode,
       demodImplemented: this.demodulator.meta.implemented,
+      rds:
+        this.config.demodPlaying && this.demodulator instanceof WfmDemodulator
+          ? this.demodulator.getRdsSnapshot()
+          : null,
     };
   }
 }

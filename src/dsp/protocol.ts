@@ -18,6 +18,7 @@ export type DspWorkerInbound =
   | { type: 'startIqRecord'; maxDurationSec?: number }
   | { type: 'stopIqRecord' }
   | { type: 'resetNoiseProfile' }
+  | { type: 'resetRds' }
   | { type: 'reset' };
 
 export type DspWorkerOutbound =

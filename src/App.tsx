@@ -80,6 +80,7 @@ import { FrequencyPanel } from './ui/controls/FrequencyPanel';
 import { GainPanel } from './ui/controls/GainPanel';
 import { MonitorPanel } from './ui/controls/MonitorPanel';
 import { PacketConsole } from './ui/controls/PacketConsole';
+import { RdsPanel } from './ui/controls/RdsPanel';
 import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { AdsbRadarView } from './ui/radar/AdsbRadarView';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
@@ -1368,6 +1369,10 @@ export const App: React.FC = () => {
     postToWorker({ type: 'resetNoiseProfile' });
   }, [postToWorker]);
 
+  const handleResetRds = useCallback(() => {
+    postToWorker({ type: 'resetRds' });
+  }, [postToWorker]);
+
   // ---------------------------------------------------------------------------
   // Favourites Manager Handlers
   // ---------------------------------------------------------------------------
@@ -2323,6 +2328,7 @@ export const App: React.FC = () => {
             demodPlaying={radio.demodPlaying}
             volume={radio.volume}
             muted={radio.muted}
+            rds={telemetry.rds ?? null}
             isCurrentFavourited={favourites.some(
               (f) => f.mode === radio.mode && Math.abs(f.tunedFreqHz - tunedFreqHz) <= 500,
             )}
@@ -2416,6 +2422,16 @@ export const App: React.FC = () => {
           <div className="sidebar-tab-body">
             {activeTab === 'audio' && (
               <>
+                {radio.mode === 'WFM' && (
+                  <RdsPanel
+                    isConnected={deviceInfo !== null}
+                    demodPlaying={radio.demodPlaying}
+                    rds={telemetry.rds ?? null}
+                    useRbds={regionId === 'us' || regionId === 'ca'}
+                    onTuneFrequency={(f) => void handleSetTunedFrequency(f)}
+                    onResetRds={handleResetRds}
+                  />
+                )}
                 <AudioPanel
                   isConnected={deviceInfo !== null}
                   demodPlaying={radio.demodPlaying}

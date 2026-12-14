@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { QuickBandPreset } from '../../data/regionProfiles';
-import type { DemodulationMode, DemodulatorMetadata } from '../../types/sdr';
+import type { DemodulationMode, DemodulatorMetadata, RdsSnapshot } from '../../types/sdr';
 
 interface FrequencyPanelProps {
   centerFreqHz: number;
@@ -14,6 +14,7 @@ interface FrequencyPanelProps {
   demodPlaying: boolean;
   volume: number;
   muted: boolean;
+  rds?: RdsSnapshot | null;
   isCurrentFavourited?: boolean;
   onSetTunedFrequency: (freqHz: number) => void;
   onRecenter: () => void;
@@ -46,6 +47,7 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
   demodPlaying,
   volume,
   muted,
+  rds = null,
   isCurrentFavourited = false,
   onSetTunedFrequency,
   onRecenter,
@@ -235,6 +237,56 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
           {!demodPlaying ? 'OFF' : muted ? 'MUTE' : `${Math.round(volume * 100)}%`}
         </span>
       </div>
+
+      {/* Always-present fixed-height RDS / Stereo Pilot strip (greyed out when inactive) */}
+      {(() => {
+        const isWfmActive = mode === 'WFM' && demodPlaying && rds !== null;
+        const isLocked = isWfmActive && rds.synced;
+        const hasRdsText = isWfmActive && (rds.ps !== null || rds.pi !== null);
+        const hasPilot = isWfmActive && rds.stereoPilot;
+        const isLit = isLocked || hasRdsText || hasPilot;
+
+        const badgeLabel = isLocked || hasRdsText ? 'RDS' : mode === 'WFM' ? 'ST' : 'RDS';
+        const tooltip =
+          isWfmActive && rds.rt
+            ? `${rds.ps ?? ''} — ${rds.rt}`
+            : isWfmActive && rds.ps
+              ? rds.ps
+              : mode !== 'WFM'
+                ? 'RDS & Stereo Pilot are only active in WFM mode'
+                : 'FM RDS / 19 kHz Stereo Pilot status';
+
+        return (
+          <div
+            className={`freq-rds-strip ${isLocked ? 'locked' : isLit ? 'pilot' : 'inactive'}`}
+            title={tooltip}
+          >
+            <span
+              className={`freq-rds-badge ${isLocked ? 'locked' : isLit ? 'pilot' : 'inactive'}`}
+            >
+              {badgeLabel}
+            </span>
+            {isWfmActive && rds.ps ? (
+              <strong className="freq-rds-ps mono">{rds.ps}</strong>
+            ) : isWfmActive && rds.pi !== null ? (
+              <strong className="freq-rds-ps mono">
+                PI {rds.pi.toString(16).toUpperCase().padStart(4, '0')}
+              </strong>
+            ) : (
+              <span className="freq-rds-rt">
+                {mode !== 'WFM'
+                  ? 'RDS · WFM only'
+                  : !demodPlaying
+                    ? 'RDS · Audio stopped'
+                    : hasPilot
+                      ? 'Stereo Pilot'
+                      : 'No RDS / Stereo Pilot'}
+              </span>
+            )}
+            {isWfmActive && rds.rt && <span className="freq-rds-rt">{rds.rt}</span>}
+          </div>
+        );
+      })()}
     </section>
   );
 };

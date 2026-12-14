@@ -84,6 +84,11 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
       break;
     }
 
+    case 'resetRds': {
+      pipeline?.resetRds();
+      break;
+    }
+
     case 'startIqRecord': {
       if (!pipeline) return;
       pipeline.startIqRecording(msg.maxDurationSec ?? 5);

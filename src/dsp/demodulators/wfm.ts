@@ -1,4 +1,6 @@
-import type { DemodulatorMetadata } from '../../types/sdr';
+import type { DemodulatorMetadata, RdsSnapshot } from '../../types/sdr';
+import { RdsParser } from '../rds/rdsParser';
+import { RdsPhy } from '../rds/rdsPhy';
 import { DcBlocker, OnePoleLowPass, RealAudioResampler } from '../resampler';
 import type { Demodulator } from './types';
 
@@ -26,10 +28,16 @@ export class WfmDemodulator implements Demodulator {
   private prevI = 1;
   private prevQ = 0;
   private gain = 1;
+  private lastInputRateHz = 240_000;
   private resampler = new RealAudioResampler(240_000, 48_000, 15_000);
   private deEmphasis = new OnePoleLowPass(75e-6, 48_000);
   private dcBlocker = new DcBlocker(25, 48_000);
   private mpxScratch = new Float32Array(0);
+  private rdsPhy = new RdsPhy(240_000);
+  private rdsParser = new RdsParser();
+  private readonly onRdsBit = (bit: number) => {
+    this.rdsParser.pushBit(bit);
+  };
 
   getPreferredInputRateHz(audioSampleRateHz: number): number {
     // Keep ~240 kHz intermediate rate for full ±75 kHz FM deviation headroom
@@ -43,6 +51,10 @@ export class WfmDemodulator implements Demodulator {
     // 75 µs de-emphasis (Americas standard; 50 µs for EU can be exposed as a future setting)
     this.deEmphasis = new OnePoleLowPass(75e-6, audioSampleRateHz);
     this.dcBlocker = new DcBlocker(25, audioSampleRateHz);
+    if (Math.abs(inputSampleRateHz - this.lastInputRateHz) > 1) {
+      this.lastInputRateHz = inputSampleRateHz;
+      this.rdsPhy.configure(inputSampleRateHz);
+    }
   }
 
   reset(): void {
@@ -51,6 +63,17 @@ export class WfmDemodulator implements Demodulator {
     this.resampler.reset();
     this.deEmphasis.reset();
     this.dcBlocker.reset();
+    this.rdsPhy.reset();
+    this.rdsParser.reset();
+  }
+
+  resetRds(): void {
+    this.rdsPhy.reset();
+    this.rdsParser.reset();
+  }
+
+  getRdsSnapshot(): RdsSnapshot {
+    return this.rdsParser.getSnapshot(this.rdsPhy.stereoPilot);
   }
 
   process(basebandIq: Float32Array, numComplexSamples: number, audioOut: Float32Array): number {
@@ -75,6 +98,9 @@ export class WfmDemodulator implements Demodulator {
 
     this.prevI = pI;
     this.prevQ = pQ;
+
+    // Decode 57 kHz RDS subcarrier & 19 kHz stereo pilot from raw FM MPX baseband
+    this.rdsPhy.processMpx(mpx, numComplexSamples, this.onRdsBit);
 
     const outCount = this.resampler.process(mpx, numComplexSamples, audioOut);
     this.deEmphasis.processInPlace(audioOut, outCount);

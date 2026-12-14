@@ -1,3 +1,7 @@
+import type { RdsSnapshot } from '../dsp/rds/rdsParser';
+
+export type { RdsSnapshot };
+
 export type DemodulationMode = 'AM' | 'NFM' | 'WFM' | 'LSB' | 'USB';
 
 export type AudioAgcSpeed = 'off' | 'fast' | 'medium' | 'slow';
@@ -94,6 +98,7 @@ export interface DspTelemetry {
   samplesPerSecond: number;
   demodMode: DemodulationMode;
   demodImplemented: boolean;
+  rds?: RdsSnapshot | null;
 }
 
 export interface MonitorChannel {
