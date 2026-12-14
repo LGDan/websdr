@@ -1,7 +1,13 @@
 import { AcarsMultiChannelScanner } from '../decoders/acars/acarsPhy';
 import { AdsbPhyScanner } from '../decoders/adsb/adsbPhy';
 import { IqBurstDetector } from '../decoders/burstDetector';
-import type { AcarsRawFrame, AdsbRawFrame, IqBurstCapture } from '../decoders/types';
+import { IsmOokSlicer } from '../decoders/ism/ismPhy';
+import type {
+  AcarsRawFrame,
+  AdsbRawFrame,
+  IqBurstCapture,
+  IsmPulseBurst,
+} from '../decoders/types';
 import type {
   AudioAgcSpeed,
   DemodulationMode,
@@ -52,6 +58,8 @@ export interface DspPipelineConfig {
   adsbMinSnrDb: number;
   acarsDecoderEnabled?: boolean;
   acarsChannelsHz?: number[];
+  ismDecoderEnabled?: boolean;
+  ismThresholdDb?: number;
 }
 
 export interface DspProcessResult {
@@ -60,6 +68,7 @@ export interface DspProcessResult {
   burstCapture: IqBurstCapture | null;
   adsbFrames: AdsbRawFrame[];
   acarsFrames: AcarsRawFrame[];
+  ismBursts: IsmPulseBurst[];
   telemetry: DspTelemetry;
 }
 
@@ -105,6 +114,9 @@ export class DspPipeline {
   private decoderBasebandIq = new Float32Array(0);
   private adsbScanner = new AdsbPhyScanner();
   private acarsScanner = new AcarsMultiChannelScanner();
+  private ismNco = new ComplexNco();
+  private ismDecimator: ChannelDecimator;
+  private ismSlicer = new IsmOokSlicer();
 
   // Reusable scratch buffers to keep GC pressure near zero
   private f32Iq = new Float32Array(0);
@@ -150,6 +162,7 @@ export class DspPipeline {
       this.config.loraBandwidthHz * 2,
       this.config.loraBandwidthHz,
     );
+    this.ismDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 120_000);
 
     this.reconfigureChannelizer();
     this.reconfigureAudioPost();
@@ -232,7 +245,9 @@ export class DspPipeline {
       this.config.adsbIncludeDf11 !== prev.adsbIncludeDf11 ||
       this.config.adsbMinSnrDb !== prev.adsbMinSnrDb ||
       this.config.acarsDecoderEnabled !== prev.acarsDecoderEnabled ||
-      this.config.acarsChannelsHz !== prev.acarsChannelsHz
+      this.config.acarsChannelsHz !== prev.acarsChannelsHz ||
+      this.config.ismDecoderEnabled !== prev.ismDecoderEnabled ||
+      this.config.ismThresholdDb !== prev.ismThresholdDb
     ) {
       this.reconfigureDecoderTap();
     }
@@ -269,6 +284,9 @@ export class DspPipeline {
     this.burstDetector.reset();
     this.adsbScanner.reset();
     this.acarsScanner.reset();
+    this.ismNco.reset();
+    this.ismDecimator.reset();
+    this.ismSlicer.reset();
   }
 
   recordDroppedBuffer(): void {
@@ -351,6 +369,13 @@ export class DspPipeline {
           : [this.config.centerFreqHz + this.config.vfoOffsetHz];
       this.acarsScanner.configure(this.config.centerFreqHz, this.config.sampleRateHz, channels);
     }
+    this.ismNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const ismRate = this.ismDecimator.configure(this.config.sampleRateHz, 256_000, 120_000);
+    this.ismSlicer.configure(
+      Boolean(this.config.ismDecoderEnabled),
+      ismRate,
+      this.config.ismThresholdDb ?? 9,
+    );
   }
 
   /**
@@ -365,6 +390,7 @@ export class DspPipeline {
         burstCapture: null,
         adsbFrames: [],
         acarsFrames: [],
+        ismBursts: [],
         telemetry: this.buildTelemetry(samplesPerSecond),
       };
     }
@@ -497,12 +523,35 @@ export class DspPipeline {
       ? this.acarsScanner.processF32Iq(f32, numComplex)
       : [];
 
+    // 7. 433/868 MHz ISM OOK Pulse Slicer (~256 kSPS, 120 kHz passband)
+    let ismBursts: IsmPulseBurst[] = [];
+    if (this.config.ismDecoderEnabled) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      this.ismNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const ismCount = this.ismDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (ismCount > 0) {
+        ismBursts = this.ismSlicer.processBasebandIq(
+          this.decoderBasebandIq,
+          ismCount,
+          this.config.centerFreqHz + this.config.vfoOffsetHz,
+        );
+      }
+    }
+
     return {
       spectrumDb,
       audioSamples,
       burstCapture,
       adsbFrames,
       acarsFrames,
+      ismBursts,
       telemetry: this.buildTelemetry(samplesPerSecond),
     };
   }

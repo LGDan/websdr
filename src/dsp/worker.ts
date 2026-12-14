@@ -152,6 +152,13 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         });
       }
 
+      if (result.ismBursts.length > 0) {
+        postOutbound({
+          type: 'ismBursts',
+          bursts: result.ismBursts,
+        });
+      }
+
       if (now - lastTelemetryPostMs >= TELEMETRY_MIN_INTERVAL_MS) {
         lastTelemetryPostMs = now;
         postOutbound({

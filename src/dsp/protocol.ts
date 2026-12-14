@@ -1,4 +1,9 @@
-import type { AcarsRawFrame, AdsbRawFrame, IqBurstCapture } from '../decoders/types';
+import type {
+  AcarsRawFrame,
+  AdsbRawFrame,
+  IqBurstCapture,
+  IsmPulseBurst,
+} from '../decoders/types';
 import type { DspTelemetry, RnnoiseStatus } from '../types/sdr';
 import type { DspPipelineConfig } from './pipeline';
 
@@ -15,5 +20,6 @@ export type DspWorkerOutbound =
   | { type: 'burst'; burst: IqBurstCapture }
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
+  | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'telemetry'; telemetry: DspTelemetry }
   | { type: 'rnnoiseStatus'; status: RnnoiseStatus; error?: string };

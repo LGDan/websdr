@@ -6,11 +6,19 @@ import {
   computeModeSCrc24,
   modulateAdsbFrameU8,
 } from './adsb/adsbPhy';
+import { dissectIsmBurst } from './ism/ismDissector';
+import {
+  encodeEv1527FobPulses,
+  encodeFineOffsetWh2Pulses,
+  encodeNexusWeatherPulses,
+  IsmOokSlicer,
+  modulateIsmOokIq,
+} from './ism/ismPhy';
 import { LoraProtocolDecoder } from './lora/loraDecoder';
 import { modulateLoraPacket } from './lora/loraModulator';
 import { cryptMeshtasticDefaultKey } from './lora/meshtasticDissector';
 import type { DecoderWorkerInbound, DecoderWorkerOutbound } from './protocol';
-import type { IqBurstCapture, LoraDecoderConfig } from './types';
+import type { DecodedPacket, IqBurstCapture, IsmDecoderConfig, LoraDecoderConfig } from './types';
 
 const workerSelf = self as unknown as DedicatedWorkerGlobalScope;
 const loraDecoder = new LoraProtocolDecoder();
@@ -24,6 +32,12 @@ let loraConfig: LoraDecoderConfig = {
   spreadingFactors: [11],
   burstThresholdDb: 7,
   syncWordFilter: null,
+};
+
+let ismConfig: IsmDecoderConfig = {
+  enabled: false,
+  thresholdDb: 9,
+  includeUnknown: true,
 };
 
 function postOut(msg: DecoderWorkerOutbound): void {
@@ -219,11 +233,57 @@ function runAcarsLoopbackTest(): void {
   }
 }
 
+function runIsmLoopbackTest(): void {
+  // Synthesize 3 classic UK/EU 433.92 MHz OOK devices: Fine Offset WH2, Nexus Weather, EV1527 Keyfob
+  const fs = 256_000;
+  const freqHz = 433_920_000;
+  const now = Date.now();
+  const slicer = new IsmOokSlicer();
+  slicer.configure(true, fs, 8);
+
+  const testCases = [
+    encodeFineOffsetWh2Pulses({ sensorId: 0x3a, tempC: 18.6, humidityPct: 62, repeats: 3 }),
+    encodeNexusWeatherPulses({
+      sensorId: 0x7c,
+      batteryOk: true,
+      channel: 1,
+      tempC: 14.2,
+      humidityPct: 74,
+      repeats: 4,
+    }),
+    encodeEv1527FobPulses({ address20: 0xa4c92, button4: 0x2, repeats: 4 }),
+  ];
+
+  const packets: DecodedPacket[] = [];
+  for (let i = 0; i < testCases.length; i++) {
+    slicer.reset();
+    const iq = modulateIsmOokIq({
+      pulsesUs: testCases[i].pulsesUs,
+      gapsUs: testCases[i].gapsUs,
+      sampleRateHz: fs,
+      freqOffsetHz: 8_500,
+      snrDb: 18,
+    });
+    const bursts = slicer.processBasebandIq(iq, iq.length >> 1, freqHz, now + i * 120);
+    for (const b of bursts) {
+      const pkt = dissectIsmBurst(b, true);
+      if (pkt) packets.push(pkt);
+    }
+  }
+
+  if (packets.length > 0) {
+    postOut({ type: 'packets', packets });
+  }
+}
+
 workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
   const msg = event.data;
 
   if (msg.type === 'config') {
     loraConfig = { ...msg.lora };
+    if (msg.ism) {
+      ismConfig = { ...msg.ism };
+    }
     return;
   }
 
@@ -259,6 +319,18 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'ismBursts') {
+    const packets: DecodedPacket[] = [];
+    for (const b of msg.bursts) {
+      const pkt = dissectIsmBurst(b, ismConfig.includeUnknown);
+      if (pkt) packets.push(pkt);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    return;
+  }
+
   if (msg.type === 'runLoopback') {
     if (msg.kind === 'adsb') {
       runAdsbLoopbackTest();
@@ -266,6 +338,10 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     }
     if (msg.kind === 'acars') {
       runAcarsLoopbackTest();
+      return;
+    }
+    if (msg.kind === 'ism') {
+      runIsmLoopbackTest();
       return;
     }
     const t0 = performance.now();

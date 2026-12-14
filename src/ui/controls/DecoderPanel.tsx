@@ -4,6 +4,7 @@ import type {
   AcarsRegionPresetId,
   ActiveDecoderId,
   AdsbDecoderConfig,
+  IsmDecoderConfig,
   LoraDecoderConfig,
   LoraProfileId,
   LoraSpreadFactor,
@@ -38,10 +39,12 @@ interface DecoderPanelProps {
   loraConfig: LoraDecoderConfig;
   adsbConfig: AdsbDecoderConfig;
   acarsConfig: AcarsDecoderConfig;
+  ismConfig: IsmDecoderConfig;
   burstsDetected: number;
   loraPacketsDecoded: number;
   adsbFramesDecoded: number;
   acarsMessagesDecoded: number;
+  ismPacketsDecoded: number;
   aircraftCount: number;
   hasLastBurst: boolean;
   consoleOpen: boolean;
@@ -49,7 +52,9 @@ interface DecoderPanelProps {
   onUpdateLoraConfig: (partial: Partial<LoraDecoderConfig>) => void;
   onUpdateAdsbConfig: (partial: Partial<AdsbDecoderConfig>) => void;
   onUpdateAcarsConfig: (partial: Partial<AcarsDecoderConfig>) => void;
+  onUpdateIsmConfig: (partial: Partial<IsmDecoderConfig>) => void;
   onTuneAcarsPreset: (region: Exclude<AcarsRegionPresetId, 'vfo'>) => void;
+  onTuneIsmPreset: (freqHz: number) => void;
   onJumpToFreq: (freqHz: number) => void;
   onApplyEu868Preset: (preset: {
     label: string;
@@ -60,7 +65,7 @@ interface DecoderPanelProps {
     spreadingFactors: LoraSpreadFactor[];
   }) => void;
   onTuneAdsb1090: () => void;
-  onRunLoopback: (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars') => void;
+  onRunLoopback: (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism') => void;
   onExportLastBurst: () => void;
   onImportBurstFile: (file: File) => void;
   onToggleConsole: () => void;
@@ -118,10 +123,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   loraConfig,
   adsbConfig,
   acarsConfig,
+  ismConfig,
   burstsDetected,
   loraPacketsDecoded,
   adsbFramesDecoded,
   acarsMessagesDecoded,
+  ismPacketsDecoded,
   aircraftCount,
   hasLastBurst,
   consoleOpen,
@@ -129,7 +136,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateLoraConfig,
   onUpdateAdsbConfig,
   onUpdateAcarsConfig,
+  onUpdateIsmConfig,
   onTuneAcarsPreset,
+  onTuneIsmPreset,
   onJumpToFreq,
   onApplyEu868Preset,
   onTuneAdsb1090,
@@ -180,7 +189,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
       </div>
 
       {/* Modular Protocol Selector */}
-      <div className="three-col">
+      <div className="four-col">
         <button
           className={`mode-btn ${activeDecoder === 'adsb' ? 'active' : ''}`}
           onClick={() => onSelectDecoder('adsb')}
@@ -192,6 +201,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('acars')}
         >
           ACARS {acarsConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'ism' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('ism')}
+        >
+          ISM {ismConfig.enabled ? '●' : ''}
         </button>
         <button
           className={`mode-btn ${activeDecoder === 'lora' ? 'active' : ''}`}
@@ -380,6 +395,91 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             Tip: Around London, <strong>131.725</strong> and <strong>131.525 MHz</strong> carry
             constant Heathrow/Gatwick traffic. All green channels above are decoded simultaneously
             even if audio is paused.
+          </p>
+        </>
+      ) : activeDecoder === 'ism' ? (
+        <>
+          <div className="card-header">
+            <span className="device-meta">ISM OOK Sensors &amp; Remotes (433 / 868 MHz)</span>
+            <button
+              className={`btn-tiny ${ismConfig.enabled ? 'btn-play' : ''}`}
+              onClick={() => onUpdateIsmConfig({ enabled: !ismConfig.enabled })}
+            >
+              {ismConfig.enabled ? 'Listening' : 'Enable'}
+            </button>
+          </div>
+
+          <button
+            className="btn btn-primary"
+            onClick={() => onTuneIsmPreset(433_920_000)}
+            title="Tunes VFO to 433.920 MHz (offset from DC spike) at 1.024 MSPS and starts OOK sensor decoding"
+          >
+            Tune 433.92 MHz &amp; Start ISM
+          </button>
+
+          <div className="kv-row">
+            <span>Decoded Devices</span>
+            <span className="mono">
+              <strong className="accent-text">{ismPacketsDecoded} pkts</strong>
+            </span>
+          </div>
+
+          <div className="field-label-row">
+            <span>ISM Quick Tune</span>
+          </div>
+          <div className="preset-row">
+            <button className="btn-chip" onClick={() => onTuneIsmPreset(433_920_000)}>
+              433.920 MHz (UK/EU)
+            </button>
+            <button className="btn-chip" onClick={() => onTuneIsmPreset(868_350_000)}>
+              868.350 MHz (EU SRD)
+            </button>
+            <button className="btn-chip" onClick={() => onTuneIsmPreset(315_000_000)}>
+              315.000 MHz (US)
+            </button>
+          </div>
+
+          <div className="slider-field">
+            <div className="field-label-row">
+              <span>OOK Burst Trigger SNR</span>
+              <span className="mono">+{ismConfig.thresholdDb} dB</span>
+            </div>
+            <input
+              type="range"
+              min={5}
+              max={18}
+              step={1}
+              value={ismConfig.thresholdDb}
+              onChange={(e) => onUpdateIsmConfig({ thresholdDb: Number(e.target.value) })}
+            />
+          </div>
+
+          <div className="toggle-row">
+            <label
+              className="checkbox-label"
+              title="Also log unrecognised repeating OOK-PWM / OOK-PPM bursts with hex & pulse timing signatures"
+            >
+              <input
+                type="checkbox"
+                checked={ismConfig.includeUnknown}
+                onChange={(e) => onUpdateIsmConfig({ includeUnknown: e.target.checked })}
+              />
+              <span>Log Generic OOK Bursts</span>
+            </label>
+            <button
+              className="btn-tiny"
+              onClick={() => onRunLoopback('ism')}
+              title="Synthesize Fine Offset WH2, Nexus Weather, and EV1527 keyfob 433 MHz bursts through the OOK slicer"
+            >
+              Test ISM
+            </button>
+          </div>
+
+          <p className="monitor-empty">
+            Decodes <strong>Fine Offset / Ecowitt WH2</strong> (CRC-8),{' '}
+            <strong>Nexus / Rubicson / Auriol</strong> weather sensors,{' '}
+            <strong>EV1527 / PT2262</strong> doorbells &amp; fobs, plus a generic OOK pulse/hex
+            analyzer across a 120 kHz passband around your VFO.
           </p>
         </>
       ) : (

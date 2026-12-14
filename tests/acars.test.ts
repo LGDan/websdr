@@ -203,4 +203,49 @@ describe('VHF ACARS 2400 bps AM-MSK PHY & ARINC 618/620 Dissector', () => {
     expect(frames.length).toBe(1);
     expect(dissectAcarsFrame(frames[0]).details.Flight).toBe('BA0308');
   });
+
+  it('parses human-readable Heathrow SQ squitters, SA media advisories, and OOOI events', () => {
+    // Real over-the-air Heathrow Ground Station Squitter captured by user!
+    const sqBytes = enc.encode('2.......\x15SQA\x0202XALHREGLL15128N00027WB136975/ARINC\x03');
+    const sqPkt = dissectAcarsFrame({
+      timestampMs: 1_700_000_000_000,
+      freqHz: 131_725_000,
+      bytes: sqBytes,
+      crcValid: true,
+      corrected: false,
+      snrDb: 18,
+    });
+    expect(sqPkt.sourceLabel).toBe('LHR GND');
+    expect(sqPkt.details['Ground Station']).toBe('LHR / EGLL (Site A)');
+    expect(sqPkt.details['Alt Frequency']).toBe('VDL2 136.975 MHz');
+    expect(sqPkt.details.Operator).toBe('ARINC');
+    expect(sqPkt.summary).toContain('Ground Squitter: LHR/EGLL');
+    expect(sqPkt.summary).toContain('VDL2 136.975 MHz');
+
+    // ARINC 620 SA Media Advisory
+    const saBytes = enc.encode('2.G-XWBA\x15SA1\x02M12ABA01170EV142230/V2\x03');
+    const saPkt = dissectAcarsFrame({
+      timestampMs: 1_700_000_000_000,
+      freqHz: 131_725_000,
+      bytes: saBytes,
+      crcValid: true,
+      corrected: false,
+      snrDb: 15,
+    });
+    expect(saPkt.details['Media Event']).toBe('VHF ACARS Established');
+    expect(saPkt.details['Event Time']).toBe('14:22:30Z');
+    expect(saPkt.summary).toContain('VHF ACARS Established @ 14:22:30Z');
+
+    // OOOI Gate Departure (QA)
+    const qaBytes = enc.encode('2.G-EUUU\x15QA2\x02M02ABA0451OUT EGLL 1415\x03');
+    const qaPkt = dissectAcarsFrame({
+      timestampMs: 1_700_000_000_000,
+      freqHz: 131_525_000,
+      bytes: qaBytes,
+      crcValid: true,
+      corrected: false,
+      snrDb: 14,
+    });
+    expect(qaPkt.summary).toContain('OOOI OUT (Gate Dep) EGLL @ 14:15Z');
+  });
 });

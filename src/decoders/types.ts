@@ -30,7 +30,23 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'lora';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora';
+
+export interface IsmDecoderConfig {
+  enabled: boolean;
+  thresholdDb: number;
+  includeUnknown: boolean;
+}
+
+export interface IsmPulseBurst {
+  timestampMs: number;
+  freqHz: number;
+  snrDb: number;
+  /** High (carrier-on) durations in microseconds. */
+  pulsesUs: Uint16Array;
+  /** Low (carrier-off) gap durations in microseconds following each pulse. */
+  gapsUs: Uint16Array;
+}
 
 export type AcarsRegionPresetId = 'europe_uk' | 'north_america' | 'global' | 'vfo';
 
@@ -92,7 +108,7 @@ export interface AdsbAircraftState {
   trail: AdsbTrailPoint[];
 }
 
-export type DecodedProtocolKind = 'meshtastic' | 'lorawan' | 'lora' | 'adsb' | 'acars';
+export type DecodedProtocolKind = 'meshtastic' | 'lorawan' | 'lora' | 'adsb' | 'acars' | 'ism';
 
 export interface BurstDiagnostic {
   burstId: string;
