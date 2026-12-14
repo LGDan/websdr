@@ -24,6 +24,7 @@ export interface SpectrumWaterfallProps {
   onTuneVfoOffset: (offsetHz: number) => void;
   onChangeBandwidth: (bwHz: number) => void;
   onChangeZoomPan: (zoom: number, panNormalized: number) => void;
+  onPanCenterFrequency?: (centerFreqHz: number) => void;
   onAddMonitorAtFreq: (freqHz: number) => void;
 }
 
@@ -86,6 +87,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   onTuneVfoOffset,
   onChangeBandwidth,
   onChangeZoomPan,
+  onPanCenterFrequency,
   onAddMonitorAtFreq,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -106,7 +108,19 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     mode: DragMode;
     startX: number;
     startPan: number;
-  }>({ mode: 'none', startX: 0, startPan: 0 });
+    startCenterFreqHz: number;
+    lastSentCenterFreqHz: number;
+    lastCenterSendMs: number;
+    pendingCenterFreqHz: number | null;
+  }>({
+    mode: 'none',
+    startX: 0,
+    startPan: 0,
+    startCenterFreqHz: 0,
+    lastSentCenterFreqHz: 0,
+    lastCenterSendMs: 0,
+    pendingCenterFreqHz: null,
+  });
 
   // Keep latest props in a ref so the 60 FPS rAF loop never tears down/rebuilds
   const stateRef = useRef({
@@ -594,8 +608,25 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Middle-click (button 1) or Shift+Left-Drag pans the FFT left/right
+    if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+      e.preventDefault();
+      dragRef.current = {
+        mode: 'pan',
+        startX: e.clientX,
+        startPan: display.panNormalized,
+        startCenterFreqHz: centerFreqHz,
+        lastSentCenterFreqHz: centerFreqHz,
+        lastCenterSendMs: 0,
+        pendingCenterFreqHz: null,
+      };
+      setCursorStyle('grabbing');
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+
     // Right-click, Alt+Click, or active Pin Mode drops a Monitor Point at clicked frequency
-    if (e.button === 2 || e.altKey || (pinMode && e.button === 0 && !e.shiftKey)) {
+    if (e.button === 2 || e.altKey || (pinMode && e.button === 0)) {
       e.preventDefault();
       const { offsetHz } = xToOffsetHz(e.clientX);
       const halfFs = sampleRateHz * 0.49;
@@ -604,11 +635,17 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
       return;
     }
 
-    const target = e.shiftKey || e.button === 1 ? 'pan' : detectHitTarget(e.clientX);
+    if (e.button !== 0) return;
+
+    const target = detectHitTarget(e.clientX);
     dragRef.current = {
       mode: target,
       startX: e.clientX,
       startPan: display.panNormalized,
+      startCenterFreqHz: centerFreqHz,
+      lastSentCenterFreqHz: centerFreqHz,
+      lastCenterSendMs: 0,
+      pendingCenterFreqHz: null,
     };
     e.currentTarget.setPointerCapture(e.pointerId);
 
@@ -641,8 +678,33 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     if (drag.mode === 'pan') {
       const dx = e.clientX - drag.startX;
       const viewSpan = 1 / Math.max(1, display.zoom);
-      const nextPan = clampPan(drag.startPan - (dx / Math.max(1, width)) * viewSpan, display.zoom);
-      onChangeZoomPan(display.zoom, nextPan);
+      const maxPan = Math.max(0, 0.5 - viewSpan * 0.5);
+      const rawPan = drag.startPan - (dx / Math.max(1, width)) * viewSpan;
+      const clampedPan = Math.max(-maxPan, Math.min(maxPan, rawPan));
+
+      if (display.zoom > 1 && clampedPan !== display.panNormalized) {
+        onChangeZoomPan(display.zoom, clampedPan);
+      }
+
+      // If at 1x zoom or dragged past the zoomed span edge, pan the RF center frequency smoothly
+      const overflowNorm = rawPan - clampedPan;
+      if (onPanCenterFrequency && (Math.abs(overflowNorm) > 0 || drag.lastSentCenterFreqHz !== drag.startCenterFreqHz)) {
+        const rawCenter = drag.startCenterFreqHz + overflowNorm * sampleRateHz;
+        const targetCenter = Math.max(
+          500_000,
+          Math.min(1_750_000_000, Math.round(rawCenter / 1_000) * 1_000),
+        );
+        drag.pendingCenterFreqHz = targetCenter;
+        const now = performance.now();
+        if (
+          targetCenter !== drag.lastSentCenterFreqHz &&
+          now - drag.lastCenterSendMs >= 45
+        ) {
+          drag.lastSentCenterFreqHz = targetCenter;
+          drag.lastCenterSendMs = now;
+          onPanCenterFrequency(targetCenter);
+        }
+      }
     } else if (drag.mode === 'vfo') {
       const halfFs = sampleRateHz * 0.49;
       onTuneVfoOffset(Math.round(Math.max(-halfFs, Math.min(halfFs, offsetHz))));
@@ -663,8 +725,20 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current.mode !== 'none') {
-      dragRef.current.mode = 'none';
+    const drag = dragRef.current;
+    if (drag.mode !== 'none') {
+      if (
+        drag.mode === 'pan' &&
+        onPanCenterFrequency &&
+        drag.pendingCenterFreqHz !== null &&
+        drag.pendingCenterFreqHz !== drag.lastSentCenterFreqHz
+      ) {
+        drag.lastSentCenterFreqHz = drag.pendingCenterFreqHz;
+        onPanCenterFrequency(drag.pendingCenterFreqHz);
+      }
+      drag.mode = 'none';
+      drag.pendingCenterFreqHz = null;
+      setCursorStyle('crosshair');
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
@@ -691,9 +765,17 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
       className={`waterfall-container ${pinMode ? 'pin-mode' : ''}`}
       style={{ cursor: pinMode ? 'cell' : cursorStyle }}
       onContextMenu={(e) => e.preventDefault()}
+      onMouseDown={(e) => {
+        // Prevent browser middle-click autoscroll icon so middle-drag pans cleanly
+        if (e.button === 1) e.preventDefault();
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
       onPointerLeave={() => {
         if (dragRef.current.mode === 'none') setHoverInfo(null);
       }}
@@ -710,7 +792,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
         <div className="interaction-hint">
           {pinMode
             ? 'PIN MODE ACTIVE: Click anywhere to add a monitor point'
-            : `Click/Drag: Tune · Right-Click / Alt+Click: Pin Monitor · Edge Drag: BW · Scroll: Zoom (${display.zoom.toFixed(1)}×)`}
+            : `Click/Drag: Tune · Middle-Drag: Pan · Right-Click: Pin · Edge Drag: BW · Scroll: Zoom (${display.zoom.toFixed(1)}×)`}
         </div>
       </div>
 

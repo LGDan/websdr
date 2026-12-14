@@ -14,8 +14,10 @@ interface FrequencyPanelProps {
   demodPlaying: boolean;
   volume: number;
   muted: boolean;
+  isCurrentFavourited?: boolean;
   onSetTunedFrequency: (freqHz: number) => void;
   onRecenter: () => void;
+  onQuickBookmark: () => void;
   onSelectMode: (mode: DemodulationMode) => void;
   onChangeBandwidth: (bwHz: number) => void;
   onToggleDemodPlay: () => void;
@@ -44,8 +46,10 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
   demodPlaying,
   volume,
   muted,
+  isCurrentFavourited = false,
   onSetTunedFrequency,
   onRecenter,
+  onQuickBookmark,
   onSelectMode,
   onChangeBandwidth,
   onToggleDemodPlay,
@@ -101,6 +105,18 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
           title="Recenter RF center frequency on current VFO"
         >
           Center
+        </button>
+        <button
+          className={`btn-tiny btn-fav-quick ${isCurrentFavourited ? 'saved' : ''}`}
+          onClick={onQuickBookmark}
+          title={
+            isCurrentFavourited
+              ? 'Open Favourites (current frequency & mode saved)'
+              : 'Quick-save current frequency, mode, bandwidth, squelch, noise filter & monitor to Favourites'
+          }
+          aria-label="Save current setup to Favourites"
+        >
+          {isCurrentFavourited ? '★' : '☆'}
         </button>
       </div>
 

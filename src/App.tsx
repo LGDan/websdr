@@ -33,6 +33,13 @@ import {
 import { defaultDemodulatorRegistry } from './dsp/demodulators/registry';
 import { encodeIqWav } from './dsp/iqRecorder';
 import type { DspWorkerInbound, DspWorkerOutbound } from './dsp/protocol';
+import {
+  buildFavouriteFromState,
+  loadFavouritesFromStorage,
+  mergeImportedFavourites,
+  saveFavouritesToStorage,
+  type FavouritePreset,
+} from './sdr/favouritesStore';
 import type { IQSource } from './sdr/iqSource';
 import {
   MonitorScannerEngine,
@@ -68,6 +75,7 @@ import {
 import { DecoderPanel } from './ui/controls/DecoderPanel';
 import { DeviceBar, type MainViewMode } from './ui/controls/DeviceBar';
 import { DisplayPanel } from './ui/controls/DisplayPanel';
+import { FavouritesPanel } from './ui/controls/FavouritesPanel';
 import { FrequencyPanel } from './ui/controls/FrequencyPanel';
 import { GainPanel } from './ui/controls/GainPanel';
 import { MonitorPanel } from './ui/controls/MonitorPanel';
@@ -76,7 +84,7 @@ import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { AdsbRadarView } from './ui/radar/AdsbRadarView';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
 
-type SidebarTab = 'audio' | 'monitor' | 'rf' | 'decoders' | 'tune';
+type SidebarTab = 'audio' | 'favourites' | 'monitor' | 'rf' | 'decoders' | 'tune';
 
 const INITIAL_RADIO: RadioConfig = {
   centerFreqHz: 100_000_000,
@@ -305,6 +313,12 @@ export const App: React.FC = () => {
   const [activeMonitorId, setActiveMonitorId] = useState<string | null>(null);
   const [pinMode, setPinMode] = useState(false);
 
+  // Saved Favourites state
+  const [favourites, setFavourites] = useState<FavouritePreset[]>(() =>
+    loadFavouritesFromStorage(),
+  );
+  const [activeFavouriteId, setActiveFavouriteId] = useState<string | null>(null);
+
   // Protocol Decoder state (DAB + ADS-B 1090 + ACARS 131 + ISM 433 + LoRa 868)
   const [activeDecoder, setActiveDecoder] = useState<ActiveDecoderId>('dab');
   const [loraConfig, setLoraConfig] = useState<LoraDecoderConfig>(INITIAL_LORA_CONFIG);
@@ -338,6 +352,8 @@ export const App: React.FC = () => {
   const lastMonitorUiMsRef = useRef(0);
   const latestSpectrumRef = useRef<Float32Array | null>(null);
   const spectrumVersionRef = useRef<number>(0);
+  const panTuneBusyRef = useRef(false);
+  const pendingPanCenterRef = useRef<number | null>(null);
 
   const radioRef = useRef(radio);
   radioRef.current = radio;
@@ -347,6 +363,8 @@ export const App: React.FC = () => {
   monitorChannelsRef.current = monitorChannels;
   const monitorConfigRef = useRef(monitorConfig);
   monitorConfigRef.current = monitorConfig;
+  const favouritesRef = useRef(favourites);
+  favouritesRef.current = favourites;
   const loraConfigRef = useRef(loraConfig);
   loraConfigRef.current = loraConfig;
   const adsbConfigRef = useRef(adsbConfig);
@@ -394,6 +412,11 @@ export const App: React.FC = () => {
       // Ignore storage quota errors
     }
   }, [radio.volume, radio.muted]);
+
+  // Persist favourites presets
+  useEffect(() => {
+    saveFavouritesToStorage(favourites);
+  }, [favourites]);
 
   const activeModeMeta = useMemo(
     () => defaultDemodulatorRegistry.getMetadata(radio.mode),
@@ -1008,6 +1031,49 @@ export const App: React.FC = () => {
     [postToWorker],
   );
 
+  const handlePanCenterFrequency = useCallback(
+    (targetCenterHz: number) => {
+      const clampedCenter = Math.max(500_000, Math.min(1_750_000_000, Math.round(targetCenterHz)));
+
+      // Immediately update UI & DSP center frequency, preserving tuned VFO station inside span
+      setRadio((prev) => {
+        const tunedHz = prev.centerFreqHz + prev.vfoOffsetHz;
+        const halfLimit = prev.sampleRateHz * 0.48;
+        const nextOffset = Math.round(
+          Math.max(-halfLimit, Math.min(halfLimit, tunedHz - clampedCenter)),
+        );
+        postToWorker({
+          type: 'config',
+          partial: { centerFreqHz: clampedCenter, vfoOffsetHz: nextOffset },
+        });
+        return { ...prev, centerFreqHz: clampedCenter, vfoOffsetHz: nextOffset };
+      });
+
+      // Coalesce hardware PLL retune calls so rapid middle-drags never queue up WebUSB transfers
+      pendingPanCenterRef.current = clampedCenter;
+      if (panTuneBusyRef.current) return;
+
+      const drainHardwarePan = async () => {
+        panTuneBusyRef.current = true;
+        try {
+          while (pendingPanCenterRef.current !== null) {
+            const nextFreq = pendingPanCenterRef.current;
+            pendingPanCenterRef.current = null;
+            if (sourceRef.current) {
+              await sourceRef.current.setCenterFrequency(nextFreq);
+            }
+          }
+        } catch (err) {
+          setErrorMessage(err instanceof Error ? err.message : String(err));
+        } finally {
+          panTuneBusyRef.current = false;
+        }
+      };
+      void drainHardwarePan();
+    },
+    [postToWorker],
+  );
+
   const handleRecenter = useCallback(async () => {
     const r = radioRef.current;
     const newCenter = r.centerFreqHz + r.vfoOffsetHz;
@@ -1301,6 +1367,165 @@ export const App: React.FC = () => {
   const handleResetNoiseProfile = useCallback(() => {
     postToWorker({ type: 'resetNoiseProfile' });
   }, [postToWorker]);
+
+  // ---------------------------------------------------------------------------
+  // Favourites Manager Handlers
+  // ---------------------------------------------------------------------------
+
+  const handleSaveFavourite = useCallback((name: string, includeMonitor: boolean) => {
+    const preset = buildFavouriteFromState({
+      name,
+      radio: radioRef.current,
+      monitorChannels: monitorChannelsRef.current,
+      monitorConfig: monitorConfigRef.current,
+      includeMonitor,
+    });
+    setFavourites((prev) => [preset, ...prev]);
+    setActiveFavouriteId(preset.id);
+  }, []);
+
+  const handleQuickBookmarkCurrent = useCallback(() => {
+    const r = radioRef.current;
+    const currentTuned = r.centerFreqHz + r.vfoOffsetHz;
+    const existing = favouritesRef.current.find(
+      (f) => f.mode === r.mode && Math.abs(f.tunedFreqHz - currentTuned) <= 500,
+    );
+    if (existing) {
+      setActiveFavouriteId(existing.id);
+      setActiveTab('favourites');
+      return;
+    }
+    const preset = buildFavouriteFromState({
+      radio: r,
+      monitorChannels: monitorChannelsRef.current,
+      monitorConfig: monitorConfigRef.current,
+      includeMonitor: true,
+    });
+    setFavourites((prev) => [preset, ...prev]);
+    setActiveFavouriteId(preset.id);
+    setActiveTab('favourites');
+  }, []);
+
+  const handleRenameFavourite = useCallback((id: string, newName: string) => {
+    const trimmed = newName.trim().slice(0, 80);
+    if (!trimmed) return;
+    setFavourites((prev) =>
+      prev.map((f) => (f.id === id ? { ...f, name: trimmed, updatedAtMs: Date.now() } : f)),
+    );
+  }, []);
+
+  const handleOverwriteFavourite = useCallback((id: string, includeMonitor: boolean) => {
+    setFavourites((prev) =>
+      prev.map((f) => {
+        if (f.id !== id) return f;
+        return buildFavouriteFromState({
+          id: f.id,
+          name: f.name,
+          createdAtMs: f.createdAtMs,
+          radio: radioRef.current,
+          monitorChannels: monitorChannelsRef.current,
+          monitorConfig: monitorConfigRef.current,
+          includeMonitor,
+        });
+      }),
+    );
+    setActiveFavouriteId(id);
+  }, []);
+
+  const handleDeleteFavourite = useCallback((id: string) => {
+    setFavourites((prev) => prev.filter((f) => f.id !== id));
+    setActiveFavouriteId((curr) => (curr === id ? null : curr));
+  }, []);
+
+  const handleImportFavourites = useCallback((incoming: FavouritePreset[]) => {
+    const { merged, addedCount, updatedCount } = mergeImportedFavourites(
+      favouritesRef.current,
+      incoming,
+    );
+    setFavourites(merged);
+    return { addedCount, updatedCount };
+  }, []);
+
+  const handleRecallFavourite = useCallback(
+    async (fav: FavouritePreset) => {
+      const prevRadio = radioRef.current;
+      let appliedRate = fav.sampleRateHz;
+      let rfChanged = false;
+
+      // Stop any active DAB audio session so analog demod does not collide
+      setDabAudioStatus(null);
+      postToDecoder({ type: 'selectDabService', service: null });
+
+      try {
+        if (sourceRef.current) {
+          if (Math.abs(prevRadio.sampleRateHz - fav.sampleRateHz) > 100) {
+            appliedRate = await sourceRef.current.setSampleRate(fav.sampleRateHz);
+            rfChanged = true;
+          }
+          if (Math.abs(prevRadio.centerFreqHz - fav.centerFreqHz) > 1) {
+            await sourceRef.current.setCenterFrequency(fav.centerFreqHz);
+            rfChanged = true;
+          }
+        } else {
+          rfChanged =
+            Math.abs(prevRadio.sampleRateHz - fav.sampleRateHz) > 100 ||
+            Math.abs(prevRadio.centerFreqHz - fav.centerFreqHz) > 1;
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+
+      const maxOffset = Math.round(appliedRate * 0.48);
+      const vfoOffsetHz = Math.round(
+        Math.max(-maxOffset, Math.min(maxOffset, fav.tunedFreqHz - fav.centerFreqHz)),
+      );
+
+      const radioPatch = {
+        centerFreqHz: fav.centerFreqHz,
+        vfoOffsetHz,
+        sampleRateHz: appliedRate,
+        mode: fav.mode,
+        bandwidthHz: fav.bandwidthHz,
+        squelchEnabled: fav.squelch.enabled,
+        squelchDb: fav.squelch.thresholdDb,
+        audioAgc: fav.squelch.audioAgc,
+        clarityBypass: fav.noise.clarityBypass,
+        noiseBlankerEnabled: fav.noise.noiseBlankerEnabled,
+        noiseBlankerThreshold: fav.noise.noiseBlankerThreshold,
+        autoNotchEnabled: fav.noise.autoNotchEnabled,
+        voiceEqEnabled: fav.noise.voiceEqEnabled,
+        voiceEqPresenceDb: fav.noise.voiceEqPresenceDb,
+        denoiseEngine: fav.noise.denoiseEngine,
+        denoiseStrength: fav.noise.denoiseStrength,
+        denoiseMix: fav.noise.denoiseMix,
+      };
+
+      audioRef.current?.clearBuffer();
+      setRadio((prev) => ({ ...prev, ...radioPatch }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          ...radioPatch,
+          dabSelectedSubchannel: null,
+        },
+      });
+
+      if (fav.monitor) {
+        scannerRef.current.reset();
+        setActiveMonitorId(null);
+        setMonitorReadings({});
+        setMonitorChannels(fav.monitor.channels.map((c) => ({ ...c })));
+        setMonitorConfig({ ...fav.monitor.config });
+      }
+
+      if (rfChanged) {
+        setClearSignal((n) => n + 1);
+      }
+
+      setActiveFavouriteId(fav.id);
+    },
+    [postToDecoder, postToWorker],
+  );
 
   // ---------------------------------------------------------------------------
   // Auto-Monitor Handlers
@@ -2054,6 +2279,7 @@ export const App: React.FC = () => {
                   }
                 }}
                 onChangeZoomPan={handleChangeZoomPan}
+                onPanCenterFrequency={handlePanCenterFrequency}
                 onAddMonitorAtFreq={handleAddMonitorAtFreq}
               />
             )}
@@ -2097,8 +2323,12 @@ export const App: React.FC = () => {
             demodPlaying={radio.demodPlaying}
             volume={radio.volume}
             muted={radio.muted}
+            isCurrentFavourited={favourites.some(
+              (f) => f.mode === radio.mode && Math.abs(f.tunedFreqHz - tunedFreqHz) <= 500,
+            )}
             onSetTunedFrequency={(f) => void handleSetTunedFrequency(f)}
             onRecenter={() => void handleRecenter()}
+            onQuickBookmark={handleQuickBookmarkCurrent}
             onSelectMode={handleSelectMode}
             onChangeBandwidth={(bw) => {
               if (activeBandwidthKind === 'ism') {
@@ -2119,7 +2349,7 @@ export const App: React.FC = () => {
             onToggleMute={handleToggleMute}
           />
 
-          {/* Clean 4-Tab Sidebar Switcher */}
+          {/* Sidebar Section Switcher (3x2 grid) */}
           <nav className="sidebar-tabs" role="tablist" aria-label="Control sections">
             <button
               role="tab"
@@ -2128,6 +2358,15 @@ export const App: React.FC = () => {
               onClick={() => setActiveTab('audio')}
             >
               Audio
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'favourites'}
+              className={`sidebar-tab ${activeTab === 'favourites' ? 'active' : ''}`}
+              onClick={() => setActiveTab('favourites')}
+            >
+              Favs
+              {favourites.length > 0 && <span className="tab-count">{favourites.length}</span>}
             </button>
             <button
               role="tab"
@@ -2214,6 +2453,22 @@ export const App: React.FC = () => {
                   onResetNoiseProfile={handleResetNoiseProfile}
                 />
               </>
+            )}
+
+            {activeTab === 'favourites' && (
+              <FavouritesPanel
+                favourites={favourites}
+                activeFavouriteId={activeFavouriteId}
+                radio={radio}
+                monitorChannelCount={monitorChannels.length}
+                monitorConfig={monitorConfig}
+                onSaveCurrent={handleSaveFavourite}
+                onRecallFavourite={(fav) => void handleRecallFavourite(fav)}
+                onRenameFavourite={handleRenameFavourite}
+                onOverwriteFavourite={handleOverwriteFavourite}
+                onDeleteFavourite={handleDeleteFavourite}
+                onImportFavourites={handleImportFavourites}
+              />
             )}
 
             {activeTab === 'monitor' && (
