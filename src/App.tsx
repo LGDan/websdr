@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlignmentToneEngine } from './audio/alignmentTone';
 import { SdrAudioEngine } from './audio/audioEngine';
 import type {
   DecoderWorkerInbound,
@@ -19,6 +20,11 @@ import type {
   LoraProfileId,
   LoraSpreadFactor,
 } from './decoders/types';
+import {
+  AntennaPeakingTracker,
+  measureSpectrumVfo,
+  type AntennaMeasurement,
+} from './dsp/antennaTuner';
 import { defaultDemodulatorRegistry } from './dsp/demodulators/registry';
 import { encodeIqWav } from './dsp/iqRecorder';
 import type { DspWorkerInbound, DspWorkerOutbound } from './dsp/protocol';
@@ -43,6 +49,10 @@ import type {
   RadioConfig,
   RnnoiseStatus,
 } from './types/sdr';
+import {
+  AntennaTunerPanel,
+  type AntennaTunerState,
+} from './ui/controls/AntennaTunerPanel';
 import { AudioPanel } from './ui/controls/AudioPanel';
 import { ACARS_REGION_PRESETS, DecoderPanel } from './ui/controls/DecoderPanel';
 import { DeviceBar, type MainViewMode } from './ui/controls/DeviceBar';
@@ -55,7 +65,7 @@ import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { AdsbRadarView } from './ui/radar/AdsbRadarView';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
 
-type SidebarTab = 'audio' | 'monitor' | 'rf' | 'decoders';
+type SidebarTab = 'audio' | 'monitor' | 'rf' | 'decoders' | 'tune';
 
 const INITIAL_RADIO: RadioConfig = {
   centerFreqHz: 100_000_000,
@@ -145,6 +155,15 @@ const INITIAL_ISM_CONFIG: IsmDecoderConfig = {
   bandwidthHz: 120_000,
   thresholdDb: 11,
   includeUnknown: true,
+};
+
+const INITIAL_ANTENNA_TUNER: AntennaTunerState = {
+  toneEnabled: false,
+  metric: 'snr',
+  response: 'fast',
+  halfSpanDb: 15,
+  toneVolume: 0.3,
+  peakChime: true,
 };
 
 const MONITOR_STORAGE_KEY = 'websdr.monitor.v1';
@@ -250,10 +269,18 @@ export const App: React.FC = () => {
   const [burstsDetected, setBurstsDetected] = useState(0);
   const [consoleOpen, setConsoleOpen] = useState(false);
 
+  // Sonic Antenna Tuner state
+  const [tunerState, setTunerState] = useState<AntennaTunerState>(INITIAL_ANTENNA_TUNER);
+  const [tunerMeasurement, setTunerMeasurement] = useState<AntennaMeasurement | null>(null);
+  const [tunerHistoryDb, setTunerHistoryDb] = useState<number[]>([]);
+
   const sourceRef = useRef<IQSource | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const decoderWorkerRef = useRef<Worker | null>(null);
   const audioRef = useRef<SdrAudioEngine | null>(null);
+  const toneEngineRef = useRef<AlignmentToneEngine | null>(null);
+  const tunerTrackerRef = useRef(new AntennaPeakingTracker());
+  const lastHistoryPushMsRef = useRef(0);
   const scannerRef = useRef(new MonitorScannerEngine());
   const savedBurstsRef = useRef<Map<string, IqBurstCapture>>(new Map());
   const lastMonitorUiMsRef = useRef(0);
@@ -276,6 +303,8 @@ export const App: React.FC = () => {
   acarsConfigRef.current = acarsConfig;
   const ismConfigRef = useRef(ismConfig);
   ismConfigRef.current = ismConfig;
+  const tunerStateRef = useRef(tunerState);
+  tunerStateRef.current = tunerState;
   const rxPosRef = useRef(rxPos);
   rxPosRef.current = rxPos;
 
@@ -558,6 +587,8 @@ export const App: React.FC = () => {
       decoderWorkerRef.current = null;
       void audio.dispose();
       audioRef.current = null;
+      void toneEngineRef.current?.dispose();
+      toneEngineRef.current = null;
     };
   }, []);
 
@@ -571,9 +602,122 @@ export const App: React.FC = () => {
     setDeviceInfo(null);
     setIqRecording(false);
     setIqRecordElapsedSec(0);
+    toneEngineRef.current?.stop();
+    setTunerState((prev) => (prev.toneEnabled ? { ...prev, toneEnabled: false } : prev));
+    setTunerMeasurement(null);
+    setTunerHistoryDb([]);
+    tunerTrackerRef.current.reset();
     setTelemetry((prev) => ({ ...prev, samplesPerSecond: 0 }));
     postToWorker({ type: 'reset' });
   }, [postToWorker]);
+
+  // Sonic Antenna Tuner measurement & pitch-tracking loop (runs only while Tune tab or Tone is active)
+  const tunerActive = deviceInfo !== null && (activeTab === 'tune' || tunerState.toneEnabled);
+  const tunedFreqHz = radio.centerFreqHz + radio.vfoOffsetHz;
+  const lastTunedFreqForTunerRef = useRef(tunedFreqHz);
+
+  useEffect(() => {
+    if (Math.abs(tunedFreqHz - lastTunedFreqForTunerRef.current) > 10_000) {
+      lastTunedFreqForTunerRef.current = tunedFreqHz;
+      tunerTrackerRef.current.reset();
+      setTunerHistoryDb([]);
+    }
+  }, [tunedFreqHz]);
+
+  useEffect(() => {
+    if (!tunerActive) return;
+
+    const timer = window.setInterval(() => {
+      const bins = latestSpectrumRef.current;
+      if (!bins || bins.length === 0) return;
+
+      const r = radioRef.current;
+      const t = tunerStateRef.current;
+      const meta = defaultDemodulatorRegistry.getMetadata(r.mode);
+      const { signalPowerDb, noiseFloorDb, snrDb } = measureSpectrumVfo(
+        bins,
+        r.sampleRateHz,
+        r.vfoOffsetHz,
+        effectiveBandwidthHz,
+        effectiveModeMeta.sideband ?? meta.sideband,
+      );
+
+      const now = performance.now();
+      const m = tunerTrackerRef.current.update({
+        signalPowerDb,
+        noiseFloorDb,
+        snrDb,
+        metric: t.metric,
+        response: t.response,
+        halfSpanDb: t.halfSpanDb,
+        nowMs: now,
+      });
+
+      setTunerMeasurement(m);
+
+      if (t.toneEnabled && toneEngineRef.current?.isRunning) {
+        toneEngineRef.current.setFrequency(m.toneFreqHz);
+        if (m.isNewPeak && t.peakChime) {
+          toneEngineRef.current.playPeakChime();
+        }
+      }
+
+      if (now - lastHistoryPushMsRef.current >= 150) {
+        lastHistoryPushMsRef.current = now;
+        setTunerHistoryDb((prev) => {
+          const next = prev.length >= 100 ? prev.slice(prev.length - 99) : prev.slice();
+          next.push(m.smoothedDb);
+          return next;
+        });
+      }
+    }, 50);
+
+    return () => window.clearInterval(timer);
+  }, [tunerActive, effectiveBandwidthHz, effectiveModeMeta.sideband]);
+
+  const handleUpdateTunerState = useCallback((partial: Partial<AntennaTunerState>) => {
+    setTunerState((prev) => {
+      const next = { ...prev, ...partial };
+      if (partial.toneVolume !== undefined) {
+        toneEngineRef.current?.setVolume(partial.toneVolume);
+      }
+      if (partial.metric !== undefined && partial.metric !== prev.metric) {
+        tunerTrackerRef.current.reset();
+        setTunerHistoryDb([]);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleTunerTone = useCallback(async () => {
+    const currentlyOn = tunerStateRef.current.toneEnabled;
+    if (currentlyOn) {
+      toneEngineRef.current?.stop();
+      setTunerState((prev) => ({ ...prev, toneEnabled: false }));
+      // Restore radio audio mute state cleanly
+      audioRef.current?.setMuted(radioRef.current.muted);
+    } else {
+      if (!toneEngineRef.current) {
+        toneEngineRef.current = new AlignmentToneEngine();
+      }
+      // Lock current signal as 0 dB baseline & reset peak for a clean hands-free alignment pass
+      tunerTrackerRef.current.setBaselineToCurrent();
+      tunerTrackerRef.current.resetPeak();
+      toneEngineRef.current.setVolume(tunerStateRef.current.toneVolume);
+      // Auto-mute radio demod static while alignment tone is active
+      audioRef.current?.setMuted(true);
+      await toneEngineRef.current.start(520);
+      setTunerState((prev) => ({ ...prev, toneEnabled: true }));
+    }
+  }, []);
+
+  const handleSetTunerBaseline = useCallback(() => {
+    tunerTrackerRef.current.setBaselineToCurrent();
+  }, []);
+
+  const handleResetTunerPeak = useCallback(() => {
+    tunerTrackerRef.current.resetPeak();
+  }, []);
 
   const handleToggleIqRecord = useCallback(() => {
     if (iqRecording) {
@@ -1743,7 +1887,7 @@ export const App: React.FC = () => {
               className={`sidebar-tab ${activeTab === 'rf' ? 'active' : ''}`}
               onClick={() => setActiveTab('rf')}
             >
-              RF &amp; View
+              RF
             </button>
             <button
               role="tab"
@@ -1751,7 +1895,7 @@ export const App: React.FC = () => {
               className={`sidebar-tab ${activeTab === 'decoders' ? 'active' : ''}`}
               onClick={() => setActiveTab('decoders')}
             >
-              Decoders
+              Decode
               {(loraConfig.enabled ||
                 adsbConfig.enabled ||
                 acarsConfig.enabled ||
@@ -1759,6 +1903,15 @@ export const App: React.FC = () => {
               {decodedPackets.length > 0 && (
                 <span className="tab-count">{decodedPackets.length}</span>
               )}
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'tune'}
+              className={`sidebar-tab ${activeTab === 'tune' ? 'active' : ''}`}
+              onClick={() => setActiveTab('tune')}
+            >
+              Tune
+              {tunerState.toneEnabled && <span className="tab-dot live" />}
             </button>
           </nav>
 
@@ -1895,6 +2048,22 @@ export const App: React.FC = () => {
                 }}
                 onImportBurstFile={(f) => void handleImportBurstFile(f)}
                 onToggleConsole={() => setConsoleOpen((o) => !o)}
+              />
+            )}
+
+            {activeTab === 'tune' && (
+              <AntennaTunerPanel
+                isConnected={deviceInfo !== null}
+                tunedFreqHz={tunedFreqHz}
+                autoGain={radio.autoGain}
+                tunerState={tunerState}
+                measurement={tunerMeasurement}
+                historyDb={tunerHistoryDb}
+                onUpdateState={handleUpdateTunerState}
+                onToggleTone={() => void handleToggleTunerTone()}
+                onSetBaseline={handleSetTunerBaseline}
+                onResetPeak={handleResetTunerPeak}
+                onDisableHardwareAgc={() => void handleToggleAutoGain(false)}
               />
             )}
           </div>
