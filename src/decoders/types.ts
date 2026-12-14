@@ -30,7 +30,65 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora' | 'dab' | 'dmr';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora' | 'dab' | 'dmr' | 'pager';
+
+export interface PagerDecoderConfig {
+  enabled: boolean;
+  pocsagEnabled: boolean;
+  flexEnabled: boolean;
+}
+
+export type PagerRawEvent =
+  | {
+      kind: 'pocsag';
+      timestampMs: number;
+      freqHz: number;
+      cfoHz: number;
+      snrDb: number;
+      baud: 512 | 1200 | 2400;
+      batches: Uint32Array[];
+    }
+  | {
+      kind: 'flex';
+      timestampMs: number;
+      freqHz: number;
+      cfoHz: number;
+      snrDb: number;
+      mode: '1600/2-FSK' | '1600/4-FSK' | '3200/2-FSK' | '3200/4-FSK' | '6400/4-FSK';
+      fiw: {
+        valid: boolean;
+        cycle: number;
+        frame: number;
+        repeat: boolean;
+        lowTraffic: boolean;
+        bchErrors: number;
+      };
+      phaseBits: Uint8Array[];
+    };
+
+export interface PagerRecentMessage {
+  id: string;
+  timestampMs: number;
+  protocol: 'pocsag' | 'flex';
+  baudLabel: string;
+  capcode: string;
+  kind: 'alpha' | 'numeric' | 'tone';
+  text: string;
+  freqHz: number;
+}
+
+export interface PagerLiveState {
+  flexSynced: boolean;
+  flexMode: string | null;
+  flexCycle: number | null;
+  flexFrame: number | null;
+  flexSnrDb: number;
+  flexLastSyncMs: number;
+  flexSyncCount: number;
+  pocsagBatchesDecoded: number;
+  messagesDecoded: number;
+  recentMessages: PagerRecentMessage[];
+}
 
 export type DmrSyncKind =
   | 'bs_voice'
@@ -58,8 +116,12 @@ export type DmrDataTypeName =
   | 'Rate 1 Data'
   | 'Reserved';
 
+export type DmrVoiceSlotFilter = 'off' | 'any' | 'ts1' | 'ts2';
+
 export interface DmrDecoderConfig {
   enabled: boolean;
+  /** Live unencrypted AMBE+2 voice playback slot selector. */
+  voiceSlot: DmrVoiceSlotFilter;
 }
 
 export interface DmrRawBurst {
@@ -76,6 +138,37 @@ export interface DmrRawBurst {
   cachDibits: Uint8Array | null;
 }
 
+export interface DmrGpsPosition {
+  lat: number;
+  lon: number;
+  accuracyLabel: string;
+  source: 'FLCO8' | 'LRRP';
+  timestampMs: number;
+}
+
+export interface DmrTextMessage {
+  id: string;
+  timestampMs: number;
+  timeslot: 1 | 2;
+  srcId: number;
+  dstId: number;
+  isGroup: boolean;
+  text: string;
+}
+
+export interface DmrSeenRadio {
+  id: number;
+  talkerAlias: string | null;
+  lastDstId: number | null;
+  lastDstIsGroup: boolean;
+  lastColorCode: number;
+  lastTimeslot: 1 | 2;
+  callsCount: number;
+  lastSeenMs: number;
+  lastGps: DmrGpsPosition | null;
+  lastText: string | null;
+}
+
 export interface DmrCallSummary {
   timeslot: 1 | 2;
   colorCode: number;
@@ -83,6 +176,9 @@ export interface DmrCallSummary {
   callType: string;
   srcId: number | null;
   dstId: number | null;
+  dstIsGroup: boolean;
+  talkerAlias: string | null;
+  gps: DmrGpsPosition | null;
   encrypted: boolean;
   active: boolean;
   lastSeenMs: number;
@@ -95,8 +191,12 @@ export interface DmrLiveState {
   colorCode: number | null;
   syncKind: DmrSyncKind | null;
   framesDecoded: number;
+  voiceFramesDecoded: number;
+  voiceAudioActive: boolean;
   slot1: DmrCallSummary | null;
   slot2: DmrCallSummary | null;
+  seenRadios: DmrSeenRadio[];
+  recentMessages: DmrTextMessage[];
 }
 
 export interface DabDecoderConfig {
@@ -283,7 +383,16 @@ export interface AdsbAircraftState {
   trail: AdsbTrailPoint[];
 }
 
-export type DecodedProtocolKind = 'meshtastic' | 'lorawan' | 'lora' | 'adsb' | 'acars' | 'ism' | 'dmr';
+export type DecodedProtocolKind =
+  | 'meshtastic'
+  | 'lorawan'
+  | 'lora'
+  | 'adsb'
+  | 'acars'
+  | 'ism'
+  | 'dmr'
+  | 'pocsag'
+  | 'flex';
 
 export interface BurstDiagnostic {
   burstId: string;

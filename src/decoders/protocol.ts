@@ -12,11 +12,14 @@ import type {
   DecodedPacket,
   DmrLiveState,
   DmrRawBurst,
+  DmrVoiceSlotFilter,
   GeoPoint,
   IqBurstCapture,
   IsmDecoderConfig,
   IsmPulseBurst,
   LoraDecoderConfig,
+  PagerLiveState,
+  PagerRawEvent,
 } from './types';
 
 export type DecoderWorkerInbound =
@@ -27,6 +30,7 @@ export type DecoderWorkerInbound =
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
+  | { type: 'pagerEvents'; events: PagerRawEvent[] }
   | {
       type: 'dabFic';
       blocks: DabFicBlock[];
@@ -43,14 +47,39 @@ export type DecoderWorkerInbound =
       audioSampleRateHz?: number;
     }
   | { type: 'clearDab'; freqHz?: number }
+  | {
+      type: 'setDmrVoice';
+      voiceSlot: DmrVoiceSlotFilter;
+      recordEnabled?: boolean;
+      audioSampleRateHz?: number;
+    }
   | { type: 'clearDmr' }
+  | { type: 'clearPager' }
   | { type: 'clearAdsb' }
-  | { type: 'runLoopback'; kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab' | 'dmr' };
+  | {
+      type: 'runLoopback';
+      kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab' | 'dmr' | 'pocsag' | 'flex';
+    };
 
 export type DecoderWorkerOutbound =
   | { type: 'packets'; packets: DecodedPacket[]; burstId?: string; durationMs?: number }
   | { type: 'adsbAircraft'; aircraft: AdsbAircraftState[] }
   | { type: 'dmrState'; state: DmrLiveState }
+  | { type: 'pagerState'; state: PagerLiveState }
+  | {
+      type: 'dmrAudio';
+      samples: Float32Array;
+      sampleRateHz: number;
+      timeslot: 1 | 2;
+      colorCode: number;
+      freqHz: number;
+      srcId: number | null;
+      dstId: number | null;
+      dstIsGroup: boolean;
+      talkerAlias: string | null;
+      playLive: boolean;
+    }
+  | { type: 'dmrCallEnded'; timeslot: 1 | 2 }
   | { type: 'dabEnsemble'; ensemble: DabEnsembleState }
   | { type: 'dabAudio'; left: Float32Array; right: Float32Array; sampleRateHz: number }
   | { type: 'dabAudioStatus'; status: DabAudioStatus }

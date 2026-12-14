@@ -164,6 +164,16 @@ export const COMMON_RFI_MARKERS: readonly RfiMarker[] = [
     detail: '375 MHz Gigabit Ethernet 3rd harmonic',
   },
   {
+    freqHz: 445_054_945,
+    shortLabel: 'HDMI 3×59',
+    detail: '445.055 MHz HDMI 1080p 59.94 Hz pixel clock 3rd harmonic (3×148.352 MHz)',
+  },
+  {
+    freqHz: 445_500_000,
+    shortLabel: 'HDMI 3×60',
+    detail: '445.500 MHz HDMI 1080p 60 Hz pixel clock 3rd harmonic (3×148.5 MHz)',
+  },
+  {
     freqHz: 480_000_000,
     shortLabel: 'USB HS 480M',
     detail: '480 MHz USB 2.0 High-Speed bus clock',

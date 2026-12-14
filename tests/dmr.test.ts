@@ -1,16 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import { findNearestRfiMarker, getVisibleRfiMarkers } from '../src/data/rfiMarkers';
+import { Ambe3600x2450Decoder } from '../src/decoders/dmr/ambe3600x2450';
+import {
+  encodeMonoPcmWav,
+  formatDmrClipFilename,
+  type DmrVoiceClip,
+} from '../src/decoders/dmr/dmrAudioRecorder';
+import {
+  loadDmrBookFromStorage,
+  lookupAmateurDmrCountry,
+  makeDmrBookKey,
+  resolveDmrLabel,
+  saveDmrBookToStorage,
+} from '../src/decoders/dmr/dmrBook';
 import {
   buildDmrDataBurstDibits,
   computeDmrCrcCcitt,
   decodeBptc196_96,
   decodeEmbeddedLc128,
+  decodeFlco8Gps,
   decodeGolay20_8,
   decodeQr16_7,
+  decodeTalkerAliasBytes,
   DmrSessionTracker,
   encodeBptc196_96,
   encodeGolay20_8,
   encodeQr16_7,
+  extractSmsOrLrrpFromDataPayload,
 } from '../src/decoders/dmr/dmrDissector';
 import { DmrPhyScanner, modulateDmrBurstsIq } from '../src/decoders/dmr/dmrPhy';
 
@@ -174,5 +190,164 @@ describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
     expect(res.lc.callKind).toBe('private');
     expect(res.lc.srcId).toBe(107082);
     expect(res.lc.dstId).toBe(112309);
+  });
+
+  it('decodes Talker Alias (8-bit/UTF-8), FLCO 8 GPS, and Rate 1/2 SMS & LRRP GPS payloads', () => {
+    // 1. Talker Alias (format 2 = UTF-8)
+    const aliasBytes = new TextEncoder().encode('M0ABC Dan');
+    expect(decodeTalkerAliasBytes(2, aliasBytes.length, 0, aliasBytes)).toBe('M0ABC Dan');
+
+    // 2. FLCO 8 GPS: lat = +51.5000 deg, lon = -0.1250 deg
+    const rawLat = Math.round((51.5 * 16_777_216) / 180) & 0xffffff;
+    const rawLon = Math.round((-0.125 * 33_554_432) / 360) & 0x1ffffff;
+    const gpsBytes = new Uint8Array([
+      8, // FLCO = 8
+      0,
+      ((1 & 0x07) << 1) | ((rawLon >>> 24) & 1), // accuracy < 20 m + lon sign bit
+      (rawLon >>> 16) & 0xff,
+      (rawLon >>> 8) & 0xff,
+      rawLon & 0xff,
+      (rawLat >>> 16) & 0xff,
+      (rawLat >>> 8) & 0xff,
+      rawLat & 0xff,
+    ]);
+    const gps = decodeFlco8Gps(gpsBytes);
+    expect(gps).not.toBeNull();
+    expect(gps!.lat).toBeCloseTo(51.5, 3);
+    expect(gps!.lon).toBeCloseTo(-0.125, 3);
+    expect(gps!.accuracyLabel).toBe('< 20 m');
+
+    // 3. Motorola UTF-16LE TMS SMS payload
+    const text = 'Meet at Gate 4';
+    const utf16 = new Uint8Array(text.length * 2 + 4);
+    utf16[0] = 0x00;
+    utf16[1] = 0x0a;
+    for (let i = 0; i < text.length; i++) {
+      utf16[4 + i * 2] = text.charCodeAt(i);
+      utf16[4 + i * 2 + 1] = 0x00;
+    }
+    const smsRes = extractSmsOrLrrpFromDataPayload(utf16);
+    expect(smsRes.smsText).toBe('Meet at Gate 4');
+
+    // 4. Rate 1/2 multi-block SMS reassembly through DmrSessionTracker
+    const smsHdr = new Uint8Array([
+      0x82, 0xa0, 0x00, 0x00, 0x5b, 0x23, 0xca, 0x01, 0x02, 0x00, 0x00, 0x00,
+    ]);
+    const crc = computeDmrCrcCcitt(smsHdr, 10, 0xcccc);
+    smsHdr[10] = (crc >>> 8) & 0xff;
+    smsHdr[11] = crc & 0xff;
+    const msg = new TextEncoder().encode('Hello DMR SMS!');
+    const blk1 = new Uint8Array(12);
+    const blk2 = new Uint8Array(12);
+    blk1.set(msg.subarray(0, 12), 0);
+    blk2.set(msg.subarray(12), 0);
+
+    const mod = modulateDmrBurstsIq({
+      bursts: [
+        {
+          dibits: buildDmrDataBurstDibits({
+            syncHex: 'DFF57D75DF5D',
+            colorCode: 1,
+            dataType: 6,
+            infoBytes12: smsHdr,
+          }),
+          offsetSymbols: 20,
+        },
+        {
+          dibits: buildDmrDataBurstDibits({
+            syncHex: 'DFF57D75DF5D',
+            colorCode: 1,
+            dataType: 7,
+            infoBytes12: blk1,
+          }),
+          offsetSymbols: 320,
+        },
+        {
+          dibits: buildDmrDataBurstDibits({
+            syncHex: 'DFF57D75DF5D',
+            colorCode: 1,
+            dataType: 7,
+            infoBytes12: blk2,
+          }),
+          offsetSymbols: 620,
+        },
+      ],
+      sampleRateHz: 48_000,
+    });
+
+    const phy = new DmrPhyScanner(48_000);
+    const tracker = new DmrSessionTracker();
+    const bursts = phy.processBasebandIq(mod.iq, mod.iq.length / 2, 439_000_000);
+    const packets = bursts
+      .map((b) => tracker.processBurst(b))
+      .filter((p): p is NonNullable<typeof p> => p !== null);
+
+    expect(packets.some((p) => p.summary.includes('Hello DMR SMS!'))).toBe(true);
+    expect(tracker.getLiveState().recentMessages[0]?.text).toBe('Hello DMR SMS!');
+  });
+
+  it('synthesizes finite 48 kHz speech PCM from AMBE+2 voice bursts and persists Radio Book labels', () => {
+    const ambe = new Ambe3600x2450Decoder();
+    const burstDibits = new Uint8Array(132);
+    const res = ambe.decodeDmrVoiceBurst(burstDibits, 48_000);
+    expect(res.pcm.length).toBe(2880); // 60 ms @ 48 kHz
+    for (let i = 0; i < res.pcm.length; i++) {
+      expect(Number.isFinite(res.pcm[i])).toBe(true);
+    }
+
+    const mem = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+    };
+    const book = { [makeDmrBookKey('radio', 107082)]: 'Site Ops 1' };
+    saveDmrBookToStorage(book, storage);
+    const loaded = loadDmrBookFromStorage(storage);
+    expect(resolveDmrLabel('radio', 107082, loaded)).toBe('Site Ops 1');
+    expect(resolveDmrLabel('tg', 91, loaded)).toBe('Worldwide');
+    expect(lookupAmateurDmrCountry(2351234)).toBe('UK');
+    expect(lookupAmateurDmrCountry(3105555)).toBe('US');
+    expect(lookupAmateurDmrCountry(107082)).toBeNull();
+  });
+
+  it('encodes 16-bit mono PCM WAV clips and generates clean clip filenames', () => {
+    const c1 = new Float32Array([0, 0.5, -0.5, 1.2, -1.5]);
+    const c2 = new Float32Array([0.25, -0.25]);
+    const wav = encodeMonoPcmWav([c1, c2], 48_000);
+    expect(wav.byteLength).toBe(44 + 7 * 2);
+
+    const dv = new DataView(wav);
+    // Verify RIFF / WAVE / fmt / data header fields
+    const riff = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+    const wave = String.fromCharCode(dv.getUint8(8), dv.getUint8(9), dv.getUint8(10), dv.getUint8(11));
+    expect(riff).toBe('RIFF');
+    expect(wave).toBe('WAVE');
+    expect(dv.getUint16(22, true)).toBe(1); // mono
+    expect(dv.getUint32(24, true)).toBe(48_000);
+    expect(dv.getUint16(34, true)).toBe(16); // 16-bit PCM
+    expect(dv.getUint32(40, true)).toBe(14);
+    expect(dv.getInt16(44 + 6, true)).toBe(32767); // clamped +1.2
+    expect(dv.getInt16(44 + 8, true)).toBe(-32767); // clamped -1.5
+
+    const clip: DmrVoiceClip = {
+      id: 'clip-1',
+      timestampMs: Date.UTC(2026, 11, 14, 17, 48, 12),
+      durationSec: 2.5,
+      sampleRateHz: 48_000,
+      timeslot: 1,
+      colorCode: 0,
+      freqHz: 148_593_750,
+      srcId: 107082,
+      dstId: 112309,
+      dstIsGroup: false,
+      talkerAlias: null,
+      blobUrl: 'blob:test',
+      sizeBytes: wav.byteLength,
+    };
+    const fname = formatDmrClipFilename(clip, 'Site Ops 1');
+    expect(fname).toContain('dmr-TS1-CC0-Site_Ops_1-to-ID112309-');
+    expect(fname.endsWith('.wav')).toBe(true);
   });
 });

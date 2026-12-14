@@ -15,6 +15,7 @@ interface PacketConsoleProps {
   acarsEnabled: boolean;
   ismEnabled: boolean;
   dmrEnabled: boolean;
+  pagerEnabled: boolean;
   onClearPackets: () => void;
   onExportBurst: (burstId: string) => void;
   hasSavedBurst: (burstId: string) => boolean;
@@ -36,6 +37,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   acarsEnabled,
   ismEnabled,
   dmrEnabled,
+  pagerEnabled,
   onClearPackets,
   onExportBurst,
   hasSavedBurst,
@@ -52,6 +54,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   if (adsbEnabled) activeLabels.push('ADS-B');
   if (acarsEnabled) activeLabels.push('ACARS');
   if (dmrEnabled) activeLabels.push('DMR');
+  if (pagerEnabled) activeLabels.push('PAGER');
   if (ismEnabled) activeLabels.push('ISM');
   if (loraEnabled) activeLabels.push('LORA');
   const statusBadge = activeLabels.length > 0 ? `${activeLabels.join(' + ')} LIVE` : 'STANDBY';
@@ -113,9 +116,10 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
             {packets.length === 0 ? (
               <div className="packet-empty">
                 No decoded packets yet. Tune to <strong>1090 MHz (ADS-B)</strong>,{' '}
-                <strong>131 MHz (ACARS)</strong>, <strong>DMR (VHF/UHF)</strong>,{' '}
-                <strong>433.92 MHz (ISM)</strong>, or <strong>868 MHz (LoRa)</strong> in the
-                Decoders tab, or click a <strong>Test</strong> loopback button.
+                <strong>131 MHz (ACARS)</strong>, <strong>DMR</strong>,{' '}
+                <strong>POCSAG / FLEX Pager</strong>, <strong>433.92 MHz (ISM)</strong>, or{' '}
+                <strong>868 MHz (LoRa)</strong> in the Decoders tab, or click a{' '}
+                <strong>Test</strong> loopback button.
               </div>
             ) : (
               <table className="packet-table">
@@ -181,7 +185,11 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                         ? `ACARS VHF ${(selectedPacket.freqHz / 1_000_000).toFixed(3)} MHz · ${selectedPacket.payloadBytes.length} bytes`
                         : selectedPacket.protocol === 'ism'
                           ? `ISM OOK ${(selectedPacket.freqHz / 1_000_000).toFixed(3)} MHz · ${selectedPacket.payloadBytes.length} bytes`
-                          : `CFO: ${selectedPacket.cfoHz >= 0 ? '+' : ''}${selectedPacket.cfoHz} Hz · Sync: 0x${selectedPacket.syncWord.toString(16).padStart(2, '0').toUpperCase()} · ${selectedPacket.payloadBytes.length} bytes`}
+                          : selectedPacket.protocol === 'pocsag' || selectedPacket.protocol === 'flex'
+                            ? `${selectedPacket.protocol.toUpperCase()} ${(selectedPacket.freqHz / 1_000_000).toFixed(4)} MHz · CFO ${selectedPacket.cfoHz >= 0 ? '+' : ''}${selectedPacket.cfoHz} Hz · ${selectedPacket.payloadBytes.length} bytes`
+                            : selectedPacket.protocol === 'dmr'
+                              ? `DMR ${(selectedPacket.freqHz / 1_000_000).toFixed(4)} MHz · CFO ${selectedPacket.cfoHz >= 0 ? '+' : ''}${selectedPacket.cfoHz} Hz · ${selectedPacket.payloadBytes.length} bytes`
+                              : `CFO: ${selectedPacket.cfoHz >= 0 ? '+' : ''}${selectedPacket.cfoHz} Hz · Sync: 0x${selectedPacket.syncWord.toString(16).padStart(2, '0').toUpperCase()} · ${selectedPacket.payloadBytes.length} bytes`}
                   </span>
                   {selectedPacket.burstId && hasSavedBurst(selectedPacket.burstId) && (
                     <button

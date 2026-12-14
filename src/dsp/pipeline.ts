@@ -8,12 +8,14 @@ import {
 } from '../decoders/dab/dabOfdmPhy';
 import { DmrPhyScanner } from '../decoders/dmr/dmrPhy';
 import { IsmOokSlicer } from '../decoders/ism/ismPhy';
+import { PagerPhyScanner } from '../decoders/pager/pagerPhy';
 import type {
   AcarsRawFrame,
   AdsbRawFrame,
   DmrRawBurst,
   IqBurstCapture,
   IsmPulseBurst,
+  PagerRawEvent,
 } from '../decoders/types';
 import type {
   AudioAgcSpeed,
@@ -73,6 +75,9 @@ export interface DspPipelineConfig {
   dabDecoderEnabled?: boolean;
   dabSelectedSubchannel?: DabMscSelection | null;
   dmrDecoderEnabled?: boolean;
+  pagerDecoderEnabled?: boolean;
+  pagerPocsagEnabled?: boolean;
+  pagerFlexEnabled?: boolean;
 }
 
 export interface DspProcessResult {
@@ -83,6 +88,7 @@ export interface DspProcessResult {
   acarsFrames: AcarsRawFrame[];
   ismBursts: IsmPulseBurst[];
   dmrBursts: DmrRawBurst[];
+  pagerEvents: PagerRawEvent[];
   dabResult: DabPhyStepResult | null;
   completedRecording: IqRecordingPayload | null;
   telemetry: DspTelemetry;
@@ -136,6 +142,9 @@ export class DspPipeline {
   private dmrNco = new ComplexNco();
   private dmrDecimator: ChannelDecimator;
   private dmrScanner = new DmrPhyScanner();
+  private pagerNco = new ComplexNco();
+  private pagerDecimator: ChannelDecimator;
+  private pagerScanner = new PagerPhyScanner();
   private dabPhy = new DabMode1OfdmPhy();
   private iqRecorder = new BasebandIqRecorder();
 
@@ -185,6 +194,7 @@ export class DspPipeline {
     );
     this.ismDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 120_000);
     this.dmrDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
+    this.pagerDecimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 16_000);
 
     this.reconfigureChannelizer();
     this.reconfigureAudioPost();
@@ -283,7 +293,10 @@ export class DspPipeline {
       this.config.ismThresholdDb !== prev.ismThresholdDb ||
       this.config.dabDecoderEnabled !== prev.dabDecoderEnabled ||
       this.config.dabSelectedSubchannel !== prev.dabSelectedSubchannel ||
-      this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled
+      this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled ||
+      this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled ||
+      this.config.pagerPocsagEnabled !== prev.pagerPocsagEnabled ||
+      this.config.pagerFlexEnabled !== prev.pagerFlexEnabled
     ) {
       if (
         this.config.centerFreqHz !== prev.centerFreqHz ||
@@ -294,6 +307,9 @@ export class DspPipeline {
       }
       if (this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled) {
         this.dmrScanner.reset();
+      }
+      if (this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled) {
+        this.pagerScanner.reset();
       }
       this.dabPhy.setSelectedSubchannel(this.config.dabSelectedSubchannel ?? null);
       this.reconfigureDecoderTap();
@@ -343,6 +359,9 @@ export class DspPipeline {
     this.dmrNco.reset();
     this.dmrDecimator.reset();
     this.dmrScanner.reset();
+    this.pagerNco.reset();
+    this.pagerDecimator.reset();
+    this.pagerScanner.reset();
     this.dabPhy.reset();
     this.iqRecorder.reset();
   }
@@ -465,6 +484,13 @@ export class DspPipeline {
     this.dmrNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const dmrRate = this.dmrDecimator.configure(this.config.sampleRateHz, 48_000, 12_500);
     this.dmrScanner.configure(dmrRate);
+    this.pagerNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const pagerRate = this.pagerDecimator.configure(this.config.sampleRateHz, 32_000, 16_000);
+    this.pagerScanner.configure(
+      pagerRate,
+      this.config.pagerPocsagEnabled !== false,
+      this.config.pagerFlexEnabled !== false,
+    );
   }
 
   /**
@@ -481,6 +507,7 @@ export class DspPipeline {
         acarsFrames: [],
         ismBursts: [],
         dmrBursts: [],
+        pagerEvents: [],
         dabResult: null,
         completedRecording: null,
         telemetry: this.buildTelemetry(samplesPerSecond),
@@ -659,7 +686,29 @@ export class DspPipeline {
       }
     }
 
-    // 9. DAB Mode I OFDM PHY (runs natively at 2.048 MSPS)
+    // 9. Pager (POCSAG 512/1200/2400 + Motorola FLEX 1600/3200/6400) VFO scanner
+    let pagerEvents: PagerRawEvent[] = [];
+    if (this.config.pagerDecoderEnabled) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      this.pagerNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const pagerCount = this.pagerDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (pagerCount > 0) {
+        pagerEvents = this.pagerScanner.processBasebandIq(
+          this.decoderBasebandIq,
+          pagerCount,
+          this.config.centerFreqHz + this.config.vfoOffsetHz,
+        );
+      }
+    }
+
+    // 10. DAB Mode I OFDM PHY (runs natively at 2.048 MSPS)
     const dabResult =
       this.config.dabDecoderEnabled && Math.abs(this.config.sampleRateHz - 2_048_000) <= 50_000
         ? this.dabPhy.processU8Iq(rawU8Iq, this.config.centerFreqHz)
@@ -676,6 +725,7 @@ export class DspPipeline {
       acarsFrames,
       ismBursts,
       dmrBursts,
+      pagerEvents,
       dabResult,
       completedRecording,
       telemetry: this.buildTelemetry(samplesPerSecond),

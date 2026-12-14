@@ -20,13 +20,27 @@ import type {
   DecodedPacket,
   DmrDecoderConfig,
   DmrLiveState,
+  DmrVoiceSlotFilter,
   GeoPoint,
   IqBurstCapture,
   IsmDecoderConfig,
   LoraDecoderConfig,
   LoraProfileId,
   LoraSpreadFactor,
+  PagerDecoderConfig,
+  PagerLiveState,
 } from './decoders/types';
+import {
+  encodeMonoPcmWav,
+  type DmrVoiceClip,
+} from './decoders/dmr/dmrAudioRecorder';
+import {
+  loadDmrBookFromStorage,
+  makeDmrBookKey,
+  saveDmrBookToStorage,
+  type DmrBookLabels,
+  type DmrEntityKind,
+} from './decoders/dmr/dmrBook';
 import {
   AntennaPeakingTracker,
   measureSpectrumVfo,
@@ -185,6 +199,12 @@ const INITIAL_DAB_CONFIG: DabDecoderConfig = {
   channelBlock: '5A',
 };
 
+const INITIAL_PAGER_CONFIG: PagerDecoderConfig = {
+  enabled: false,
+  pocsagEnabled: true,
+  flexEnabled: true,
+};
+
 const INITIAL_ANTENNA_TUNER: AntennaTunerState = {
   toneEnabled: false,
   metric: 'snr',
@@ -330,8 +350,16 @@ export const App: React.FC = () => {
   const [acarsConfig, setAcarsConfig] = useState<AcarsDecoderConfig>(INITIAL_ACARS_CONFIG);
   const [ismConfig, setIsmConfig] = useState<IsmDecoderConfig>(INITIAL_ISM_CONFIG);
   const [dabConfig, setDabConfig] = useState<DabDecoderConfig>(INITIAL_DAB_CONFIG);
-  const [dmrConfig, setDmrConfig] = useState<DmrDecoderConfig>({ enabled: false });
+  const [dmrConfig, setDmrConfig] = useState<DmrDecoderConfig>({
+    enabled: false,
+    voiceSlot: 'off',
+  });
   const [dmrState, setDmrState] = useState<DmrLiveState | null>(null);
+  const [dmrBook, setDmrBook] = useState<DmrBookLabels>(() => loadDmrBookFromStorage());
+  const [dmrRecording, setDmrRecording] = useState(false);
+  const [dmrClips, setDmrClips] = useState<DmrVoiceClip[]>([]);
+  const [pagerConfig, setPagerConfig] = useState<PagerDecoderConfig>(INITIAL_PAGER_CONFIG);
+  const [pagerState, setPagerState] = useState<PagerLiveState | null>(null);
   const [dabEnsemble, setDabEnsemble] = useState<DabEnsembleState | null>(null);
   const [dabAudioStatus, setDabAudioStatus] = useState<DabAudioStatus | null>(null);
   const [decodedPackets, setDecodedPackets] = useState<DecodedPacket[]>([]);
@@ -383,6 +411,94 @@ export const App: React.FC = () => {
   dabConfigRef.current = dabConfig;
   const dmrConfigRef = useRef(dmrConfig);
   dmrConfigRef.current = dmrConfig;
+  const pagerConfigRef = useRef(pagerConfig);
+  pagerConfigRef.current = pagerConfig;
+  const dmrRecordingRef = useRef(dmrRecording);
+  dmrRecordingRef.current = dmrRecording;
+  const dmrRecBuffersRef = useRef<
+    Record<
+      1 | 2,
+      {
+        chunks: Float32Array[];
+        totalSamples: number;
+        sampleRateHz: number;
+        startedAtMs: number;
+        lastChunkMs: number;
+        timeslot: 1 | 2;
+        colorCode: number;
+        freqHz: number;
+        srcId: number | null;
+        dstId: number | null;
+        dstIsGroup: boolean;
+        talkerAlias: string | null;
+      } | null
+    >
+  >({ 1: null, 2: null });
+  const dmrClipsRef = useRef(dmrClips);
+  dmrClipsRef.current = dmrClips;
+
+  const finalizeDmrRecSlot = useCallback((slot: 1 | 2) => {
+    const active = dmrRecBuffersRef.current[slot];
+    if (!active) return;
+    dmrRecBuffersRef.current[slot] = null;
+
+    const durationSec = active.totalSamples / Math.max(1, active.sampleRateHz);
+    if (durationSec < 0.25) return; // Skip tiny <250 ms glitches
+
+    const wavBuf = encodeMonoPcmWav(active.chunks, active.sampleRateHz);
+    const blob = new Blob([wavBuf], { type: 'audio/wav' });
+    const blobUrl = URL.createObjectURL(blob);
+    const clip: DmrVoiceClip = {
+      id: `dmr-clip-${active.startedAtMs}-ts${slot}-${Math.random().toString(36).slice(2, 6)}`,
+      timestampMs: active.startedAtMs,
+      durationSec: Number(durationSec.toFixed(1)),
+      sampleRateHz: active.sampleRateHz,
+      timeslot: active.timeslot,
+      colorCode: active.colorCode,
+      freqHz: active.freqHz,
+      srcId: active.srcId,
+      dstId: active.dstId,
+      dstIsGroup: active.dstIsGroup,
+      talkerAlias: active.talkerAlias,
+      blobUrl,
+      sizeBytes: wavBuf.byteLength,
+    };
+
+    setDmrClips((prev) => {
+      const next = [clip, ...prev];
+      if (next.length > 30) {
+        for (const evicted of next.slice(30)) {
+          URL.revokeObjectURL(evicted.blobUrl);
+        }
+        return next.slice(0, 30);
+      }
+      return next;
+    });
+  }, []);
+
+  // Auto-segment recorded DMR voice clips after 1.5s of silence on a timeslot
+  useEffect(() => {
+    if (!dmrRecording) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      for (const slot of [1, 2] as const) {
+        const buf = dmrRecBuffersRef.current[slot];
+        if (buf && now - buf.lastChunkMs >= 1_500) {
+          finalizeDmrRecSlot(slot);
+        }
+      }
+    }, 400);
+    return () => window.clearInterval(timer);
+  }, [dmrRecording, finalizeDmrRecSlot]);
+
+  // Revoke any remaining DMR clip object URLs on unmount
+  useEffect(() => {
+    return () => {
+      for (const c of dmrClipsRef.current) {
+        URL.revokeObjectURL(c.blobUrl);
+      }
+    };
+  }, []);
   const tunerStateRef = useRef(tunerState);
   tunerStateRef.current = tunerState;
   const rxPosRef = useRef(rxPos);
@@ -425,6 +541,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     saveFavouritesToStorage(favourites);
   }, [favourites]);
+
+  // Persist DMR Radio Book custom labels
+  useEffect(() => {
+    saveDmrBookToStorage(dmrBook);
+  }, [dmrBook]);
 
   const activeModeMeta = useMemo(
     () => defaultDemodulatorRegistry.getMetadata(radio.mode),
@@ -515,6 +636,55 @@ export const App: React.FC = () => {
         setAdsbAircraft(msg.aircraft);
       } else if (msg.type === 'dmrState') {
         setDmrState(msg.state);
+      } else if (msg.type === 'pagerState') {
+        setPagerState(msg.state);
+      } else if (msg.type === 'dmrAudio') {
+        if (msg.playLive) {
+          audio.pushStereoSamples(msg.samples, msg.samples);
+        }
+        if (dmrRecordingRef.current) {
+          const slot = msg.timeslot;
+          const now = Date.now();
+          let active = dmrRecBuffersRef.current[slot];
+          if (!active) {
+            active = {
+              chunks: [],
+              totalSamples: 0,
+              sampleRateHz: msg.sampleRateHz,
+              startedAtMs: now,
+              lastChunkMs: now,
+              timeslot: slot,
+              colorCode: msg.colorCode,
+              freqHz: msg.freqHz,
+              srcId: msg.srcId,
+              dstId: msg.dstId,
+              dstIsGroup: msg.dstIsGroup,
+              talkerAlias: msg.talkerAlias,
+            };
+            dmrRecBuffersRef.current[slot] = active;
+          }
+          // Copy samples so recording buffer stays independent of live audio consumption
+          active.chunks.push(new Float32Array(msg.samples));
+          active.totalSamples += msg.samples.length;
+          active.lastChunkMs = now;
+          active.colorCode = msg.colorCode;
+          active.freqHz = msg.freqHz;
+          if (msg.srcId !== null) active.srcId = msg.srcId;
+          if (msg.dstId !== null) {
+            active.dstId = msg.dstId;
+            active.dstIsGroup = msg.dstIsGroup;
+          }
+          if (msg.talkerAlias) active.talkerAlias = msg.talkerAlias;
+
+          // Cap individual clip length at 60 seconds
+          if (active.totalSamples >= active.sampleRateHz * 60) {
+            finalizeDmrRecSlot(slot);
+          }
+        }
+      } else if (msg.type === 'dmrCallEnded') {
+        if (dmrRecordingRef.current) {
+          finalizeDmrRecSlot(msg.timeslot);
+        }
       } else if (msg.type === 'dabEnsemble') {
         setDabEnsemble(msg.ensemble);
       } else if (msg.type === 'dabAudioStatus') {
@@ -632,6 +802,11 @@ export const App: React.FC = () => {
           type: 'dmrBursts',
           bursts: msg.bursts,
         } satisfies DecoderWorkerInbound);
+      } else if (msg.type === 'pagerEvents' && msg.events.length > 0) {
+        decoderWorker.postMessage({
+          type: 'pagerEvents',
+          events: msg.events,
+        } satisfies DecoderWorkerInbound);
       } else if (msg.type === 'dabFic') {
         const transfers: Transferable[] = [
           ...msg.blocks.map((b) => b.softBits.buffer),
@@ -717,6 +892,9 @@ export const App: React.FC = () => {
         ismThresholdDb: ism.thresholdDb,
         dabDecoderEnabled: dab.enabled,
         dmrDecoderEnabled: dmrConfigRef.current.enabled,
+        pagerDecoderEnabled: pagerConfigRef.current.enabled,
+        pagerPocsagEnabled: pagerConfigRef.current.pocsagEnabled,
+        pagerFlexEnabled: pagerConfigRef.current.flexEnabled,
       },
     } satisfies DspWorkerInbound);
 
@@ -1227,9 +1405,17 @@ export const App: React.FC = () => {
     setRadio((prev) => ({ ...prev, demodPlaying: nextPlaying }));
 
     if (nextPlaying) {
-      // Stop any active DAB audio session before starting analog VFO demod
+      // Stop any active DAB or DMR voice audio session before starting analog VFO demod
       setDabAudioStatus(null);
       postToDecoder({ type: 'selectDabService', service: null });
+      if (dmrConfigRef.current.voiceSlot !== 'off') {
+        setDmrConfig((prev) => ({ ...prev, voiceSlot: 'off' }));
+        postToDecoder({
+          type: 'setDmrVoice',
+          voiceSlot: 'off',
+          recordEnabled: dmrRecordingRef.current,
+        });
+      }
       audioRef.current?.clearBuffer();
 
       let audioRate = 48_000;
@@ -1777,7 +1963,18 @@ export const App: React.FC = () => {
   }, [handleSetManualLocation]);
 
   const handleRunLoopback = useCallback(
-    (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab' | 'dmr') => {
+    (
+      kind:
+        | 'meshtastic'
+        | 'lorawan'
+        | 'adsb'
+        | 'acars'
+        | 'ism'
+        | 'dab'
+        | 'dmr'
+        | 'pocsag'
+        | 'flex',
+    ) => {
       if (kind !== 'dab') {
         setConsoleOpen(true);
       }
@@ -1786,10 +1983,91 @@ export const App: React.FC = () => {
     [postToDecoder],
   );
 
+  const handleUpdatePagerConfig = useCallback(
+    (partial: Partial<PagerDecoderConfig>) => {
+      setPagerConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: {
+            pagerDecoderEnabled: next.enabled,
+            pagerPocsagEnabled: next.pocsagEnabled,
+            pagerFlexEnabled: next.flexEnabled,
+          },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleClearPager = useCallback(() => {
+    setPagerState(null);
+    postToDecoder({ type: 'clearPager' });
+  }, [postToDecoder]);
+
+  const handleTunePagerFreq = useCallback(
+    async (freqHz?: number) => {
+      const targetFreq = freqHz ?? radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
+      const pCfg = pagerConfigRef.current;
+      const nextPager: PagerDecoderConfig = { ...pCfg, enabled: true };
+      setPagerConfig(nextPager);
+      setPagerState(null);
+      setConsoleOpen(true);
+
+      const r = radioRef.current;
+      let nextCenter = r.centerFreqHz;
+      let nextVfo = Math.round(targetFreq - r.centerFreqHz);
+
+      // Offset slightly from DC spike if target is outside safe span or near DC
+      const halfSpan = r.sampleRateHz * 0.42;
+      if (Math.abs(nextVfo) > halfSpan || Math.abs(nextVfo) < 20_000) {
+        nextCenter = Math.round(targetFreq - 150_000);
+        nextVfo = 150_000;
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(nextCenter);
+        }
+        setClearSignal((n) => n + 1);
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: nextCenter,
+        vfoOffsetHz: nextVfo,
+        mode: 'NFM',
+        bandwidthHz: 16_000,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          centerFreqHz: nextCenter,
+          vfoOffsetHz: nextVfo,
+          mode: 'NFM',
+          bandwidthHz: 16_000,
+          pagerDecoderEnabled: true,
+          pagerPocsagEnabled: nextPager.pocsagEnabled,
+          pagerFlexEnabled: nextPager.flexEnabled,
+        },
+      });
+      postToDecoder({ type: 'clearPager' });
+    },
+    [postToDecoder, postToWorker],
+  );
+
   const handleUpdateDmrConfig = useCallback(
     (partial: Partial<DmrDecoderConfig>) => {
       setDmrConfig((prev) => {
         const next = { ...prev, ...partial };
+        if (!next.enabled) {
+          if (next.voiceSlot !== 'off') next.voiceSlot = 'off';
+          if (dmrRecordingRef.current) {
+            setDmrRecording(false);
+            finalizeDmrRecSlot(1);
+            finalizeDmrRecSlot(2);
+          }
+          postToDecoder({ type: 'setDmrVoice', voiceSlot: 'off', recordEnabled: false });
+        }
         postToWorker({
           type: 'config',
           partial: { dmrDecoderEnabled: next.enabled },
@@ -1798,8 +2076,106 @@ export const App: React.FC = () => {
         return next;
       });
     },
-    [postToWorker],
+    [finalizeDmrRecSlot, postToDecoder, postToWorker],
   );
+
+  const handleChangeDmrVoiceSlot = useCallback(
+    async (voiceSlot: DmrVoiceSlotFilter) => {
+      if (voiceSlot === 'off') {
+        setDmrConfig((prev) => ({ ...prev, voiceSlot: 'off' }));
+        postToDecoder({
+          type: 'setDmrVoice',
+          voiceSlot: 'off',
+          recordEnabled: dmrRecordingRef.current,
+        });
+        audioRef.current?.clearBuffer();
+        return;
+      }
+
+      // Stop DAB audio and pause analog NFM audio so raw 4-FSK buzz doesn't mix with AMBE+2 speech
+      setDabAudioStatus(null);
+      postToDecoder({ type: 'selectDabService', service: null });
+      setRadio((prev) => (prev.demodPlaying ? { ...prev, demodPlaying: false } : prev));
+      setDmrConfig({ enabled: true, voiceSlot });
+      setConsoleOpen(true);
+
+      let audioRate = 48_000;
+      if (audioRef.current) {
+        audioRef.current.clearBuffer();
+        audioRate = await audioRef.current.ensureStarted();
+        audioRef.current.setVolume(radioRef.current.volume);
+        audioRef.current.setMuted(radioRef.current.muted);
+      }
+
+      postToWorker({
+        type: 'config',
+        partial: {
+          demodPlaying: false,
+          dmrDecoderEnabled: true,
+          dabSelectedSubchannel: null,
+        },
+      });
+      postToDecoder({
+        type: 'setDmrVoice',
+        voiceSlot,
+        recordEnabled: dmrRecordingRef.current,
+        audioSampleRateHz: audioRate,
+      });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleToggleDmrRecording = useCallback(() => {
+    const nextRec = !dmrRecordingRef.current;
+    setDmrRecording(nextRec);
+    if (nextRec) {
+      // Ensure DMR decoder is enabled so incoming voice bursts are captured
+      if (!dmrConfigRef.current.enabled) {
+        setDmrConfig((prev) => ({ ...prev, enabled: true }));
+        postToWorker({ type: 'config', partial: { dmrDecoderEnabled: true } });
+      }
+      postToDecoder({
+        type: 'setDmrVoice',
+        voiceSlot: dmrConfigRef.current.voiceSlot,
+        recordEnabled: true,
+        audioSampleRateHz: audioRef.current?.sampleRate ?? 48_000,
+      });
+    } else {
+      finalizeDmrRecSlot(1);
+      finalizeDmrRecSlot(2);
+      postToDecoder({
+        type: 'setDmrVoice',
+        voiceSlot: dmrConfigRef.current.voiceSlot,
+        recordEnabled: false,
+      });
+    }
+  }, [finalizeDmrRecSlot, postToDecoder, postToWorker]);
+
+  const handleDeleteDmrClip = useCallback((id: string) => {
+    setDmrClips((prev) => {
+      const target = prev.find((c) => c.id === id);
+      if (target) URL.revokeObjectURL(target.blobUrl);
+      return prev.filter((c) => c.id !== id);
+    });
+  }, []);
+
+  const handleClearDmrClips = useCallback(() => {
+    setDmrClips((prev) => {
+      for (const c of prev) URL.revokeObjectURL(c.blobUrl);
+      return [];
+    });
+  }, []);
+
+  const handleSetDmrBookLabel = useCallback((kind: DmrEntityKind, id: number, label: string) => {
+    const key = makeDmrBookKey(kind, id);
+    const trimmed = label.trim().slice(0, 48);
+    setDmrBook((prev) => {
+      const next = { ...prev };
+      if (trimmed.length === 0) delete next[key];
+      else next[key] = trimmed;
+      return next;
+    });
+  }, []);
 
   const handleClearDmr = useCallback(() => {
     setDmrState(null);
@@ -1809,7 +2185,7 @@ export const App: React.FC = () => {
   const handleTuneDmrBand = useCallback(
     async (freqHz?: number) => {
       const targetFreq = freqHz ?? radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
-      setDmrConfig({ enabled: true });
+      setDmrConfig((prev) => ({ ...prev, enabled: true }));
       setConsoleOpen(true);
 
       // Set NFM 12.5 kHz channel width cleanly for DMR (7.6 kHz occupied BW)
@@ -2380,14 +2756,17 @@ export const App: React.FC = () => {
               acarsEnabled={acarsConfig.enabled}
               ismEnabled={ismConfig.enabled}
               dmrEnabled={dmrConfig.enabled}
+              pagerEnabled={pagerConfig.enabled}
               onClearPackets={() => {
                 setDecodedPackets([]);
                 setAdsbAircraft([]);
                 setBurstLogs([]);
                 setBurstsDetected(0);
                 setDmrState(null);
+                setPagerState(null);
                 postToDecoder({ type: 'clearAdsb' });
                 postToDecoder({ type: 'clearDmr' });
+                postToDecoder({ type: 'clearPager' });
               }}
               onExportBurst={handleExportBurst}
               hasSavedBurst={(id) => savedBurstsRef.current.has(id)}
@@ -2408,6 +2787,7 @@ export const App: React.FC = () => {
             bandwidthHz={effectiveBandwidthHz}
             bandwidthLabel={bandwidthLabel}
             demodPlaying={radio.demodPlaying}
+            digitalAudioActive={dabAudioStatus !== null || dmrConfig.voiceSlot !== 'off'}
             volume={radio.volume}
             muted={radio.muted}
             rds={telemetry.rds ?? null}
@@ -2485,7 +2865,8 @@ export const App: React.FC = () => {
                 acarsConfig.enabled ||
                 ismConfig.enabled ||
                 dabConfig.enabled ||
-                dmrConfig.enabled) && <span className="tab-dot live" />}
+                dmrConfig.enabled ||
+                pagerConfig.enabled) && <span className="tab-dot live" />}
               {decodedPackets.length > 0 && (
                 <span className="tab-count">{decodedPackets.length}</span>
               )}
@@ -2631,6 +3012,11 @@ export const App: React.FC = () => {
                 dabAudioStatus={dabAudioStatus}
                 dmrConfig={dmrConfig}
                 dmrState={dmrState}
+                dmrBook={dmrBook}
+                dmrRecording={dmrRecording}
+                dmrClips={dmrClips}
+                pagerConfig={pagerConfig}
+                pagerState={pagerState}
                 burstsDetected={burstsDetected}
                 loraPacketsDecoded={
                   decodedPackets.filter(
@@ -2638,7 +3024,9 @@ export const App: React.FC = () => {
                       p.protocol !== 'adsb' &&
                       p.protocol !== 'acars' &&
                       p.protocol !== 'ism' &&
-                      p.protocol !== 'dmr',
+                      p.protocol !== 'dmr' &&
+                      p.protocol !== 'pocsag' &&
+                      p.protocol !== 'flex',
                   ).length
                 }
                 adsbFramesDecoded={
@@ -2653,6 +3041,11 @@ export const App: React.FC = () => {
                 dmrPacketsDecoded={
                   decodedPackets.filter((p) => p.protocol === 'dmr').length
                 }
+                pagerMessagesDecoded={
+                  decodedPackets.filter(
+                    (p) => p.protocol === 'pocsag' || p.protocol === 'flex',
+                  ).length
+                }
                 aircraftCount={adsbAircraft.length}
                 hasLastBurst={lastBurstId !== null && savedBurstsRef.current.has(lastBurstId)}
                 consoleOpen={consoleOpen}
@@ -2663,6 +3056,14 @@ export const App: React.FC = () => {
                 onUpdateIsmConfig={handleUpdateIsmConfig}
                 onUpdateDabConfig={handleUpdateDabConfig}
                 onUpdateDmrConfig={handleUpdateDmrConfig}
+                onUpdatePagerConfig={handleUpdatePagerConfig}
+                onClearPager={handleClearPager}
+                onTunePagerFreq={(f) => void handleTunePagerFreq(f)}
+                onChangeDmrVoiceSlot={(s) => void handleChangeDmrVoiceSlot(s)}
+                onToggleDmrRecording={handleToggleDmrRecording}
+                onDeleteDmrClip={handleDeleteDmrClip}
+                onClearDmrClips={handleClearDmrClips}
+                onSetDmrBookLabel={handleSetDmrBookLabel}
                 onClearDmr={handleClearDmr}
                 onTuneDmrBand={(f) => void handleTuneDmrBand(f)}
                 onTuneDabChannel={(blk, f) => void handleTuneDabChannel(blk, f)}

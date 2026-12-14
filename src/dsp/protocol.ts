@@ -7,6 +7,7 @@ import type {
   DmrRawBurst,
   IqBurstCapture,
   IsmPulseBurst,
+  PagerRawEvent,
 } from '../decoders/types';
 import type { DspTelemetry, RnnoiseStatus } from '../types/sdr';
 import type { IqRecordingPayload } from './iqRecorder';
@@ -30,6 +31,7 @@ export type DspWorkerOutbound =
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
+  | { type: 'pagerEvents'; events: PagerRawEvent[] }
   | {
       type: 'dabFic';
       blocks: DabFicBlock[];

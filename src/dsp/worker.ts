@@ -193,6 +193,13 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         });
       }
 
+      if (result.pagerEvents.length > 0) {
+        postOutbound({
+          type: 'pagerEvents',
+          events: result.pagerEvents,
+        });
+      }
+
       if (
         result.dabResult &&
         (result.dabResult.ficBlocks.length > 0 ||

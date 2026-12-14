@@ -1,10 +1,20 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ACARS_REGION_PRESETS,
   type LoraRegionalPreset,
   type RegionProfile,
 } from '../../data/regionProfiles';
 import { DAB_BAND3_CHANNELS } from '../../decoders/dab/dabTables';
+import {
+  formatDmrClipFilename,
+  type DmrVoiceClip,
+} from '../../decoders/dmr/dmrAudioRecorder';
+import {
+  lookupAmateurDmrCountry,
+  resolveDmrLabel,
+  type DmrBookLabels,
+  type DmrEntityKind,
+} from '../../decoders/dmr/dmrBook';
 import type {
   AcarsDecoderConfig,
   AcarsRegionPresetId,
@@ -16,10 +26,13 @@ import type {
   DabServiceInfo,
   DmrDecoderConfig,
   DmrLiveState,
+  DmrVoiceSlotFilter,
   IsmDecoderConfig,
   LoraDecoderConfig,
   LoraProfileId,
   LoraSpreadFactor,
+  PagerDecoderConfig,
+  PagerLiveState,
 } from '../../decoders/types';
 
 interface DecoderPanelProps {
@@ -37,12 +50,18 @@ interface DecoderPanelProps {
   dabAudioStatus: DabAudioStatus | null;
   dmrConfig: DmrDecoderConfig;
   dmrState: DmrLiveState | null;
+  dmrBook: DmrBookLabels;
+  dmrRecording: boolean;
+  dmrClips: readonly DmrVoiceClip[];
+  pagerConfig: PagerDecoderConfig;
+  pagerState: PagerLiveState | null;
   burstsDetected: number;
   loraPacketsDecoded: number;
   adsbFramesDecoded: number;
   acarsMessagesDecoded: number;
   ismPacketsDecoded: number;
   dmrPacketsDecoded: number;
+  pagerMessagesDecoded: number;
   aircraftCount: number;
   hasLastBurst: boolean;
   consoleOpen: boolean;
@@ -53,6 +72,14 @@ interface DecoderPanelProps {
   onUpdateIsmConfig: (partial: Partial<IsmDecoderConfig>) => void;
   onUpdateDabConfig: (partial: Partial<DabDecoderConfig>) => void;
   onUpdateDmrConfig: (partial: Partial<DmrDecoderConfig>) => void;
+  onUpdatePagerConfig: (partial: Partial<PagerDecoderConfig>) => void;
+  onClearPager: () => void;
+  onTunePagerFreq: (freqHz?: number) => void;
+  onChangeDmrVoiceSlot: (slot: DmrVoiceSlotFilter) => void;
+  onToggleDmrRecording: () => void;
+  onDeleteDmrClip: (id: string) => void;
+  onClearDmrClips: () => void;
+  onSetDmrBookLabel: (kind: DmrEntityKind, id: number, label: string) => void;
   onClearDmr: () => void;
   onTuneDmrBand: (freqHz?: number) => void;
   onTuneDabChannel: (block: string, freqHz: number) => void;
@@ -62,7 +89,18 @@ interface DecoderPanelProps {
   onJumpToFreq: (freqHz: number) => void;
   onApplyLoraPreset: (preset: LoraRegionalPreset) => void;
   onTuneAdsb1090: () => void;
-  onRunLoopback: (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab' | 'dmr') => void;
+  onRunLoopback: (
+    kind:
+      | 'meshtastic'
+      | 'lorawan'
+      | 'adsb'
+      | 'acars'
+      | 'ism'
+      | 'dab'
+      | 'dmr'
+      | 'pocsag'
+      | 'flex',
+  ) => void;
   onExportLastBurst: () => void;
   onImportBurstFile: (file: File) => void;
   onToggleConsole: () => void;
@@ -85,12 +123,18 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   dabAudioStatus,
   dmrConfig,
   dmrState,
+  dmrBook,
+  dmrRecording,
+  dmrClips,
+  pagerConfig,
+  pagerState,
   burstsDetected,
   loraPacketsDecoded,
   adsbFramesDecoded,
   acarsMessagesDecoded,
   ismPacketsDecoded,
   dmrPacketsDecoded,
+  pagerMessagesDecoded,
   aircraftCount,
   hasLastBurst,
   consoleOpen,
@@ -101,6 +145,14 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateIsmConfig,
   onUpdateDabConfig,
   onUpdateDmrConfig,
+  onUpdatePagerConfig,
+  onClearPager,
+  onTunePagerFreq,
+  onChangeDmrVoiceSlot,
+  onToggleDmrRecording,
+  onDeleteDmrClip,
+  onClearDmrClips,
+  onSetDmrBookLabel,
   onClearDmr,
   onTuneDmrBand,
   onTuneDabChannel,
@@ -116,6 +168,49 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onToggleConsole,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const clipAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [playingClipId, setPlayingClipId] = useState<string | null>(null);
+  const [editingRadioId, setEditingRadioId] = useState<number | null>(null);
+  const [editingRadioLabel, setEditingRadioLabel] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (clipAudioRef.current) {
+        clipAudioRef.current.pause();
+        clipAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleTogglePlayClip = (clip: DmrVoiceClip) => {
+    if (playingClipId === clip.id) {
+      clipAudioRef.current?.pause();
+      setPlayingClipId(null);
+      return;
+    }
+    if (clipAudioRef.current) {
+      clipAudioRef.current.pause();
+    }
+    const el = new Audio(clip.blobUrl);
+    clipAudioRef.current = el;
+    setPlayingClipId(clip.id);
+    el.onended = () => {
+      setPlayingClipId((curr) => (curr === clip.id ? null : curr));
+    };
+    el.onerror = () => {
+      setPlayingClipId((curr) => (curr === clip.id ? null : curr));
+    };
+    void el.play();
+  };
+
+  const handleDownloadClip = (clip: DmrVoiceClip, srcLabel: string | null) => {
+    const a = document.createElement('a');
+    a.href = clip.blobUrl;
+    a.download = formatDmrClipFilename(clip, srcLabel);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
 
   const handleProfileChange = (profile: LoraProfileId) => {
     if (profile === 'meshtastic_eu868') {
@@ -156,7 +251,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
         </button>
       </div>
 
-      {/* Modular Protocol Selector (3x2 grid) */}
+      {/* Modular Protocol Selector */}
       <div className="decoder-mode-grid">
         <button
           className={`mode-btn ${activeDecoder === 'dab' ? 'active' : ''}`}
@@ -181,6 +276,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('dmr')}
         >
           DMR {dmrConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'pager' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('pager')}
+        >
+          Pager {pagerConfig.enabled ? '●' : ''}
         </button>
         <button
           className={`mode-btn ${activeDecoder === 'ism' ? 'active' : ''}`}
@@ -716,10 +817,169 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             </span>
           </div>
 
+          {/* Live AMBE+2 Voice Audio & Clip Recorder */}
+          <div className="dmr-voice-box">
+            <div className="field-label-row">
+              <span>Voice Audio (AMBE+2)</span>
+              <div className="dmr-voice-header-right">
+                <span className="mono">
+                  {dmrConfig.voiceSlot === 'off' ? (
+                    dmrRecording ? 'Silent Rec' : 'Muted'
+                  ) : dmrState?.voiceAudioActive ? (
+                    <strong className="dmr-voice-live">● SPEAKING</strong>
+                  ) : (
+                    `Live (${dmrConfig.voiceSlot.toUpperCase()})`
+                  )}
+                </span>
+                <button
+                  className={`btn-tiny dmr-rec-btn ${dmrRecording ? 'recording' : ''}`}
+                  onClick={onToggleDmrRecording}
+                  title={
+                    dmrRecording
+                      ? 'Stop recording DMR voice clips (finalizes any in-progress call)'
+                      : 'Record incoming unencrypted DMR voice calls into playable WAV clips'
+                  }
+                >
+                  {dmrRecording ? '■ Stop Rec' : '● Record'}
+                </button>
+              </div>
+            </div>
+            <div className="agc-grid">
+              {(
+                [
+                  { id: 'off', label: 'Off' },
+                  { id: 'any', label: 'Any' },
+                  { id: 'ts1', label: 'TS1' },
+                  { id: 'ts2', label: 'TS2' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  className={`mode-btn ${dmrConfig.voiceSlot === opt.id ? 'active' : ''}`}
+                  onClick={() => onChangeDmrVoiceSlot(opt.id)}
+                  title={
+                    opt.id === 'off'
+                      ? 'Mute live DMR AMBE+2 speaker playback'
+                      : `Play unencrypted DMR AMBE+2 voice on ${opt.label} (mutes raw NFM buzz automatically)`
+                  }
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Recorded DMR Voice Clips */}
+          {(dmrRecording || dmrClips.length > 0) && (
+            <div className="dmr-clips-box">
+              <div className="field-label-row">
+                <span>
+                  Voice Clips ({dmrClips.length})
+                  {dmrRecording && <span className="dmr-rec-dot" title="Recording armed" />}
+                </span>
+                {dmrClips.length > 0 && (
+                  <button
+                    className="btn-tiny"
+                    onClick={() => {
+                      clipAudioRef.current?.pause();
+                      setPlayingClipId(null);
+                      onClearDmrClips();
+                    }}
+                    title="Clear all recorded DMR voice clips"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {dmrClips.length === 0 ? (
+                <p className="dmr-clips-empty">
+                  Recording armed — unencrypted DMR calls will be auto-saved as playable clips here.
+                </p>
+              ) : (
+                <div className="dmr-clips-list">
+                  {dmrClips.map((clip) => {
+                    const isPlaying = playingClipId === clip.id;
+                    const srcLabel = resolveDmrLabel(
+                      'radio',
+                      clip.srcId,
+                      dmrBook,
+                      clip.talkerAlias,
+                    );
+                    const dstLabel = resolveDmrLabel(
+                      clip.dstIsGroup ? 'tg' : 'radio',
+                      clip.dstId,
+                      dmrBook,
+                    );
+                    const timeStr = new Date(clip.timestampMs).toTimeString().slice(0, 8);
+                    return (
+                      <div
+                        key={clip.id}
+                        className={`dmr-clip-row ${isPlaying ? 'playing' : ''}`}
+                      >
+                        <button
+                          className={`dmr-clip-play ${isPlaying ? 'playing' : ''}`}
+                          onClick={() => handleTogglePlayClip(clip)}
+                          title={isPlaying ? 'Stop playback' : 'Play recorded voice clip'}
+                          aria-label={isPlaying ? 'Stop clip' : 'Play clip'}
+                        >
+                          {isPlaying ? '■' : '▶'}
+                        </button>
+                        <div className="dmr-clip-info">
+                          <div
+                            className="dmr-clip-title mono"
+                            title={`${clip.srcId ?? '—'} → ${clip.dstIsGroup ? 'TG ' : ''}${clip.dstId ?? '—'}`}
+                          >
+                            {srcLabel ?? clip.srcId ?? 'Voice'} →{' '}
+                            {dstLabel ?? `${clip.dstIsGroup ? 'TG ' : ''}${clip.dstId ?? '—'}`}
+                          </div>
+                          <div className="dmr-clip-meta mono">
+                            TS{clip.timeslot}·CC{clip.colorCode} · {clip.durationSec.toFixed(1)}s ·{' '}
+                            {timeStr}
+                          </div>
+                        </div>
+                        <div className="dmr-clip-actions">
+                          <button
+                            className="btn-tiny"
+                            onClick={() => handleDownloadClip(clip, srcLabel)}
+                            title="Save clip as 16-bit PCM WAV file"
+                          >
+                            Save
+                          </button>
+                          <button
+                            className="fav-icon-btn danger"
+                            onClick={() => {
+                              if (playingClipId === clip.id) {
+                                clipAudioRef.current?.pause();
+                                setPlayingClipId(null);
+                              }
+                              onDeleteDmrClip(clip.id);
+                            }}
+                            title="Delete recorded clip"
+                            aria-label="Delete recorded clip"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Live Timeslot 1 & Timeslot 2 Cards */}
           <div className="dmr-slots-grid">
             {([1, 2] as const).map((slotNum) => {
               const info = slotNum === 1 ? dmrState?.slot1 ?? null : dmrState?.slot2 ?? null;
+              const srcLabel = info
+                ? resolveDmrLabel('radio', info.srcId, dmrBook, info.talkerAlias)
+                : null;
+              const dstLabel = info
+                ? resolveDmrLabel(info.dstIsGroup ? 'tg' : 'radio', info.dstId, dmrBook)
+                : null;
+              const country = info ? lookupAmateurDmrCountry(info.srcId) : null;
               return (
                 <div
                   key={slotNum}
@@ -742,10 +1002,20 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                     <>
                       <div className="dmr-slot-call">
                         {info.sourceType} · {info.callType}
+                        {country ? ` (${country})` : ''}
                       </div>
-                      <div className="dmr-slot-ids mono">
-                        {info.srcId ?? '—'} → {info.dstId ?? '—'}
+                      <div
+                        className="dmr-slot-ids mono"
+                        title={`${info.srcId ?? '—'} → ${info.dstIsGroup ? 'TG ' : ''}${info.dstId ?? '—'}`}
+                      >
+                        {srcLabel ?? info.srcId ?? '—'} →{' '}
+                        {dstLabel ?? `${info.dstIsGroup ? 'TG ' : ''}${info.dstId ?? '—'}`}
                       </div>
+                      {info.gps && (
+                        <div className="dmr-slot-gps mono">
+                          GPS {info.gps.lat.toFixed(4)}°, {info.gps.lon.toFixed(4)}°
+                        </div>
+                      )}
                     </>
                   ) : (
                     <div className="dmr-slot-empty">Waiting for 4-FSK sync…</div>
@@ -754,6 +1024,122 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
               );
             })}
           </div>
+
+          {/* Recent Decoded SMS / Short Data Messages */}
+          {dmrState && dmrState.recentMessages.length > 0 && (
+            <div className="dmr-sms-box">
+              <div className="field-label-row">
+                <span>SMS / Short Data ({dmrState.recentMessages.length})</span>
+              </div>
+              <div className="dmr-sms-list">
+                {dmrState.recentMessages.slice(0, 5).map((m) => {
+                  const sender = resolveDmrLabel('radio', m.srcId, dmrBook) ?? `${m.srcId}`;
+                  return (
+                    <div key={m.id} className="dmr-sms-item">
+                      <span className="mono dmr-sms-from">
+                        TS{m.timeslot} {sender}:
+                      </span>{' '}
+                      <span className="dmr-sms-text">{m.text}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Seen Radios & Persistent Radio Book */}
+          {dmrState && dmrState.seenRadios.length > 0 && (
+            <div className="dmr-book-box">
+              <div className="field-label-row">
+                <span>Seen Radios ({dmrState.seenRadios.length})</span>
+                <span className="device-meta">Click ✎ to nickname</span>
+              </div>
+              <div className="dmr-book-list">
+                {dmrState.seenRadios.slice(0, 8).map((r) => {
+                  const isEditing = editingRadioId === r.id;
+                  const savedLabel = dmrBook[`radio:${r.id}`] ?? '';
+                  const displayAlias = savedLabel || r.talkerAlias || null;
+                  const country = lookupAmateurDmrCountry(r.id);
+
+                  return (
+                    <div key={r.id} className="dmr-book-row">
+                      {isEditing ? (
+                        <div className="fav-rename-row">
+                          <input
+                            className="fav-rename-input"
+                            type="text"
+                            value={editingRadioLabel}
+                            maxLength={48}
+                            autoFocus
+                            placeholder={`Name for ${r.id}…`}
+                            onChange={(e) => setEditingRadioLabel(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                onSetDmrBookLabel('radio', r.id, editingRadioLabel);
+                                setEditingRadioId(null);
+                              } else if (e.key === 'Escape') {
+                                setEditingRadioId(null);
+                              }
+                            }}
+                          />
+                          <button
+                            className="btn-tiny btn-fav-save"
+                            onClick={() => {
+                              onSetDmrBookLabel('radio', r.id, editingRadioLabel);
+                              setEditingRadioId(null);
+                            }}
+                          >
+                            OK
+                          </button>
+                          <button className="btn-tiny" onClick={() => setEditingRadioId(null)}>
+                            ×
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="dmr-book-main">
+                            <span className="mono dmr-book-id">
+                              {r.id}
+                              {country ? ` [${country}]` : ''}
+                            </span>
+                            {displayAlias && (
+                              <span className="dmr-book-name" title={displayAlias}>
+                                {displayAlias}
+                              </span>
+                            )}
+                            {r.lastGps && (
+                              <span
+                                className="dmr-book-gps mono"
+                                title={`GPS (${r.lastGps.source}): ${r.lastGps.lat}, ${r.lastGps.lon}`}
+                              >
+                                {r.lastGps.lat.toFixed(3)}°, {r.lastGps.lon.toFixed(3)}°
+                              </span>
+                            )}
+                          </div>
+                          <div className="dmr-book-right">
+                            <span className="mono device-meta">
+                              TS{r.lastTimeslot}·{r.callsCount}×
+                            </span>
+                            <button
+                              className="fav-icon-btn"
+                              onClick={() => {
+                                setEditingRadioId(r.id);
+                                setEditingRadioLabel(savedLabel || r.talkerAlias || '');
+                              }}
+                              title={`Nickname Radio ID ${r.id}`}
+                              aria-label={`Nickname Radio ID ${r.id}`}
+                            >
+                              ✎
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="field-label-row">
             <span>Common DMR Bands (12.5 kHz grid)</span>
@@ -791,6 +1177,166 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             Tune your VFO onto any 12.5 kHz DMR channel (7.6 kHz wide pulsing 4-FSK on the
             waterfall) to decode Color Code, Timeslots, Call Type, Talkgroup &amp; Radio IDs,
             CSBK, and Data Headers.
+          </p>
+        </>
+      ) : activeDecoder === 'pager' ? (
+        <>
+          <div className="card-header">
+            <span className="device-meta">Pager (POCSAG + Motorola FLEX)</span>
+            <div className="header-actions">
+              {pagerState &&
+                (pagerState.flexSyncCount > 0 ||
+                  pagerState.pocsagBatchesDecoded > 0 ||
+                  pagerState.recentMessages.length > 0) && (
+                  <button className="btn-tiny" onClick={onClearPager} title="Clear pager state">
+                    Reset
+                  </button>
+                )}
+              <button
+                className={`btn-tiny ${pagerConfig.enabled ? 'btn-play' : ''}`}
+                onClick={() => onUpdatePagerConfig({ enabled: !pagerConfig.enabled })}
+              >
+                {pagerConfig.enabled ? 'Listening' : 'Enable'}
+              </button>
+            </div>
+          </div>
+
+          <button
+            className="btn btn-primary"
+            onClick={() => onTunePagerFreq()}
+            title="Set 16 kHz NFM passband on the current VFO and enable simultaneous POCSAG + FLEX decoding"
+          >
+            {pagerConfig.enabled
+              ? `Monitoring ${((centerFreqHz + vfoOffsetHz) / 1_000_000).toFixed(4)} MHz`
+              : 'Start Pager on Current VFO (16 kHz)'}
+          </button>
+
+          <div className="kv-row">
+            <span>Decoded Pages</span>
+            <span className="mono">
+              <strong className="accent-text">
+                {Math.max(pagerMessagesDecoded, pagerState?.messagesDecoded ?? 0)} msgs
+              </strong>
+              {pagerState && pagerState.flexSyncCount > 0
+                ? ` · ${pagerState.flexSyncCount} FLEX`
+                : ''}
+              {pagerState && pagerState.pocsagBatchesDecoded > 0
+                ? ` · ${pagerState.pocsagBatchesDecoded} POCSAG`
+                : ''}
+            </span>
+          </div>
+
+          <div className="pager-proto-toggles">
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={pagerConfig.pocsagEnabled}
+                onChange={(e) => onUpdatePagerConfig({ pocsagEnabled: e.target.checked })}
+              />
+              <span>POCSAG (512 / 1200 / 2400)</span>
+            </label>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={pagerConfig.flexEnabled}
+                onChange={(e) => onUpdatePagerConfig({ flexEnabled: e.target.checked })}
+              />
+              <span>FLEX (1600 / 3200 / 6400)</span>
+            </label>
+          </div>
+
+          {/* Live FLEX / POCSAG Sync Status Banner */}
+          <div className={`pager-sync-box ${pagerState?.flexSynced ? 'is-locked' : ''}`}>
+            {pagerState?.flexSynced ? (
+              <>
+                <div className="pager-sync-top">
+                  <span className="pager-lock-badge">FLEX LOCK</span>
+                  <span className="mono pager-sync-mode">{pagerState.flexMode}</span>
+                  <span className="mono pager-sync-snr">
+                    +{pagerState.flexSnrDb.toFixed(1)} dB
+                  </span>
+                </div>
+                <div className="pager-sync-meta mono">
+                  Cycle {pagerState.flexCycle ?? '—'} · Frame {pagerState.flexFrame ?? '—'}/127
+                </div>
+              </>
+            ) : (
+              <div className="pager-sync-idle">
+                {pagerConfig.enabled
+                  ? 'Scanning 2-FSK / 4-FSK for POCSAG & FLEX sync words…'
+                  : 'Waiting for POCSAG / FLEX sync…'}
+              </div>
+            )}
+          </div>
+
+          {/* Recent Decoded Pages */}
+          {pagerState && pagerState.recentMessages.length > 0 && (
+            <div className="pager-msg-box">
+              <div className="field-label-row">
+                <span>Recent Pages ({pagerState.recentMessages.length})</span>
+              </div>
+              <div className="pager-msg-list">
+                {pagerState.recentMessages.slice(0, 8).map((m) => (
+                  <div key={m.id} className="pager-msg-item">
+                    <div className="pager-msg-head">
+                      <span className={`proto-pill proto-${m.protocol}`}>
+                        {m.protocol.toUpperCase()}
+                      </span>
+                      <span className="mono pager-msg-cap">#{m.capcode}</span>
+                      <span className="mono pager-msg-baud">{m.baudLabel}</span>
+                    </div>
+                    <div className="pager-msg-text">{m.text}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="field-label-row">
+            <span>Common Paging Channels</span>
+          </div>
+          <div className="preset-row">
+            {[
+              { label: '153.025', freqHz: 153_025_000 },
+              { label: '153.350', freqHz: 153_350_000 },
+              { label: '152.180', freqHz: 152_180_000 },
+              { label: '929.6125', freqHz: 929_612_500 },
+            ].map((b) => (
+              <button
+                key={b.label}
+                className="btn-chip"
+                onClick={() => onTunePagerFreq(b.freqHz)}
+                title={`Jump to ${(b.freqHz / 1_000_000).toFixed(4)} MHz and enable POCSAG/FLEX decoding`}
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="toggle-row">
+            <span className="device-meta">BCH(31,21) 2-bit FEC · Auto Polarity</span>
+            <div className="header-actions">
+              <button
+                className="btn-tiny"
+                onClick={() => onRunLoopback('pocsag')}
+                title="Synthesize a CFO-shifted noisy POCSAG-1200 alpha+numeric burst and decode it through the Pager PHY"
+              >
+                Test POCSAG
+              </button>
+              <button
+                className="btn-tiny"
+                onClick={() => onRunLoopback('flex')}
+                title="Synthesize a CFO-shifted noisy Motorola FLEX 1600/2-FSK frame and decode it through the Pager PHY"
+              >
+                Test FLEX
+              </button>
+            </div>
+          </div>
+
+          <p className="monitor-empty">
+            Tune onto any VHF/UHF paging channel (typically 12.5–25 kHz wide FSK bursts every
+            1.875 s for FLEX or rapid chirps for POCSAG). Automatically handles normal &amp;
+            inverted polarity and BCH(31,21) error correction.
           </p>
         </>
       ) : activeDecoder === 'ism' ? (

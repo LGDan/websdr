@@ -27,8 +27,18 @@ import {
 import { LoraProtocolDecoder } from './lora/loraDecoder';
 import { modulateLoraPacket } from './lora/loraModulator';
 import { cryptMeshtasticDefaultKey } from './lora/meshtasticDissector';
+import { encodeFlex1600FrameBits } from './pager/flexDecoder';
+import { PagerSessionTracker } from './pager/pagerDissector';
+import { modulatePager2FskIq, PagerPhyScanner } from './pager/pagerPhy';
+import { encodePocsagMessageBits } from './pager/pocsagDecoder';
 import type { DecoderWorkerInbound, DecoderWorkerOutbound } from './protocol';
-import type { DecodedPacket, IqBurstCapture, IsmDecoderConfig, LoraDecoderConfig } from './types';
+import type {
+  DecodedPacket,
+  DmrVoiceSlotFilter,
+  IqBurstCapture,
+  IsmDecoderConfig,
+  LoraDecoderConfig,
+} from './types';
 
 const workerSelf = self as unknown as DedicatedWorkerGlobalScope;
 const loraDecoder = new LoraProtocolDecoder();
@@ -37,6 +47,10 @@ const dabFicDecoder = new DabFicDecoder();
 const dabEnsembleParser = new DabEnsembleParser();
 const dabAudioSession = new DabAudioSession();
 const dmrTracker = new DmrSessionTracker();
+const pagerTracker = new PagerSessionTracker();
+let dmrVoiceSlot: DmrVoiceSlotFilter = 'off';
+let dmrRecordEnabled = false;
+let dmrAudioRateHz = 48_000;
 let lastAircraftPostMs = 0;
 let lastDabPostMs = 0;
 let lastDabAudioStatusPostMs = 0;
@@ -470,12 +484,50 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
 
   if (msg.type === 'dmrBursts') {
     const packets: DecodedPacket[] = [];
+    const effectiveSlot: DmrVoiceSlotFilter =
+      dmrVoiceSlot !== 'off' ? dmrVoiceSlot : dmrRecordEnabled ? 'any' : 'off';
+    const playLive = dmrVoiceSlot !== 'off';
+
     for (const b of msg.bursts) {
-      const pkt = dmrTracker.processBurst(b);
-      if (pkt) packets.push(pkt);
+      const { packet, audioPcm, timeslot, callEnded, audioMeta } =
+        dmrTracker.processBurstWithVoice(b, effectiveSlot, dmrAudioRateHz);
+      if (packet) packets.push(packet);
+      if (audioPcm && audioPcm.length > 0 && audioMeta) {
+        postOut(
+          {
+            type: 'dmrAudio',
+            samples: audioPcm,
+            sampleRateHz: dmrAudioRateHz,
+            timeslot: audioMeta.timeslot,
+            colorCode: audioMeta.colorCode,
+            freqHz: audioMeta.freqHz,
+            srcId: audioMeta.srcId,
+            dstId: audioMeta.dstId,
+            dstIsGroup: audioMeta.dstIsGroup,
+            talkerAlias: audioMeta.talkerAlias,
+            playLive,
+          },
+          [audioPcm.buffer],
+        );
+      }
+      if (callEnded) {
+        postOut({ type: 'dmrCallEnded', timeslot });
+      }
     }
     if (packets.length > 0) {
       postOut({ type: 'packets', packets });
+    }
+    postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
+    return;
+  }
+
+  if (msg.type === 'setDmrVoice') {
+    dmrVoiceSlot = msg.voiceSlot;
+    if (msg.recordEnabled !== undefined) {
+      dmrRecordEnabled = msg.recordEnabled;
+    }
+    if (msg.audioSampleRateHz && msg.audioSampleRateHz > 0) {
+      dmrAudioRateHz = msg.audioSampleRateHz;
     }
     postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
     return;
@@ -487,13 +539,79 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'pagerEvents') {
+    const packets: DecodedPacket[] = [];
+    for (const ev of msg.events) {
+      const pkts = pagerTracker.processEvent(ev);
+      for (const p of pkts) packets.push(p);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    postOut({ type: 'pagerState', state: pagerTracker.getLiveState() });
+    return;
+  }
+
+  if (msg.type === 'clearPager') {
+    pagerTracker.reset();
+    postOut({ type: 'pagerState', state: pagerTracker.getLiveState() });
+    return;
+  }
+
   if (msg.type === 'runLoopback') {
+    if (msg.kind === 'pocsag') {
+      const bits = encodePocsagMessageBits({
+        ric: 1234567,
+        func: 3,
+        text: 'POCSAG 1200 LOOPBACK: ALL SYSTEMS OK',
+        kind: 'alpha',
+      });
+      const mod = modulatePager2FskIq({
+        bits,
+        baud: 1200,
+        deviationHz: 4_500,
+        sampleRateHz: 32_000,
+        cfoHz: -650,
+        snrDb: 18,
+      });
+      const scanner = new PagerPhyScanner(mod.sampleRateHz);
+      const events = scanner.processBasebandIq(mod.iq, mod.iq.length / 2, 153_350_000);
+      const packets: DecodedPacket[] = [];
+      for (const ev of events) packets.push(...pagerTracker.processEvent(ev));
+      if (packets.length > 0) postOut({ type: 'packets', packets });
+      postOut({ type: 'pagerState', state: pagerTracker.getLiveState() });
+      return;
+    }
+
+    if (msg.kind === 'flex') {
+      const bits = encodeFlex1600FrameBits({
+        capcode: 482910,
+        text: 'FLEX 1600 TEST: SYSTEM NOMINAL',
+        cycle: 4,
+        frame: 57,
+      });
+      const mod = modulatePager2FskIq({
+        bits,
+        baud: 1600,
+        deviationHz: 3_200,
+        sampleRateHz: 32_000,
+        cfoHz: -625,
+        snrDb: 20,
+      });
+      const scanner = new PagerPhyScanner(mod.sampleRateHz);
+      const events = scanner.processBasebandIq(mod.iq, mod.iq.length / 2, 153_025_000);
+      const packets: DecodedPacket[] = [];
+      for (const ev of events) packets.push(...pagerTracker.processEvent(ev));
+      if (packets.length > 0) postOut({ type: 'packets', packets });
+      postOut({ type: 'pagerState', state: pagerTracker.getLiveState() });
+      return;
+    }
     if (msg.kind === 'dmr') {
-      // Synthesize a BS Voice LC Header + CSBK Radio Check + Terminator with LC over 4-FSK IQ
+      // Synthesize BS Voice LC Header + MS CSBK Radio Check + 2-block SMS Data Packet over 4-FSK IQ
       const voiceHeaderInfo = new Uint8Array([
         0x00, 0x00, 0x00, // Group Voice Call (FLCO=0), Clear
         0x00, 0x00, 0x5b, // Talkgroup 91 (Worldwide)
-        0x23, 0xca, 0x01, // Source Radio 2345473
+        0x23, 0xca, 0x01, // Source Radio 2345473 (UK prefix 234)
         0x00, 0x00, 0x00,
       ]);
       const csbkInfo = new Uint8Array([
@@ -506,23 +624,63 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
       csbkInfo[10] = (csbkCrc >>> 8) & 0xff;
       csbkInfo[11] = csbkCrc & 0xff;
 
+      // Unconfirmed Short Data SMS Header (2 blocks to follow) + 2 Rate 1/2 blocks
+      const smsHdr = new Uint8Array([
+        0x82, // Group=1, DPF=2 (Unconfirmed Data), pad=0
+        0xa0, // SAP=10 (Short Data / SMS), pad=0
+        0x00, 0x00, 0x5b, // Dst TG 91
+        0x23, 0xca, 0x01, // Src 2345473
+        0x02, 0x00, // 2 blocks to follow
+        0x00, 0x00,
+      ]);
+      const smsHdrCrc = computeDmrCrcCcitt(smsHdr, 10, 0xcccc);
+      smsHdr[10] = (smsHdrCrc >>> 8) & 0xff;
+      smsHdr[11] = smsHdrCrc & 0xff;
+
+      const smsText = new TextEncoder().encode('Hello from WebSDR DMR!');
+      const blk1 = new Uint8Array(12);
+      const blk2 = new Uint8Array(12);
+      blk1.set(smsText.subarray(0, 12), 0);
+      blk2.set(smsText.subarray(12, 20), 0);
+
       const b1 = buildDmrDataBurstDibits({
-        syncHex: 'DFF57D75DF5D', // BS Data
+        syncHex: 'DFF57D75DF5D',
         colorCode: 1,
         dataType: 1, // Voice LC Header
         infoBytes12: voiceHeaderInfo,
       });
       const b2 = buildDmrDataBurstDibits({
-        syncHex: 'D5D7F77FD757', // MS Data
+        syncHex: 'D5D7F77FD757',
         colorCode: 0,
         dataType: 3, // CSBK
         infoBytes12: csbkInfo,
+      });
+      const b3 = buildDmrDataBurstDibits({
+        syncHex: 'DFF57D75DF5D',
+        colorCode: 1,
+        dataType: 6, // Data Header
+        infoBytes12: smsHdr,
+      });
+      const b4 = buildDmrDataBurstDibits({
+        syncHex: 'DFF57D75DF5D',
+        colorCode: 1,
+        dataType: 7, // Rate 1/2 Data blk 1
+        infoBytes12: blk1,
+      });
+      const b5 = buildDmrDataBurstDibits({
+        syncHex: 'DFF57D75DF5D',
+        colorCode: 1,
+        dataType: 7, // Rate 1/2 Data blk 2
+        infoBytes12: blk2,
       });
 
       const mod = modulateDmrBurstsIq({
         bursts: [
           { dibits: b1, offsetSymbols: 20 },
           { dibits: b2, offsetSymbols: 320 },
+          { dibits: b3, offsetSymbols: 620 },
+          { dibits: b4, offsetSymbols: 920 },
+          { dibits: b5, offsetSymbols: 1220 },
         ],
         sampleRateHz: 48_000,
         cfoHz: -520,

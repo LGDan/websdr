@@ -12,6 +12,7 @@ interface FrequencyPanelProps {
   bandwidthHz: number;
   bandwidthLabel?: string;
   demodPlaying: boolean;
+  digitalAudioActive?: boolean;
   volume: number;
   muted: boolean;
   rds?: RdsSnapshot | null;
@@ -45,6 +46,7 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
   bandwidthHz,
   bandwidthLabel = 'BW',
   demodPlaying,
+  digitalAudioActive = false,
   volume,
   muted,
   rds = null,
@@ -192,51 +194,56 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
       </div>
 
       {/* Always-accessible inline Audio Play/Stop & Volume bar */}
-      <div className={`inline-audio-bar ${!demodPlaying ? 'is-stopped' : ''}`}>
-        <button
-          className={`audio-play-btn ${demodPlaying ? 'playing' : 'stopped'}`}
-          onClick={onToggleDemodPlay}
-          title={demodPlaying ? 'Stop audio demodulation' : 'Start audio demodulation'}
-        >
-          <span className="audio-play-icon" aria-hidden="true">
-            {demodPlaying ? '■' : '▶'}
-          </span>
-          <span>{demodPlaying ? 'Stop' : 'Play'}</span>
-        </button>
-        <button
-          className={`audio-mute-btn ${muted ? 'muted' : ''}`}
-          onClick={onToggleMute}
-          disabled={!demodPlaying}
-          title={muted ? 'Unmute speaker' : 'Mute speaker'}
-          aria-label={muted ? 'Unmute speaker' : 'Mute speaker'}
-        >
-          {muted || volume === 0 ? (
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M2.5 6H5L8.5 3v10L5 10H2.5z" fill="currentColor" />
-              <path d="M11 5.5l3.5 5M14.5 5.5L11 10.5" />
-            </svg>
-          ) : (
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M2.5 6H5L8.5 3v10L5 10H2.5z" fill="currentColor" />
-              <path d="M11 5.5a3.5 3.5 0 0 1 0 5M13 3.5a6.2 6.2 0 0 1 0 9" />
-            </svg>
-          )}
-        </button>
-        <input
-          className="audio-vol-slider"
-          type="range"
-          min={0}
-          max={1}
-          step={0.01}
-          disabled={!demodPlaying}
-          value={muted ? 0 : volume}
-          onChange={(e) => onChangeVolume(Number(e.target.value))}
-          aria-label="Audio volume"
-        />
-        <span className="mono vol-pct">
-          {!demodPlaying ? 'OFF' : muted ? 'MUTE' : `${Math.round(volume * 100)}%`}
-        </span>
-      </div>
+      {(() => {
+        const audioOutActive = demodPlaying || digitalAudioActive;
+        return (
+          <div className={`inline-audio-bar ${!audioOutActive ? 'is-stopped' : ''}`}>
+            <button
+              className={`audio-play-btn ${demodPlaying ? 'playing' : 'stopped'}`}
+              onClick={onToggleDemodPlay}
+              title={demodPlaying ? 'Stop analog audio demodulation' : 'Start analog audio demodulation'}
+            >
+              <span className="audio-play-icon" aria-hidden="true">
+                {demodPlaying ? '■' : '▶'}
+              </span>
+              <span>{demodPlaying ? 'Stop' : 'Play'}</span>
+            </button>
+            <button
+              className={`audio-mute-btn ${muted ? 'muted' : ''}`}
+              onClick={onToggleMute}
+              disabled={!audioOutActive}
+              title={muted ? 'Unmute speaker' : 'Mute speaker'}
+              aria-label={muted ? 'Unmute speaker' : 'Mute speaker'}
+            >
+              {muted || volume === 0 ? (
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M2.5 6H5L8.5 3v10L5 10H2.5z" fill="currentColor" />
+                  <path d="M11 5.5l3.5 5M14.5 5.5L11 10.5" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M2.5 6H5L8.5 3v10L5 10H2.5z" fill="currentColor" />
+                  <path d="M11 5.5a3.5 3.5 0 0 1 0 5M13 3.5a6.2 6.2 0 0 1 0 9" />
+                </svg>
+              )}
+            </button>
+            <input
+              className="audio-vol-slider"
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              disabled={!audioOutActive}
+              value={muted ? 0 : volume}
+              onChange={(e) => onChangeVolume(Number(e.target.value))}
+              aria-label="Audio volume"
+            />
+            <span className="mono vol-pct">
+              {!audioOutActive ? 'OFF' : muted ? 'MUTE' : `${Math.round(volume * 100)}%`}
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Always-present fixed-height RDS / Stereo Pilot strip (greyed out when inactive) */}
       {(() => {
