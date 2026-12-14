@@ -1125,6 +1125,89 @@ input[type='number'] {
   gap: 4px;
 }
 
+.five-col {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.five-col .mode-btn {
+  padding: 5px 2px;
+  font-size: 10px;
+}
+
+.dab-ensemble-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+
+.dab-metrics-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 8px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.dab-station-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.dab-station-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.dab-station-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dab-station-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dab-station-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.dab-station-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.dab-bitrate {
+  font-size: 10px;
+  color: #cbd5e1;
+  min-width: 28px;
+  text-align: right;
+}
+
 .three-col {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

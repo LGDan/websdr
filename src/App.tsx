@@ -12,6 +12,8 @@ import type {
   AdsbAircraftState,
   AdsbDecoderConfig,
   BurstDiagnostic,
+  DabDecoderConfig,
+  DabEnsembleState,
   DecodedPacket,
   GeoPoint,
   IqBurstCapture,
@@ -157,6 +159,11 @@ const INITIAL_ISM_CONFIG: IsmDecoderConfig = {
   includeUnknown: true,
 };
 
+const INITIAL_DAB_CONFIG: DabDecoderConfig = {
+  enabled: false,
+  channelBlock: '12B',
+};
+
 const INITIAL_ANTENNA_TUNER: AntennaTunerState = {
   toneEnabled: false,
   metric: 'snr',
@@ -256,12 +263,14 @@ export const App: React.FC = () => {
   const [activeMonitorId, setActiveMonitorId] = useState<string | null>(null);
   const [pinMode, setPinMode] = useState(false);
 
-  // Protocol Decoder state (ADS-B 1090 + ACARS 131 + ISM 433 + LoRa 868)
-  const [activeDecoder, setActiveDecoder] = useState<ActiveDecoderId>('adsb');
+  // Protocol Decoder state (DAB + ADS-B 1090 + ACARS 131 + ISM 433 + LoRa 868)
+  const [activeDecoder, setActiveDecoder] = useState<ActiveDecoderId>('dab');
   const [loraConfig, setLoraConfig] = useState<LoraDecoderConfig>(INITIAL_LORA_CONFIG);
   const [adsbConfig, setAdsbConfig] = useState<AdsbDecoderConfig>(INITIAL_ADSB_CONFIG);
   const [acarsConfig, setAcarsConfig] = useState<AcarsDecoderConfig>(INITIAL_ACARS_CONFIG);
   const [ismConfig, setIsmConfig] = useState<IsmDecoderConfig>(INITIAL_ISM_CONFIG);
+  const [dabConfig, setDabConfig] = useState<DabDecoderConfig>(INITIAL_DAB_CONFIG);
+  const [dabEnsemble, setDabEnsemble] = useState<DabEnsembleState | null>(null);
   const [decodedPackets, setDecodedPackets] = useState<DecodedPacket[]>([]);
   const [adsbAircraft, setAdsbAircraft] = useState<AdsbAircraftState[]>([]);
   const [burstLogs, setBurstLogs] = useState<BurstDiagnostic[]>([]);
@@ -303,6 +312,8 @@ export const App: React.FC = () => {
   acarsConfigRef.current = acarsConfig;
   const ismConfigRef = useRef(ismConfig);
   ismConfigRef.current = ismConfig;
+  const dabConfigRef = useRef(dabConfig);
+  dabConfigRef.current = dabConfig;
   const tunerStateRef = useRef(tunerState);
   tunerStateRef.current = tunerState;
   const rxPosRef = useRef(rxPos);
@@ -405,6 +416,8 @@ export const App: React.FC = () => {
         setConsoleOpen(true);
       } else if (msg.type === 'adsbAircraft') {
         setAdsbAircraft(msg.aircraft);
+      } else if (msg.type === 'dabEnsemble') {
+        setDabEnsemble(msg.ensemble);
       } else if (msg.type === 'burstEvaluated') {
         setBurstLogs((prev) => [msg.diagnostic, ...prev].slice(0, 50));
       }
@@ -511,6 +524,19 @@ export const App: React.FC = () => {
           type: 'ismBursts',
           bursts: msg.bursts,
         } satisfies DecoderWorkerInbound);
+      } else if (msg.type === 'dabFic') {
+        const transfers = msg.blocks.map((b) => b.softBits.buffer);
+        decoderWorker.postMessage(
+          {
+            type: 'dabFic',
+            blocks: msg.blocks,
+            freqHz: msg.freqHz,
+            synced: msg.synced,
+            snrDb: msg.snrDb,
+            cfoHz: msg.cfoHz,
+          } satisfies DecoderWorkerInbound,
+          transfers,
+        );
       } else if (msg.type === 'iqRecordingStatus') {
         setIqRecording(msg.recording);
         setIqRecordElapsedSec(msg.elapsedSec);
@@ -539,6 +565,7 @@ export const App: React.FC = () => {
     const a = adsbConfigRef.current;
     const ac = acarsConfigRef.current;
     const ism = ismConfigRef.current;
+    const dab = dabConfigRef.current;
     worker.postMessage({
       type: 'init',
       config: {
@@ -575,6 +602,7 @@ export const App: React.FC = () => {
         ismDecoderEnabled: ism.enabled,
         ismBandwidthHz: ism.bandwidthHz,
         ismThresholdDb: ism.thresholdDb,
+        dabDecoderEnabled: dab.enabled,
       },
     } satisfies DspWorkerInbound);
 
@@ -1420,11 +1448,83 @@ export const App: React.FC = () => {
   }, [handleSetManualLocation]);
 
   const handleRunLoopback = useCallback(
-    (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism') => {
-      setConsoleOpen(true);
+    (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab') => {
+      if (kind !== 'dab') {
+        setConsoleOpen(true);
+      }
       postToDecoder({ type: 'runLoopback', kind });
     },
     [postToDecoder],
+  );
+
+  const handleUpdateDabConfig = useCallback(
+    (partial: Partial<DabDecoderConfig>) => {
+      setDabConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: { dabDecoderEnabled: next.enabled },
+        });
+        if (!next.enabled) {
+          setDabEnsemble(null);
+        }
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleTuneDabChannel = useCallback(
+    async (block: string, freqHz: number) => {
+      setErrorMessage(null);
+      const targetRate = 2_048_000;
+
+      try {
+        let actualRate = targetRate;
+        if (sourceRef.current) {
+          actualRate = await sourceRef.current.setSampleRate(targetRate);
+          await sourceRef.current.setCenterFrequency(freqHz);
+        }
+
+        if (radioRef.current.demodPlaying) {
+          await audioRef.current?.suspend();
+        }
+
+        setRadio((prev) => ({
+          ...prev,
+          centerFreqHz: freqHz,
+          vfoOffsetHz: 0,
+          sampleRateHz: actualRate,
+          demodPlaying: false,
+        }));
+        setLoraConfig((prev) => ({ ...prev, enabled: false }));
+        setAdsbConfig((prev) => ({ ...prev, enabled: false }));
+        setAcarsConfig((prev) => ({ ...prev, enabled: false }));
+        setIsmConfig((prev) => ({ ...prev, enabled: false }));
+        setDabConfig({ enabled: true, channelBlock: block });
+        setDabEnsemble(null);
+        setClearSignal((n) => n + 1);
+
+        postToDecoder({ type: 'clearDab', freqHz });
+        postToWorker({
+          type: 'config',
+          partial: {
+            centerFreqHz: freqHz,
+            vfoOffsetHz: 0,
+            sampleRateHz: actualRate,
+            demodPlaying: false,
+            loraDecoderEnabled: false,
+            adsbDecoderEnabled: false,
+            acarsDecoderEnabled: false,
+            ismDecoderEnabled: false,
+            dabDecoderEnabled: true,
+          },
+        });
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [postToDecoder, postToWorker],
   );
 
   const handleUpdateIsmConfig = useCallback(
@@ -1899,7 +1999,8 @@ export const App: React.FC = () => {
               {(loraConfig.enabled ||
                 adsbConfig.enabled ||
                 acarsConfig.enabled ||
-                ismConfig.enabled) && <span className="tab-dot live" />}
+                ismConfig.enabled ||
+                dabConfig.enabled) && <span className="tab-dot live" />}
               {decodedPackets.length > 0 && (
                 <span className="tab-count">{decodedPackets.length}</span>
               )}
@@ -2013,6 +2114,8 @@ export const App: React.FC = () => {
                 adsbConfig={adsbConfig}
                 acarsConfig={acarsConfig}
                 ismConfig={ismConfig}
+                dabConfig={dabConfig}
+                dabEnsemble={dabEnsemble}
                 burstsDetected={burstsDetected}
                 loraPacketsDecoded={
                   decodedPackets.filter(
@@ -2037,6 +2140,8 @@ export const App: React.FC = () => {
                 onUpdateAdsbConfig={handleUpdateAdsbConfig}
                 onUpdateAcarsConfig={handleUpdateAcarsConfig}
                 onUpdateIsmConfig={handleUpdateIsmConfig}
+                onUpdateDabConfig={handleUpdateDabConfig}
+                onTuneDabChannel={(blk, f) => void handleTuneDabChannel(blk, f)}
                 onTuneAcarsPreset={(r) => void handleTuneAcarsPreset(r)}
                 onTuneIsmPreset={(f) => void handleTuneIsmPreset(f)}
                 onJumpToFreq={(f) => void handleSetTunedFrequency(f)}

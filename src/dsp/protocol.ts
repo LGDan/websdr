@@ -1,6 +1,7 @@
 import type {
   AcarsRawFrame,
   AdsbRawFrame,
+  DabFicBlock,
   IqBurstCapture,
   IsmPulseBurst,
 } from '../decoders/types';
@@ -24,6 +25,14 @@ export type DspWorkerOutbound =
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
+  | {
+      type: 'dabFic';
+      blocks: DabFicBlock[];
+      freqHz: number;
+      synced: boolean;
+      snrDb: number;
+      cfoHz: number;
+    }
   | {
       type: 'iqRecordingStatus';
       recording: boolean;

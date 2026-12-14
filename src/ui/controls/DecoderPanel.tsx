@@ -1,9 +1,15 @@
 import React, { useRef } from 'react';
+import {
+  DAB_BAND3_CHANNELS,
+  UK_LONDON_DAB_PRESETS,
+} from '../../decoders/dab/dabTables';
 import type {
   AcarsDecoderConfig,
   AcarsRegionPresetId,
   ActiveDecoderId,
   AdsbDecoderConfig,
+  DabDecoderConfig,
+  DabEnsembleState,
   IsmDecoderConfig,
   LoraDecoderConfig,
   LoraProfileId,
@@ -40,6 +46,8 @@ interface DecoderPanelProps {
   adsbConfig: AdsbDecoderConfig;
   acarsConfig: AcarsDecoderConfig;
   ismConfig: IsmDecoderConfig;
+  dabConfig: DabDecoderConfig;
+  dabEnsemble: DabEnsembleState | null;
   burstsDetected: number;
   loraPacketsDecoded: number;
   adsbFramesDecoded: number;
@@ -53,6 +61,8 @@ interface DecoderPanelProps {
   onUpdateAdsbConfig: (partial: Partial<AdsbDecoderConfig>) => void;
   onUpdateAcarsConfig: (partial: Partial<AcarsDecoderConfig>) => void;
   onUpdateIsmConfig: (partial: Partial<IsmDecoderConfig>) => void;
+  onUpdateDabConfig: (partial: Partial<DabDecoderConfig>) => void;
+  onTuneDabChannel: (block: string, freqHz: number) => void;
   onTuneAcarsPreset: (region: Exclude<AcarsRegionPresetId, 'vfo'>) => void;
   onTuneIsmPreset: (freqHz: number) => void;
   onJumpToFreq: (freqHz: number) => void;
@@ -65,7 +75,7 @@ interface DecoderPanelProps {
     spreadingFactors: LoraSpreadFactor[];
   }) => void;
   onTuneAdsb1090: () => void;
-  onRunLoopback: (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism') => void;
+  onRunLoopback: (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab') => void;
   onExportLastBurst: () => void;
   onImportBurstFile: (file: File) => void;
   onToggleConsole: () => void;
@@ -124,6 +134,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   adsbConfig,
   acarsConfig,
   ismConfig,
+  dabConfig,
+  dabEnsemble,
   burstsDetected,
   loraPacketsDecoded,
   adsbFramesDecoded,
@@ -137,6 +149,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateAdsbConfig,
   onUpdateAcarsConfig,
   onUpdateIsmConfig,
+  onUpdateDabConfig,
+  onTuneDabChannel,
   onTuneAcarsPreset,
   onTuneIsmPreset,
   onJumpToFreq,
@@ -189,7 +203,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
       </div>
 
       {/* Modular Protocol Selector */}
-      <div className="four-col">
+      <div className="five-col">
+        <button
+          className={`mode-btn ${activeDecoder === 'dab' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('dab')}
+        >
+          DAB {dabConfig.enabled ? '●' : ''}
+        </button>
         <button
           className={`mode-btn ${activeDecoder === 'adsb' ? 'active' : ''}`}
           onClick={() => onSelectDecoder('adsb')}
@@ -218,7 +238,139 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
 
       <div className="divider" />
 
-      {activeDecoder === 'adsb' ? (
+      {activeDecoder === 'dab' ? (
+        <>
+          <div className="card-header">
+            <span className="device-meta">DAB / DAB+ Mode I Ensemble Scanner</span>
+            <button
+              className={`btn-tiny ${dabConfig.enabled ? 'btn-play' : ''}`}
+              onClick={() => onUpdateDabConfig({ enabled: !dabConfig.enabled })}
+            >
+              {dabConfig.enabled ? 'Scanning' : 'Enable'}
+            </button>
+          </div>
+
+          <button
+            className="btn btn-primary"
+            onClick={() => onTuneDabChannel('12B', 225_648_000)}
+            title="Tunes to 12B BBC National DAB (225.648 MHz) at 2.048 MSPS and locks OFDM Mode I FIC"
+          >
+            Tune 12B BBC National &amp; Start (2.048 MSPS)
+          </button>
+
+          {Math.abs(sampleRateHz - 2_048_000) > 50_000 && (
+            <div className="error-strip">
+              DAB Mode I requires 2.048 MSPS sample rate (currently{' '}
+              {(sampleRateHz / 1_000_000).toFixed(3)} MSPS).
+            </div>
+          )}
+
+          <div className="field-label-row">
+            <span>UK / London Multiplexes</span>
+          </div>
+          <div className="preset-row">
+            {UK_LONDON_DAB_PRESETS.map((ch) => (
+              <button
+                key={ch.block}
+                className={`btn-chip ${dabConfig.channelBlock === ch.block && dabConfig.enabled ? 'active' : ''}`}
+                onClick={() => onTuneDabChannel(ch.block, ch.freqHz)}
+                title={`${ch.block} ${ch.ukHint ?? ''} (${(ch.freqHz / 1_000_000).toFixed(3)} MHz)`}
+              >
+                {ch.block} {ch.ukHint?.replace(' National', '')}
+              </button>
+            ))}
+          </div>
+
+          <label className="stack-field">
+            <span>Band III Channel (5A–12D)</span>
+            <select
+              value={dabConfig.channelBlock}
+              onChange={(e) => {
+                const entry = DAB_BAND3_CHANNELS.find((c) => c.block === e.target.value);
+                if (entry) onTuneDabChannel(entry.block, entry.freqHz);
+              }}
+            >
+              {DAB_BAND3_CHANNELS.map((c) => (
+                <option key={c.block} value={c.block}>
+                  {c.block} — {(c.freqHz / 1_000_000).toFixed(3)} MHz
+                  {c.ukHint ? ` (${c.ukHint})` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {/* Live Ensemble Lock & Station List */}
+          <div className="dab-ensemble-card">
+            <div className="card-header">
+              <strong className="mono accent-text">
+                {dabEnsemble?.ensembleLabel ?? 'No Ensemble Locked'}
+              </strong>
+              <span
+                className={`badge ${
+                  dabEnsemble?.synced ? 'badge-live' : 'badge-scan'
+                }`}
+              >
+                {dabEnsemble?.synced ? 'OFDM LOCK' : 'SEARCHING'}
+              </span>
+            </div>
+
+            <div className="dab-metrics-row mono">
+              <span>EId: {dabEnsemble?.ensembleId ?? '—'}</span>
+              <span>SNR: {dabEnsemble?.synced ? `+${dabEnsemble.snrDb.toFixed(1)} dB` : '—'}</span>
+              <span>
+                CFO:{' '}
+                {dabEnsemble?.synced
+                  ? `${dabEnsemble.cfoHz >= 0 ? '+' : ''}${dabEnsemble.cfoHz} Hz`
+                  : '—'}
+              </span>
+              <span>FIB: {dabEnsemble ? `${dabEnsemble.fibCrcRatePct}%` : '—'}</span>
+            </div>
+
+            {dabEnsemble && dabEnsemble.services.length > 0 ? (
+              <div className="dab-station-list">
+                {dabEnsemble.services.map((svc) => (
+                  <div key={svc.sid} className="dab-station-row">
+                    <div className="dab-station-main">
+                      <span className="dab-station-name">{svc.label}</span>
+                      <span className="dab-station-sub mono">
+                        {svc.pty ?? `SId ${svc.sid}`}
+                        {svc.subChId !== null ? ` · Ch ${svc.subChId}` : ''}
+                      </span>
+                    </div>
+                    <div className="dab-station-badges">
+                      <span
+                        className={`proto-pill ${svc.codec === 'DAB+' ? 'proto-meshtastic' : 'proto-lorawan'}`}
+                      >
+                        {svc.codec}
+                      </span>
+                      {svc.bitrateKbps !== null && (
+                        <span className="mono dab-bitrate">{svc.bitrateKbps}k</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="monitor-empty">
+                Tune to a UK Band III multiplex (e.g. <strong>12B BBC</strong> or{' '}
+                <strong>11D D1</strong>) or click <strong>Test DAB</strong> below to inspect live
+                stations.
+              </div>
+            )}
+          </div>
+
+          <div className="toggle-row">
+            <span className="device-meta">Phase 1: OFDM Sync + FIC/FIG Scanner</span>
+            <button
+              className="btn-tiny"
+              onClick={() => onRunLoopback('dab')}
+              title="Synthesize a noisy, +2.35 kHz CFO-shifted ETSI Mode I BBC National DAB frame and decode it"
+            >
+              Test DAB
+            </button>
+          </div>
+        </>
+      ) : activeDecoder === 'adsb' ? (
         <>
           <div className="card-header">
             <span className="device-meta">Mode S Extended Squitter (1090 MHz)</span>

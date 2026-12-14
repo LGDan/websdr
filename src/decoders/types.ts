@@ -30,7 +30,44 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora' | 'dab';
+
+export interface DabDecoderConfig {
+  enabled: boolean;
+  channelBlock: string;
+}
+
+export interface DabFicBlock {
+  timestampMs: number;
+  freqHz: number;
+  snrDb: number;
+  cfoHz: number;
+  /** 2,304 signed soft bits (-127..+127) for one Mode I FIC block (3 FIBs). */
+  softBits: Int16Array;
+}
+
+export interface DabServiceInfo {
+  sid: string;
+  label: string;
+  subChId: number | null;
+  codec: 'DAB' | 'DAB+';
+  bitrateKbps: number | null;
+  protection: string | null;
+  startCu: number | null;
+  sizeCu: number | null;
+  pty: string | null;
+}
+
+export interface DabEnsembleState {
+  freqHz: number;
+  synced: boolean;
+  ensembleId: string | null;
+  ensembleLabel: string | null;
+  snrDb: number;
+  cfoHz: number;
+  fibCrcRatePct: number;
+  services: DabServiceInfo[];
+}
 
 export interface IsmDecoderConfig {
   enabled: boolean;

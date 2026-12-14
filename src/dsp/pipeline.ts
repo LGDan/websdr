@@ -1,6 +1,7 @@
 import { AcarsMultiChannelScanner } from '../decoders/acars/acarsPhy';
 import { AdsbPhyScanner } from '../decoders/adsb/adsbPhy';
 import { IqBurstDetector } from '../decoders/burstDetector';
+import { DabMode1OfdmPhy, type DabPhyStepResult } from '../decoders/dab/dabOfdmPhy';
 import { IsmOokSlicer } from '../decoders/ism/ismPhy';
 import type {
   AcarsRawFrame,
@@ -62,6 +63,7 @@ export interface DspPipelineConfig {
   ismDecoderEnabled?: boolean;
   ismBandwidthHz?: number;
   ismThresholdDb?: number;
+  dabDecoderEnabled?: boolean;
 }
 
 export interface DspProcessResult {
@@ -71,6 +73,7 @@ export interface DspProcessResult {
   adsbFrames: AdsbRawFrame[];
   acarsFrames: AcarsRawFrame[];
   ismBursts: IsmPulseBurst[];
+  dabResult: DabPhyStepResult | null;
   completedRecording: IqRecordingPayload | null;
   telemetry: DspTelemetry;
 }
@@ -120,6 +123,7 @@ export class DspPipeline {
   private ismNco = new ComplexNco();
   private ismDecimator: ChannelDecimator;
   private ismSlicer = new IsmOokSlicer();
+  private dabPhy = new DabMode1OfdmPhy();
   private iqRecorder = new BasebandIqRecorder();
 
   // Reusable scratch buffers to keep GC pressure near zero
@@ -252,8 +256,16 @@ export class DspPipeline {
       this.config.acarsChannelsHz !== prev.acarsChannelsHz ||
       this.config.ismDecoderEnabled !== prev.ismDecoderEnabled ||
       this.config.ismBandwidthHz !== prev.ismBandwidthHz ||
-      this.config.ismThresholdDb !== prev.ismThresholdDb
+      this.config.ismThresholdDb !== prev.ismThresholdDb ||
+      this.config.dabDecoderEnabled !== prev.dabDecoderEnabled
     ) {
+      if (
+        this.config.centerFreqHz !== prev.centerFreqHz ||
+        this.config.sampleRateHz !== prev.sampleRateHz ||
+        this.config.dabDecoderEnabled !== prev.dabDecoderEnabled
+      ) {
+        this.dabPhy.reset();
+      }
       this.reconfigureDecoderTap();
     }
   }
@@ -292,6 +304,7 @@ export class DspPipeline {
     this.ismNco.reset();
     this.ismDecimator.reset();
     this.ismSlicer.reset();
+    this.dabPhy.reset();
     this.iqRecorder.reset();
   }
 
@@ -425,6 +438,7 @@ export class DspPipeline {
         adsbFrames: [],
         acarsFrames: [],
         ismBursts: [],
+        dabResult: null,
         completedRecording: null,
         telemetry: this.buildTelemetry(samplesPerSecond),
       };
@@ -580,7 +594,13 @@ export class DspPipeline {
       }
     }
 
-    // 8. Optional on-demand VFO Baseband I/Q WAV recorder
+    // 8. DAB Mode I OFDM PHY (runs natively at 2.048 MSPS)
+    const dabResult =
+      this.config.dabDecoderEnabled && Math.abs(this.config.sampleRateHz - 2_048_000) <= 50_000
+        ? this.dabPhy.processU8Iq(rawU8Iq, this.config.centerFreqHz)
+        : null;
+
+    // 9. Optional on-demand VFO Baseband I/Q WAV recorder
     const completedRecording = this.iqRecorder.feed(f32, numComplex);
 
     return {
@@ -590,6 +610,7 @@ export class DspPipeline {
       adsbFrames,
       acarsFrames,
       ismBursts,
+      dabResult,
       completedRecording,
       telemetry: this.buildTelemetry(samplesPerSecond),
     };

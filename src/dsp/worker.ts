@@ -8,6 +8,7 @@ let rnnoiseLoaded = false;
 let lastSpectrumPostMs = 0;
 let lastTelemetryPostMs = 0;
 let lastRecStatusPostMs = 0;
+let lastDabStatusPostMs = 0;
 let sampleCounter = 0;
 let rateWindowStartMs = performance.now();
 let measuredSps = 0;
@@ -178,6 +179,26 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
           type: 'ismBursts',
           bursts: result.ismBursts,
         });
+      }
+
+      if (
+        result.dabResult &&
+        (result.dabResult.ficBlocks.length > 0 || now - lastDabStatusPostMs >= 300)
+      ) {
+        lastDabStatusPostMs = now;
+        const dab = result.dabResult;
+        const transfers = dab.ficBlocks.map((b) => b.softBits.buffer);
+        postOutbound(
+          {
+            type: 'dabFic',
+            blocks: dab.ficBlocks,
+            freqHz: dab.freqHz,
+            synced: dab.synced,
+            snrDb: dab.snrDb,
+            cfoHz: dab.cfoHz,
+          },
+          transfers,
+        );
       }
 
       if (result.completedRecording) {

@@ -6,6 +6,9 @@ import {
   computeModeSCrc24,
   modulateAdsbFrameU8,
 } from './adsb/adsbPhy';
+import { DabEnsembleParser } from './dab/dabFigParser';
+import { DabMode1OfdmPhy, modulateSyntheticDabMode1Frame } from './dab/dabOfdmPhy';
+import { DabFicDecoder } from './dab/dabViterbi';
 import { dissectIsmBurst } from './ism/ismDissector';
 import {
   encodeEv1527FobPulses,
@@ -23,7 +26,10 @@ import type { DecodedPacket, IqBurstCapture, IsmDecoderConfig, LoraDecoderConfig
 const workerSelf = self as unknown as DedicatedWorkerGlobalScope;
 const loraDecoder = new LoraProtocolDecoder();
 const adsbDissector = new AdsbDissector();
+const dabFicDecoder = new DabFicDecoder();
+const dabEnsembleParser = new DabEnsembleParser();
 let lastAircraftPostMs = 0;
+let lastDabPostMs = 0;
 
 let loraConfig: LoraDecoderConfig = {
   enabled: false,
@@ -277,6 +283,38 @@ function runIsmLoopbackTest(): void {
   }
 }
 
+function runDabLoopbackTest(): void {
+  // Synthesize a complete ETSI Mode I 96 ms DAB OFDM frame (+2,350 Hz CFO, 16 dB SNR)
+  // encoding BBC National DAB (12B) and decode through OFDM PHY -> Viterbi -> FIG parser
+  const iq = modulateSyntheticDabMode1Frame({
+    cfoHz: 2_350,
+    snrDb: 16,
+    ensembleLabel: 'BBC National DAB',
+    ensembleId: 0xce15,
+  });
+
+  const phy = new DabMode1OfdmPhy();
+  const res = phy.processF32Iq(iq, iq.length >> 1, 225_648_000, Date.now());
+
+  dabEnsembleParser.reset(225_648_000);
+  dabEnsembleParser.updatePhyStatus({
+    freqHz: 225_648_000,
+    synced: res.synced,
+    snrDb: res.snrDb,
+    cfoHz: res.cfoHz,
+  });
+
+  for (const blk of res.ficBlocks) {
+    const { fibs, crcOkCount } = dabFicDecoder.decodeFicBlock(blk.softBits);
+    dabEnsembleParser.recordFibStats(crcOkCount, 3);
+    for (const fib of fibs) {
+      dabEnsembleParser.processFib(fib);
+    }
+  }
+
+  postOut({ type: 'dabEnsemble', ensemble: dabEnsembleParser.getState() });
+}
+
 workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
   const msg = event.data;
 
@@ -296,6 +334,34 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
   if (msg.type === 'clearAdsb') {
     adsbDissector.reset();
     postOut({ type: 'adsbAircraft', aircraft: [] });
+    return;
+  }
+
+  if (msg.type === 'clearDab') {
+    dabEnsembleParser.reset(msg.freqHz ?? 0);
+    postOut({ type: 'dabEnsemble', ensemble: dabEnsembleParser.getState() });
+    return;
+  }
+
+  if (msg.type === 'dabFic') {
+    dabEnsembleParser.updatePhyStatus({
+      freqHz: msg.freqHz,
+      synced: msg.synced,
+      snrDb: msg.snrDb,
+      cfoHz: msg.cfoHz,
+    });
+    for (const blk of msg.blocks) {
+      const { fibs, crcOkCount } = dabFicDecoder.decodeFicBlock(blk.softBits);
+      dabEnsembleParser.recordFibStats(crcOkCount, 3);
+      for (const fib of fibs) {
+        dabEnsembleParser.processFib(fib);
+      }
+    }
+    const now = performance.now();
+    if (msg.blocks.length > 0 || now - lastDabPostMs >= 250) {
+      lastDabPostMs = now;
+      postOut({ type: 'dabEnsemble', ensemble: dabEnsembleParser.getState() });
+    }
     return;
   }
 
@@ -343,6 +409,10 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     }
     if (msg.kind === 'ism') {
       runIsmLoopbackTest();
+      return;
+    }
+    if (msg.kind === 'dab') {
+      runDabLoopbackTest();
       return;
     }
     const t0 = performance.now();
