@@ -19,6 +19,7 @@ import { ChannelDecimator } from './decimator';
 import { defaultDemodulatorRegistry, type DemodulatorRegistry } from './demodulators/registry';
 import type { Demodulator } from './demodulators/types';
 import { ComplexFft } from './fft';
+import { BasebandIqRecorder, type IqRecordingPayload } from './iqRecorder';
 import { ComplexNco } from './nco';
 import { RnnoiseDenoiser, type RnnoiseStateLike } from './rnnoiseDenoiser';
 import {
@@ -59,6 +60,7 @@ export interface DspPipelineConfig {
   acarsDecoderEnabled?: boolean;
   acarsChannelsHz?: number[];
   ismDecoderEnabled?: boolean;
+  ismBandwidthHz?: number;
   ismThresholdDb?: number;
 }
 
@@ -69,6 +71,7 @@ export interface DspProcessResult {
   adsbFrames: AdsbRawFrame[];
   acarsFrames: AcarsRawFrame[];
   ismBursts: IsmPulseBurst[];
+  completedRecording: IqRecordingPayload | null;
   telemetry: DspTelemetry;
 }
 
@@ -117,6 +120,7 @@ export class DspPipeline {
   private ismNco = new ComplexNco();
   private ismDecimator: ChannelDecimator;
   private ismSlicer = new IsmOokSlicer();
+  private iqRecorder = new BasebandIqRecorder();
 
   // Reusable scratch buffers to keep GC pressure near zero
   private f32Iq = new Float32Array(0);
@@ -247,6 +251,7 @@ export class DspPipeline {
       this.config.acarsDecoderEnabled !== prev.acarsDecoderEnabled ||
       this.config.acarsChannelsHz !== prev.acarsChannelsHz ||
       this.config.ismDecoderEnabled !== prev.ismDecoderEnabled ||
+      this.config.ismBandwidthHz !== prev.ismBandwidthHz ||
       this.config.ismThresholdDb !== prev.ismThresholdDb
     ) {
       this.reconfigureDecoderTap();
@@ -287,6 +292,34 @@ export class DspPipeline {
     this.ismNco.reset();
     this.ismDecimator.reset();
     this.ismSlicer.reset();
+    this.iqRecorder.reset();
+  }
+
+  startIqRecording(maxDurationSec = 5): void {
+    this.iqRecorder.start({
+      centerFreqHz: this.config.centerFreqHz,
+      vfoOffsetHz: this.config.vfoOffsetHz,
+      inputSampleRateHz: this.config.sampleRateHz,
+      maxDurationSec,
+    });
+  }
+
+  stopIqRecording(): IqRecordingPayload | null {
+    return this.iqRecorder.stop();
+  }
+
+  get iqRecordingStatus(): {
+    recording: boolean;
+    elapsedSec: number;
+    maxDurationSec: number;
+    sampleRateHz: number;
+  } {
+    return {
+      recording: this.iqRecorder.isRecording,
+      elapsedSec: this.iqRecorder.elapsedSec,
+      maxDurationSec: this.iqRecorder.maxDurationSec,
+      sampleRateHz: this.iqRecorder.sampleRateHz,
+    };
   }
 
   recordDroppedBuffer(): void {
@@ -370,7 +403,8 @@ export class DspPipeline {
       this.acarsScanner.configure(this.config.centerFreqHz, this.config.sampleRateHz, channels);
     }
     this.ismNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
-    const ismRate = this.ismDecimator.configure(this.config.sampleRateHz, 256_000, 120_000);
+    const ismBw = Math.max(10_000, Math.min(200_000, this.config.ismBandwidthHz ?? 120_000));
+    const ismRate = this.ismDecimator.configure(this.config.sampleRateHz, 256_000, ismBw);
     this.ismSlicer.configure(
       Boolean(this.config.ismDecoderEnabled),
       ismRate,
@@ -391,6 +425,7 @@ export class DspPipeline {
         adsbFrames: [],
         acarsFrames: [],
         ismBursts: [],
+        completedRecording: null,
         telemetry: this.buildTelemetry(samplesPerSecond),
       };
     }
@@ -545,6 +580,9 @@ export class DspPipeline {
       }
     }
 
+    // 8. Optional on-demand VFO Baseband I/Q WAV recorder
+    const completedRecording = this.iqRecorder.feed(f32, numComplex);
+
     return {
       spectrumDb,
       audioSamples,
@@ -552,6 +590,7 @@ export class DspPipeline {
       adsbFrames,
       acarsFrames,
       ismBursts,
+      completedRecording,
       telemetry: this.buildTelemetry(samplesPerSecond),
     };
   }

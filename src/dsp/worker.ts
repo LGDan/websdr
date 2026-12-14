@@ -7,6 +7,7 @@ let rnnoiseLoaded = false;
 
 let lastSpectrumPostMs = 0;
 let lastTelemetryPostMs = 0;
+let lastRecStatusPostMs = 0;
 let sampleCounter = 0;
 let rateWindowStartMs = performance.now();
 let measuredSps = 0;
@@ -79,6 +80,26 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
 
     case 'resetNoiseProfile': {
       pipeline?.resetNoiseProfile();
+      break;
+    }
+
+    case 'startIqRecord': {
+      if (!pipeline) return;
+      pipeline.startIqRecording(msg.maxDurationSec ?? 5);
+      const st = pipeline.iqRecordingStatus;
+      lastRecStatusPostMs = performance.now();
+      postOutbound({ type: 'iqRecordingStatus', ...st });
+      break;
+    }
+
+    case 'stopIqRecord': {
+      if (!pipeline) return;
+      const rec = pipeline.stopIqRecording();
+      const st = pipeline.iqRecordingStatus;
+      postOutbound({ type: 'iqRecordingStatus', ...st });
+      if (rec) {
+        postOutbound({ type: 'iqRecordingReady', recording: rec }, [rec.samplesI16.buffer]);
+      }
       break;
     }
 
@@ -157,6 +178,16 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
           type: 'ismBursts',
           bursts: result.ismBursts,
         });
+      }
+
+      if (result.completedRecording) {
+        const rec = result.completedRecording;
+        const st = pipeline.iqRecordingStatus;
+        postOutbound({ type: 'iqRecordingStatus', ...st });
+        postOutbound({ type: 'iqRecordingReady', recording: rec }, [rec.samplesI16.buffer]);
+      } else if (pipeline.iqRecordingStatus.recording && now - lastRecStatusPostMs >= 100) {
+        lastRecStatusPostMs = now;
+        postOutbound({ type: 'iqRecordingStatus', ...pipeline.iqRecordingStatus });
       }
 
       if (now - lastTelemetryPostMs >= TELEMETRY_MIN_INTERVAL_MS) {

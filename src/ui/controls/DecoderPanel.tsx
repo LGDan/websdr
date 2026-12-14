@@ -479,7 +479,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             Decodes <strong>Fine Offset / Ecowitt WH2</strong> (CRC-8),{' '}
             <strong>Nexus / Rubicson / Auriol</strong> weather sensors,{' '}
             <strong>EV1527 / PT2262</strong> doorbells &amp; fobs, plus a generic OOK pulse/hex
-            analyzer across a 120 kHz passband around your VFO.
+            analyzer across your <strong>{(ismConfig.bandwidthHz / 1000).toFixed(0)} kHz</strong>{' '}
+            ISM passband (drag waterfall edges or BW slider to narrow out interferers).
           </p>
         </>
       ) : (

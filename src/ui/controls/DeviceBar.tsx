@@ -12,11 +12,14 @@ interface DeviceBarProps {
   aircraftCount: number;
   sampleRateHz: number;
   telemetry: DspTelemetry;
+  iqRecording: boolean;
+  iqRecordElapsedSec: number;
   errorMessage: string | null;
   onConnectWebUsb: () => void;
   onConnectSynthetic: () => void;
   onDisconnect: () => void;
   onToggleDemodPlay: () => void;
+  onToggleIqRecord: () => void;
   onChangeViewMode: (mode: MainViewMode) => void;
   onChangeSampleRate: (rateHz: number) => void;
 }
@@ -35,11 +38,14 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   aircraftCount,
   sampleRateHz,
   telemetry,
+  iqRecording,
+  iqRecordElapsedSec,
   errorMessage,
   onConnectWebUsb,
   onConnectSynthetic,
   onDisconnect,
   onToggleDemodPlay,
+  onToggleIqRecord,
   onChangeViewMode,
   onChangeSampleRate,
 }) => {
@@ -90,6 +96,13 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
               title="Play or stop audio demodulation independently of the waterfall"
             >
               {demodPlaying ? '■ Stop Audio' : '▶ Play Audio'}
+            </button>
+            <button
+              className={`btn ${iqRecording ? 'btn-rec-active' : 'btn-secondary'}`}
+              onClick={onToggleIqRecord}
+              title="Record up to 5s of 256 kSPS complex baseband I/Q around your current VFO and export as standard 16-bit Stereo I/Q WAV"
+            >
+              {iqRecording ? `■ Save IQ (${iqRecordElapsedSec.toFixed(1)}s)` : '● Rec IQ'}
             </button>
           </>
         )}

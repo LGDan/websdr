@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { dissectIsmBurst } from '../src/decoders/ism/ismDissector';
+import { BasebandIqRecorder, encodeIqWav } from '../src/dsp/iqRecorder';
 import {
   computeFineOffsetCrc8,
   encodeEv1527FobPulses,
@@ -173,5 +174,46 @@ describe('433/868 MHz ISM OOK Pulse Slicer & Sensor Dissectors', () => {
       true,
     );
     expect(satPkt).toBeNull();
+  });
+
+  it('records channelized baseband IQ around VFO and encodes valid 16-bit Stereo I/Q WAV', () => {
+    const rec = new BasebandIqRecorder();
+    rec.start({
+      centerFreqHz: 433_800_000,
+      vfoOffsetHz: 220_000, // 434.020 MHz
+      inputSampleRateHz: 1_024_000,
+      maxDurationSec: 0.5,
+    });
+
+    // Generate 10 ms of complex tone at +220 kHz (right on VFO)
+    const numComplex = 10_240;
+    const iq = new Float32Array(numComplex * 2);
+    for (let n = 0; n < numComplex; n++) {
+      const ph = (2 * Math.PI * 220_000 * n) / 1_024_000;
+      iq[n * 2] = 0.6 * Math.cos(ph);
+      iq[n * 2 + 1] = 0.6 * Math.sin(ph);
+    }
+
+    expect(rec.feed(iq, numComplex)).toBeNull();
+    expect(rec.isRecording).toBe(true);
+    const payload = rec.stop();
+    expect(payload).not.toBeNull();
+    expect(payload!.tunedFreqHz).toBe(434_020_000);
+    expect(payload!.sampleRateHz).toBe(256_000);
+    expect(payload!.samplesI16.length).toBeGreaterThan(4000);
+
+    const wav = encodeIqWav(payload!);
+    const dv = new DataView(wav);
+    const ascii = (off: number, len: number) =>
+      String.fromCharCode(...new Uint8Array(wav, off, len));
+    expect(ascii(0, 4)).toBe('RIFF');
+    expect(ascii(8, 4)).toBe('WAVE');
+    expect(ascii(12, 4)).toBe('fmt ');
+    expect(dv.getUint16(20, true)).toBe(1); // PCM
+    expect(dv.getUint16(22, true)).toBe(2); // Stereo (I/Q)
+    expect(dv.getUint32(24, true)).toBe(256_000);
+    expect(dv.getUint16(34, true)).toBe(16); // 16-bit
+    expect(ascii(36, 4)).toBe('data');
+    expect(dv.getUint32(40, true)).toBe(payload!.samplesI16.byteLength);
   });
 });

@@ -34,4 +34,5 @@ coverage/
 *.cf32
 *.cs16
 *.iq
+*.wav
 lora-burst-*.json

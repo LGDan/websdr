@@ -5,12 +5,15 @@ import type {
   IsmPulseBurst,
 } from '../decoders/types';
 import type { DspTelemetry, RnnoiseStatus } from '../types/sdr';
+import type { IqRecordingPayload } from './iqRecorder';
 import type { DspPipelineConfig } from './pipeline';
 
 export type DspWorkerInbound =
   | { type: 'init'; config: DspPipelineConfig }
   | { type: 'config'; partial: Partial<DspPipelineConfig> }
   | { type: 'iq'; buffer: ArrayBuffer }
+  | { type: 'startIqRecord'; maxDurationSec?: number }
+  | { type: 'stopIqRecord' }
   | { type: 'resetNoiseProfile' }
   | { type: 'reset' };
 
@@ -21,5 +24,13 @@ export type DspWorkerOutbound =
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
+  | {
+      type: 'iqRecordingStatus';
+      recording: boolean;
+      elapsedSec: number;
+      maxDurationSec: number;
+      sampleRateHz: number;
+    }
+  | { type: 'iqRecordingReady'; recording: IqRecordingPayload }
   | { type: 'telemetry'; telemetry: DspTelemetry }
   | { type: 'rnnoiseStatus'; status: RnnoiseStatus; error?: string };

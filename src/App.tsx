@@ -20,6 +20,7 @@ import type {
   LoraSpreadFactor,
 } from './decoders/types';
 import { defaultDemodulatorRegistry } from './dsp/demodulators/registry';
+import { encodeIqWav } from './dsp/iqRecorder';
 import type { DspWorkerInbound, DspWorkerOutbound } from './dsp/protocol';
 import type { IQSource } from './sdr/iqSource';
 import {
@@ -141,6 +142,7 @@ const INITIAL_ACARS_CONFIG: AcarsDecoderConfig = {
 
 const INITIAL_ISM_CONFIG: IsmDecoderConfig = {
   enabled: false,
+  bandwidthHz: 120_000,
   thresholdDb: 11,
   includeUnknown: true,
 };
@@ -225,6 +227,8 @@ export const App: React.FC = () => {
   const [clearSignal, setClearSignal] = useState(0);
   const [rnnoiseStatus, setRnnoiseStatus] = useState<RnnoiseStatus>('idle');
   const [rnnoiseError, setRnnoiseError] = useState<string | null>(null);
+  const [iqRecording, setIqRecording] = useState(false);
+  const [iqRecordElapsedSec, setIqRecordElapsedSec] = useState(0);
 
   // Auto-Monitor / multi-channel scanner state
   const [monitorChannels, setMonitorChannels] = useState<MonitorChannel[]>(initialMonitor.channels);
@@ -291,6 +295,49 @@ export const App: React.FC = () => {
     () => defaultDemodulatorRegistry.getMetadata(radio.mode),
     [radio.mode],
   );
+
+  // Unified bandwidth control shared by SpectrumWaterfall AND FrequencyPanel so dragging
+  // either the waterfall edges or the BW slider always moves both & updates the active DSP tap.
+  const activeBandwidthKind: 'lora' | 'ism' | 'vfo' =
+    activeTab === 'decoders' && loraConfig.enabled
+      ? 'lora'
+      : activeTab === 'decoders' && ismConfig.enabled
+        ? 'ism'
+        : 'vfo';
+
+  const effectiveBandwidthHz =
+    activeBandwidthKind === 'lora'
+      ? loraConfig.bandwidthHz
+      : activeBandwidthKind === 'ism'
+        ? ismConfig.bandwidthHz
+        : radio.bandwidthHz;
+
+  const effectiveModeMeta = useMemo(() => {
+    if (activeBandwidthKind === 'ism') {
+      return {
+        ...activeModeMeta,
+        sideband: 'symmetric' as const,
+        minBandwidthHz: 10_000,
+        maxBandwidthHz: 200_000,
+      };
+    }
+    if (activeBandwidthKind === 'lora') {
+      return {
+        ...activeModeMeta,
+        sideband: 'symmetric' as const,
+        minBandwidthHz: 125_000,
+        maxBandwidthHz: 250_000,
+      };
+    }
+    return activeModeMeta;
+  }, [activeBandwidthKind, activeModeMeta]);
+
+  const bandwidthLabel =
+    activeBandwidthKind === 'ism'
+      ? 'ISM BW'
+      : activeBandwidthKind === 'lora'
+        ? 'LoRa BW'
+        : 'BW';
 
   const postToWorker = useCallback((msg: DspWorkerInbound, transfer?: Transferable[]) => {
     const w = workerRef.current;
@@ -435,6 +482,20 @@ export const App: React.FC = () => {
           type: 'ismBursts',
           bursts: msg.bursts,
         } satisfies DecoderWorkerInbound);
+      } else if (msg.type === 'iqRecordingStatus') {
+        setIqRecording(msg.recording);
+        setIqRecordElapsedSec(msg.elapsedSec);
+      } else if (msg.type === 'iqRecordingReady') {
+        const rec = msg.recording;
+        const wavBuf = encodeIqWav(rec);
+        const blob = new Blob([wavBuf], { type: 'audio/wav' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const freqMhz = (rec.tunedFreqHz / 1_000_000).toFixed(3);
+        a.href = url;
+        a.download = `websdr-iq-${freqMhz}MHz-${rec.sampleRateHz}Hz.wav`;
+        a.click();
+        URL.revokeObjectURL(url);
       } else if (msg.type === 'telemetry') {
         setTelemetry(msg.telemetry);
       } else if (msg.type === 'rnnoiseStatus') {
@@ -483,6 +544,7 @@ export const App: React.FC = () => {
         acarsDecoderEnabled: ac.enabled,
         acarsChannelsHz: ac.channelsHz,
         ismDecoderEnabled: ism.enabled,
+        ismBandwidthHz: ism.bandwidthHz,
         ismThresholdDb: ism.thresholdDb,
       },
     } satisfies DspWorkerInbound);
@@ -507,9 +569,21 @@ export const App: React.FC = () => {
     }
     audioRef.current?.clearBuffer();
     setDeviceInfo(null);
+    setIqRecording(false);
+    setIqRecordElapsedSec(0);
     setTelemetry((prev) => ({ ...prev, samplesPerSecond: 0 }));
     postToWorker({ type: 'reset' });
   }, [postToWorker]);
+
+  const handleToggleIqRecord = useCallback(() => {
+    if (iqRecording) {
+      postToWorker({ type: 'stopIqRecord' });
+    } else {
+      setIqRecording(true);
+      setIqRecordElapsedSec(0);
+      postToWorker({ type: 'startIqRecord', maxDurationSec: 5 });
+    }
+  }, [iqRecording, postToWorker]);
 
   // Auto-handle physical USB unplug events
   useEffect(() => {
@@ -1217,6 +1291,7 @@ export const App: React.FC = () => {
           type: 'config',
           partial: {
             ismDecoderEnabled: next.enabled,
+            ismBandwidthHz: next.bandwidthHz,
             ismThresholdDb: next.thresholdDb,
           },
         });
@@ -1261,7 +1336,7 @@ export const App: React.FC = () => {
           vfoOffsetHz,
           sampleRateHz: actualRate,
           mode: 'AM',
-          bandwidthHz: 120_000,
+          bandwidthHz: 10_000,
           demodPlaying: false,
         }));
         setLoraConfig((prev) => ({ ...prev, enabled: false }));
@@ -1283,12 +1358,13 @@ export const App: React.FC = () => {
             vfoOffsetHz,
             sampleRateHz: actualRate,
             mode: 'AM',
-            bandwidthHz: 120_000,
+            bandwidthHz: 10_000,
             demodPlaying: false,
             loraDecoderEnabled: false,
             adsbDecoderEnabled: false,
             acarsDecoderEnabled: false,
             ismDecoderEnabled: true,
+            ismBandwidthHz: nextIsm.bandwidthHz,
             ismThresholdDb: nextIsm.thresholdDb,
           },
         });
@@ -1521,11 +1597,14 @@ export const App: React.FC = () => {
         aircraftCount={adsbAircraft.length}
         sampleRateHz={radio.sampleRateHz}
         telemetry={telemetry}
+        iqRecording={iqRecording}
+        iqRecordElapsedSec={iqRecordElapsedSec}
         errorMessage={errorMessage}
         onConnectWebUsb={() => void handleConnectWebUsb()}
         onConnectSynthetic={() => void handleConnectSynthetic()}
         onDisconnect={() => void disconnectCurrent()}
         onToggleDemodPlay={() => void handleToggleDemodPlay()}
+        onToggleIqRecord={handleToggleIqRecord}
         onChangeViewMode={setViewMode}
         onChangeSampleRate={(rate) => void handleChangeSampleRate(rate)}
       />
@@ -1549,14 +1628,8 @@ export const App: React.FC = () => {
                 centerFreqHz={radio.centerFreqHz}
                 vfoOffsetHz={radio.vfoOffsetHz}
                 sampleRateHz={radio.sampleRateHz}
-                bandwidthHz={
-                  loraConfig.enabled && activeTab === 'decoders'
-                    ? loraConfig.bandwidthHz
-                    : ismConfig.enabled && activeTab === 'decoders'
-                      ? 120_000
-                      : radio.bandwidthHz
-                }
-                modeMeta={activeModeMeta}
+                bandwidthHz={effectiveBandwidthHz}
+                modeMeta={effectiveModeMeta}
                 display={display}
                 monitorChannels={monitorChannels}
                 monitorConfig={monitorConfig}
@@ -1566,7 +1639,20 @@ export const App: React.FC = () => {
                 spectrumVersionRef={spectrumVersionRef}
                 clearSignal={clearSignal}
                 onTuneVfoOffset={handleTuneVfoOffset}
-                onChangeBandwidth={handleChangeBandwidth}
+                onChangeBandwidth={(bw) => {
+                  if (activeBandwidthKind === 'ism') {
+                    handleUpdateIsmConfig({
+                      bandwidthHz: Math.max(10_000, Math.min(200_000, Math.round(bw / 1000) * 1000)),
+                    });
+                  } else if (activeBandwidthKind === 'lora') {
+                    handleUpdateLoraConfig({
+                      profile: 'custom',
+                      bandwidthHz: bw >= 187_500 ? 250_000 : 125_000,
+                    });
+                  } else {
+                    handleChangeBandwidth(bw);
+                  }
+                }}
                 onChangeZoomPan={handleChangeZoomPan}
                 onAddMonitorAtFreq={handleAddMonitorAtFreq}
               />
@@ -1604,15 +1690,29 @@ export const App: React.FC = () => {
             vfoOffsetHz={radio.vfoOffsetHz}
             mode={radio.mode}
             modes={allModes}
-            activeModeMeta={activeModeMeta}
-            bandwidthHz={radio.bandwidthHz}
+            activeModeMeta={effectiveModeMeta}
+            bandwidthHz={effectiveBandwidthHz}
+            bandwidthLabel={bandwidthLabel}
             demodPlaying={radio.demodPlaying}
             volume={radio.volume}
             muted={radio.muted}
             onSetTunedFrequency={(f) => void handleSetTunedFrequency(f)}
             onRecenter={() => void handleRecenter()}
             onSelectMode={handleSelectMode}
-            onChangeBandwidth={handleChangeBandwidth}
+            onChangeBandwidth={(bw) => {
+              if (activeBandwidthKind === 'ism') {
+                handleUpdateIsmConfig({
+                  bandwidthHz: Math.max(10_000, Math.min(200_000, Math.round(bw / 1000) * 1000)),
+                });
+              } else if (activeBandwidthKind === 'lora') {
+                handleUpdateLoraConfig({
+                  profile: 'custom',
+                  bandwidthHz: bw >= 187_500 ? 250_000 : 125_000,
+                });
+              } else {
+                handleChangeBandwidth(bw);
+              }
+            }}
             onToggleDemodPlay={() => void handleToggleDemodPlay()}
             onChangeVolume={handleChangeVolume}
             onToggleMute={handleToggleMute}

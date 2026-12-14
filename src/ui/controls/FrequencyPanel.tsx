@@ -8,6 +8,7 @@ interface FrequencyPanelProps {
   modes: DemodulatorMetadata[];
   activeModeMeta: DemodulatorMetadata;
   bandwidthHz: number;
+  bandwidthLabel?: string;
   demodPlaying: boolean;
   volume: number;
   muted: boolean;
@@ -44,6 +45,7 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
   modes,
   activeModeMeta,
   bandwidthHz,
+  bandwidthLabel = 'BW',
   demodPlaying,
   volume,
   muted,
@@ -151,7 +153,7 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
       <div className="slider-field">
         <div className="field-label-row">
           <span>
-            BW <strong className="mono">{formatBandwidth(bandwidthHz)}</strong>
+            {bandwidthLabel} <strong className="mono">{formatBandwidth(bandwidthHz)}</strong>
           </span>
           <span className="mono">
             VFO {vfoOffsetHz >= 0 ? '+' : ''}
@@ -163,39 +165,58 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
           min={activeModeMeta.minBandwidthHz}
           max={activeModeMeta.maxBandwidthHz}
           step={activeModeMeta.maxBandwidthHz > 50_000 ? 1_000 : 100}
-          value={bandwidthHz}
+          value={Math.max(
+            activeModeMeta.minBandwidthHz,
+            Math.min(activeModeMeta.maxBandwidthHz, bandwidthHz),
+          )}
           onChange={(e) => onChangeBandwidth(Number(e.target.value))}
         />
       </div>
 
       {/* Always-accessible inline Audio Play/Stop & Volume bar */}
-      <div className="inline-audio-bar">
+      <div className={`inline-audio-bar ${!demodPlaying ? 'is-stopped' : ''}`}>
         <button
-          className={`btn-tiny ${demodPlaying ? 'btn-stop' : 'btn-play'}`}
+          className={`audio-play-btn ${demodPlaying ? 'playing' : 'stopped'}`}
           onClick={onToggleDemodPlay}
           title={demodPlaying ? 'Stop audio demodulation' : 'Start audio demodulation'}
         >
-          {demodPlaying ? '■' : '▶'}
+          <span className="audio-play-icon" aria-hidden="true">
+            {demodPlaying ? '■' : '▶'}
+          </span>
+          <span>{demodPlaying ? 'Stop' : 'Play'}</span>
         </button>
         <button
-          className={`btn-tiny ${muted ? 'btn-warn' : ''}`}
+          className={`audio-mute-btn ${muted ? 'muted' : ''}`}
           onClick={onToggleMute}
           disabled={!demodPlaying}
+          title={muted ? 'Unmute speaker' : 'Mute speaker'}
+          aria-label={muted ? 'Unmute speaker' : 'Mute speaker'}
         >
-          {muted ? 'Muted' : 'Vol'}
+          {muted || volume === 0 ? (
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2.5 6H5L8.5 3v10L5 10H2.5z" fill="currentColor" />
+              <path d="M11 5.5l3.5 5M14.5 5.5L11 10.5" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2.5 6H5L8.5 3v10L5 10H2.5z" fill="currentColor" />
+              <path d="M11 5.5a3.5 3.5 0 0 1 0 5M13 3.5a6.2 6.2 0 0 1 0 9" />
+            </svg>
+          )}
         </button>
         <input
+          className="audio-vol-slider"
           type="range"
           min={0}
           max={1}
           step={0.01}
           disabled={!demodPlaying}
-          value={volume}
+          value={muted ? 0 : volume}
           onChange={(e) => onChangeVolume(Number(e.target.value))}
           aria-label="Audio volume"
         />
         <span className="mono vol-pct">
-          {!demodPlaying ? 'OFF' : muted ? '0%' : `${Math.round(volume * 100)}%`}
+          {!demodPlaying ? 'OFF' : muted ? 'MUTE' : `${Math.round(volume * 100)}%`}
         </span>
       </div>
     </section>

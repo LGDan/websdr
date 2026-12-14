@@ -34,6 +34,7 @@ export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora';
 
 export interface IsmDecoderConfig {
   enabled: boolean;
+  bandwidthHz: number;
   thresholdDb: number;
   includeUnknown: boolean;
 }

@@ -36,7 +36,8 @@ let loraConfig: LoraDecoderConfig = {
 
 let ismConfig: IsmDecoderConfig = {
   enabled: false,
-  thresholdDb: 9,
+  bandwidthHz: 120_000,
+  thresholdDb: 11,
   includeUnknown: true,
 };
 
