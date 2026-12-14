@@ -30,7 +30,93 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'mpt1327' | 'pager' | 'sstv' | 'lrpt';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'aprs' | 'tpms' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'mpt1327' | 'pager' | 'sstv' | 'lrpt';
+
+export interface AprsDecoderConfig {
+  enabled: boolean;
+}
+
+export interface AprsRawFrame {
+  timestampMs: number;
+  freqHz: number;
+  snrDb: number;
+  cfoHz: number;
+  /** CRC-16 verified raw AX.25 frame bytes (excluding 0x7E flags and trailing 2-byte FCS). */
+  ax25Bytes: Uint8Array;
+}
+
+export interface AprsSeenStation {
+  callsign: string;
+  symbolName: string;
+  symbolCode: string;
+  kind: 'position' | 'weather' | 'message' | 'status' | 'telemetry' | 'beacon';
+  lat: number | null;
+  lon: number | null;
+  speedKt: number | null;
+  courseDeg: number | null;
+  altitudeFt: number | null;
+  weatherSummary: string | null;
+  lastPath: string;
+  lastSummary: string;
+  packetsCount: number;
+  lastSeenMs: number;
+}
+
+export interface AprsMessageEntry {
+  id: string;
+  timestampMs: number;
+  from: string;
+  to: string;
+  text: string;
+  msgNo: string | null;
+}
+
+export interface AprsLiveState {
+  packetsDecoded: number;
+  positionCount: number;
+  weatherCount: number;
+  messageCount: number;
+  stations: AprsSeenStation[];
+  recentMessages: AprsMessageEntry[];
+}
+
+export interface TpmsDecoderConfig {
+  enabled: boolean;
+  unit: 'psi' | 'bar';
+  includeUnknown: boolean;
+}
+
+export interface TpmsRawBurst {
+  timestampMs: number;
+  freqHz: number;
+  snrDb: number;
+  cfoHz: number;
+  modulation: 'FSK' | 'OOK';
+  baudHz: number;
+  /** Decoded bit streams (Manchester, Diff-Manchester, and inverted variants) for OEM dissectors. */
+  bitStreams: Uint8Array[];
+}
+
+export interface TpmsSeenSensor {
+  sensorId: string; // Hex ID e.g. "1A2B3C4D"
+  protocol: string; // e.g. "Schrader FSK", "Toyota/Pacific", "Ford/Continental"
+  modulation: 'FSK' | 'OOK';
+  pressureKpa: number | null;
+  pressurePsi: number | null;
+  tempC: number | null;
+  batteryLow: boolean | null;
+  fastLeak: boolean | null;
+  moving: boolean | null;
+  snrDb: number;
+  hits: number;
+  lastSeenMs: number;
+}
+
+export interface TpmsLiveState {
+  burstsSeen: number;
+  packetsDecoded: number;
+  sensors: TpmsSeenSensor[];
+}
 
 export interface Mpt1327DecoderConfig {
   enabled: boolean;
@@ -605,6 +691,8 @@ export type DecodedProtocolKind =
   | 'adsb'
   | 'acars'
   | 'vdl2'
+  | 'aprs'
+  | 'tpms'
   | 'ism'
   | 'dmr'
   | 'tetra'

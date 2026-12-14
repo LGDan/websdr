@@ -2527,6 +2527,18 @@ input[type='number'] {
   color: #fcd34d;
 }
 
+.proto-pill.proto-aprs {
+  background: rgba(34, 197, 94, 0.22);
+  border-color: rgba(34, 197, 94, 0.5);
+  color: #86efac;
+}
+
+.proto-pill.proto-tpms {
+  background: rgba(244, 63, 94, 0.22);
+  border-color: rgba(244, 63, 94, 0.5);
+  color: #fda4af;
+}
+
 .vdl2-ch-chips {
   display: flex;
   flex-wrap: wrap;

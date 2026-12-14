@@ -7,6 +7,8 @@ import type {
   AcarsRawFrame,
   AdsbAircraftState,
   AdsbRawFrame,
+  AprsLiveState,
+  AprsRawFrame,
   BurstDiagnostic,
   DabAudioStatus,
   DabEnsembleState,
@@ -30,17 +32,22 @@ import type {
   PagerRawEvent,
   TetraLiveState,
   TetraRawBurst,
+  TpmsDecoderConfig,
+  TpmsLiveState,
+  TpmsRawBurst,
   Vdl2LiveState,
   Vdl2RawFrame,
 } from './types';
 
 export type DecoderWorkerInbound =
-  | { type: 'config'; lora: LoraDecoderConfig; ism?: IsmDecoderConfig }
+  | { type: 'config'; lora: LoraDecoderConfig; ism?: IsmDecoderConfig; tpms?: TpmsDecoderConfig }
   | { type: 'setRefPos'; pos: GeoPoint | null }
   | { type: 'burst'; burst: IqBurstCapture }
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'vdl2Frames'; frames: Vdl2RawFrame[]; activeChannelsHz?: number[] }
+  | { type: 'aprsFrames'; frames: AprsRawFrame[] }
+  | { type: 'tpmsBursts'; bursts: TpmsRawBurst[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
@@ -95,6 +102,8 @@ export type DecoderWorkerInbound =
   | { type: 'clearTetra' }
   | { type: 'clearMpt1327' }
   | { type: 'clearVdl2' }
+  | { type: 'clearAprs' }
+  | { type: 'clearTpms' }
   | { type: 'clearPager' }
   | { type: 'clearAdsb' }
   | {
@@ -105,6 +114,8 @@ export type DecoderWorkerInbound =
         | 'adsb'
         | 'acars'
         | 'vdl2'
+        | 'aprs'
+        | 'tpms'
         | 'ism'
         | 'dab'
         | 'dmr'
@@ -124,6 +135,8 @@ export type DecoderWorkerOutbound =
   | { type: 'tetraState'; state: TetraLiveState }
   | { type: 'mpt1327State'; state: Mpt1327LiveState }
   | { type: 'vdl2State'; state: Vdl2LiveState }
+  | { type: 'aprsState'; state: AprsLiveState }
+  | { type: 'tpmsState'; state: TpmsLiveState }
   | { type: 'pagerState'; state: PagerLiveState }
   | { type: 'sstvRows'; rows: SstvRowEvent[]; status: SstvStatusSnapshot }
   | { type: 'sstvStatus'; status: SstvStatusSnapshot }

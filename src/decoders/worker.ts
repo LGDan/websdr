@@ -57,6 +57,19 @@ import {
 } from './mpt1327/mpt1327Dissector';
 import { modulateMpt1327StreamIq, Mpt1327PhyScanner } from './mpt1327/mpt1327Phy';
 import {
+  AprsSessionTracker,
+  buildSyntheticAx25AprsFrame,
+} from './aprs/aprsDissector';
+import { AprsPhyScanner, modulateAprsPacketIq } from './aprs/aprsPhy';
+import {
+  buildSyntheticFordTpmsBits,
+  buildSyntheticSchraderFskBits,
+  buildSyntheticSchraderOokBits,
+  buildSyntheticToyotaTpmsBits,
+  TpmsSessionTracker,
+} from './tpms/tpmsDissector';
+import { modulateTpmsBurstIq, TpmsPhyScanner } from './tpms/tpmsPhy';
+import {
   buildSyntheticVdl2AcarsAvlc,
   buildSyntheticVdl2XidAvlc,
   Vdl2SessionTracker,
@@ -68,6 +81,7 @@ import type {
   IqBurstCapture,
   IsmDecoderConfig,
   LoraDecoderConfig,
+  TpmsDecoderConfig,
 } from './types';
 
 const workerSelf = self as unknown as DedicatedWorkerGlobalScope;
@@ -80,6 +94,8 @@ const dmrTracker = new DmrSessionTracker();
 const tetraTracker = new TetraSessionTracker();
 const mpt1327Tracker = new Mpt1327SessionTracker();
 const vdl2Tracker = new Vdl2SessionTracker();
+const aprsTracker = new AprsSessionTracker();
+const tpmsTracker = new TpmsSessionTracker();
 const pagerTracker = new PagerSessionTracker();
 let lastTetraStatePostMs = 0;
 let lastMpt1327StatePostMs = 0;
@@ -116,6 +132,12 @@ let ismConfig: IsmDecoderConfig = {
   bandwidthHz: 120_000,
   thresholdDb: 11,
   includeUnknown: true,
+};
+
+let tpmsConfig: TpmsDecoderConfig = {
+  enabled: false,
+  unit: 'psi',
+  includeUnknown: false,
 };
 
 function postOut(msg: DecoderWorkerOutbound, transfer?: Transferable[]): void {
@@ -574,6 +596,9 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     if (msg.ism) {
       ismConfig = { ...msg.ism };
     }
+    if (msg.tpms) {
+      tpmsConfig = { ...msg.tpms };
+    }
     return;
   }
 
@@ -783,6 +808,44 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
   if (msg.type === 'clearVdl2') {
     vdl2Tracker.reset();
     postOut({ type: 'vdl2State', state: vdl2Tracker.getLiveState() });
+    return;
+  }
+
+  if (msg.type === 'aprsFrames') {
+    const packets: DecodedPacket[] = [];
+    for (const f of msg.frames) {
+      const pkt = aprsTracker.processFrame(f);
+      if (pkt) packets.push(pkt);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+      postOut({ type: 'aprsState', state: aprsTracker.getLiveState() });
+    }
+    return;
+  }
+
+  if (msg.type === 'clearAprs') {
+    aprsTracker.reset();
+    postOut({ type: 'aprsState', state: aprsTracker.getLiveState() });
+    return;
+  }
+
+  if (msg.type === 'tpmsBursts') {
+    const packets: DecodedPacket[] = [];
+    for (const b of msg.bursts) {
+      const pkt = tpmsTracker.processBurst(b, tpmsConfig.includeUnknown);
+      if (pkt) packets.push(pkt);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    postOut({ type: 'tpmsState', state: tpmsTracker.getLiveState() });
+    return;
+  }
+
+  if (msg.type === 'clearTpms') {
+    tpmsTracker.reset();
+    postOut({ type: 'tpmsState', state: tpmsTracker.getLiveState() });
     return;
   }
 
@@ -1098,6 +1161,112 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         postOut({ type: 'packets', packets });
       }
       postOut({ type: 'vdl2State', state: vdl2Tracker.getLiveState() });
+      return;
+    }
+    if (msg.kind === 'aprs') {
+      const f1 = buildSyntheticAx25AprsFrame({
+        src: 'M0SDR-9',
+        dst: 'APRS',
+        digis: ['WIDE1-1*', 'WIDE2-1'],
+        info: '!5128.42N/00018.65W>085/032/A=000120 WebSDR Mobile Test',
+      });
+      const f2 = buildSyntheticAx25AprsFrame({
+        src: 'MB7UWX',
+        dst: 'APRS',
+        digis: ['WIDE2-1*'],
+        info: '!5130.10N/00007.60W_240/008g014t058r000h68b10152',
+      });
+      const f3 = buildSyntheticAx25AprsFrame({
+        src: 'G4ABC-7',
+        dst: 'APRS',
+        digis: ['WIDE1-1*'],
+        info: ':M0SDR-9  :Good copy on 144.800 via WebSDR!{42',
+      });
+      const mod = modulateAprsPacketIq({
+        ax25Frames: [f1, f2, f3],
+        sampleRateHz: 32_000,
+        freqOffsetHz: -580,
+        snrDb: 20,
+        preEmphasisTilt: 1.25,
+      });
+      const phy = new AprsPhyScanner(mod.sampleRateHz);
+      const rawFrames = phy.processBasebandIq(mod.iq, mod.iq.length >>> 1, 144_800_000);
+      const packets: DecodedPacket[] = [];
+      for (const f of rawFrames) {
+        const pkt = aprsTracker.processFrame(f);
+        if (pkt) packets.push(pkt);
+      }
+      if (packets.length > 0) {
+        postOut({ type: 'packets', packets });
+      }
+      postOut({ type: 'aprsState', state: aprsTracker.getLiveState() });
+      return;
+    }
+    if (msg.kind === 'tpms') {
+      const testCases = [
+        modulateTpmsBurstIq({
+          bits: buildSyntheticSchraderFskBits({
+            sensorId32: 0x1a2b3c4d,
+            pressureKpa: 235,
+            tempC: 24,
+            moving: true,
+          }),
+          modulation: 'FSK',
+          baudHz: 10_000,
+          freqOffsetHz: 12_000,
+          snrDb: 22,
+        }),
+        modulateTpmsBurstIq({
+          bits: buildSyntheticToyotaTpmsBits({
+            sensorId32: 0x5f88012c,
+            pressurePsi: 33.5,
+            tempC: 21,
+          }),
+          modulation: 'FSK',
+          encoding: 'diff_manchester',
+          baudHz: 10_000,
+          freqOffsetHz: -14_000,
+          snrDb: 22,
+        }),
+        modulateTpmsBurstIq({
+          bits: buildSyntheticFordTpmsBits({
+            sensorId32: 0x09c417a2,
+            pressurePsi: 35.0,
+            tempC: 19,
+          }),
+          modulation: 'FSK',
+          baudHz: 19_200,
+          freqOffsetHz: 6_000,
+          snrDb: 22,
+        }),
+        modulateTpmsBurstIq({
+          bits: buildSyntheticSchraderOokBits({
+            sensorId24: 0x84c219,
+            pressureKpa: 220,
+            tempC: 22,
+          }),
+          modulation: 'OOK',
+          baudHz: 8_192,
+          freqOffsetHz: -8_000,
+          snrDb: 22,
+        }),
+      ];
+      const phy = new TpmsPhyScanner(256_000);
+      const packets: DecodedPacket[] = [];
+      const now = Date.now();
+      for (let i = 0; i < testCases.length; i++) {
+        phy.reset();
+        const m = testCases[i];
+        const bursts = phy.processBasebandIq(m.iq, m.iq.length >>> 1, 433_920_000, now + i * 80);
+        for (const b of bursts) {
+          const pkt = tpmsTracker.processBurst(b, tpmsConfig.includeUnknown);
+          if (pkt) packets.push(pkt);
+        }
+      }
+      if (packets.length > 0) {
+        postOut({ type: 'packets', packets });
+      }
+      postOut({ type: 'tpmsState', state: tpmsTracker.getLiveState() });
       return;
     }
     if (msg.kind === 'ism') {

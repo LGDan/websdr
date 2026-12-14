@@ -22,6 +22,8 @@ import type {
   AcarsRegionPresetId,
   ActiveDecoderId,
   AdsbDecoderConfig,
+  AprsDecoderConfig,
+  AprsLiveState,
   DabAudioStatus,
   DabDecoderConfig,
   DabEnsembleState,
@@ -42,15 +44,19 @@ import type {
   SstvDecoderConfig,
   TetraDecoderConfig,
   TetraLiveState,
+  TpmsDecoderConfig,
+  TpmsLiveState,
   Vdl2DecoderConfig,
   Vdl2LiveState,
   Vdl2RegionPresetId,
 } from '../../decoders/types';
 import type { DemodulationMode } from '../../types/sdr';
+import { AprsPanel } from './AprsPanel';
 import { LrptPanel } from './LrptPanel';
 import { Mpt1327Panel } from './Mpt1327Panel';
 import { SstvPanel, type SstvGalleryItem } from './SstvPanel';
 import { TetraPanel } from './TetraPanel';
+import { TpmsPanel } from './TpmsPanel';
 import { Vdl2Panel } from './Vdl2Panel';
 
 interface DecoderPanelProps {
@@ -64,6 +70,10 @@ interface DecoderPanelProps {
   acarsConfig: AcarsDecoderConfig;
   vdl2Config: Vdl2DecoderConfig;
   vdl2State: Vdl2LiveState | null;
+  aprsConfig: AprsDecoderConfig;
+  aprsState: AprsLiveState | null;
+  tpmsConfig: TpmsDecoderConfig;
+  tpmsState: TpmsLiveState | null;
   ismConfig: IsmDecoderConfig;
   dabConfig: DabDecoderConfig;
   dabEnsemble: DabEnsembleState | null;
@@ -93,6 +103,8 @@ interface DecoderPanelProps {
   adsbFramesDecoded: number;
   acarsMessagesDecoded: number;
   vdl2FramesDecoded: number;
+  aprsPacketsDecoded: number;
+  tpmsPacketsDecoded: number;
   ismPacketsDecoded: number;
   dmrPacketsDecoded: number;
   tetraPacketsDecoded: number;
@@ -108,6 +120,12 @@ interface DecoderPanelProps {
   onUpdateVdl2Config: (partial: Partial<Vdl2DecoderConfig>) => void;
   onTuneVdl2Preset: (region: Exclude<Vdl2RegionPresetId, 'vfo'>) => void;
   onClearVdl2: () => void;
+  onUpdateAprsConfig: (partial: Partial<AprsDecoderConfig>) => void;
+  onTuneAprsFreq: (freqHz?: number) => void;
+  onClearAprs: () => void;
+  onUpdateTpmsConfig: (partial: Partial<TpmsDecoderConfig>) => void;
+  onTuneTpmsFreq: (freqHz?: number) => void;
+  onClearTpms: () => void;
   onUpdateIsmConfig: (partial: Partial<IsmDecoderConfig>) => void;
   onUpdateDabConfig: (partial: Partial<DabDecoderConfig>) => void;
   onUpdateDmrConfig: (partial: Partial<DmrDecoderConfig>) => void;
@@ -150,6 +168,8 @@ interface DecoderPanelProps {
       | 'adsb'
       | 'acars'
       | 'vdl2'
+      | 'aprs'
+      | 'tpms'
       | 'ism'
       | 'dab'
       | 'dmr'
@@ -179,6 +199,10 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   acarsConfig,
   vdl2Config,
   vdl2State,
+  aprsConfig,
+  aprsState,
+  tpmsConfig,
+  tpmsState,
   ismConfig,
   dabConfig,
   dabEnsemble,
@@ -208,6 +232,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   adsbFramesDecoded,
   acarsMessagesDecoded,
   vdl2FramesDecoded,
+  aprsPacketsDecoded,
+  tpmsPacketsDecoded,
   ismPacketsDecoded,
   dmrPacketsDecoded,
   tetraPacketsDecoded,
@@ -223,6 +249,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateVdl2Config,
   onTuneVdl2Preset,
   onClearVdl2,
+  onUpdateAprsConfig,
+  onTuneAprsFreq,
+  onClearAprs,
+  onUpdateTpmsConfig,
+  onTuneTpmsFreq,
+  onClearTpms,
   onUpdateIsmConfig,
   onUpdateDabConfig,
   onUpdateDmrConfig,
@@ -372,6 +404,18 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('vdl2')}
         >
           VDL2 {vdl2Config.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'aprs' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('aprs')}
+        >
+          APRS {aprsConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'tpms' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('tpms')}
+        >
+          TPMS {tpmsConfig.enabled ? '●' : ''}
         </button>
         <button
           className={`mode-btn ${activeDecoder === 'dmr' ? 'active' : ''}`}
@@ -917,6 +961,28 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onTuneVdl2Preset={onTuneVdl2Preset}
           onClearVdl2={onClearVdl2}
           onRunLoopback={() => onRunLoopback('vdl2')}
+        />
+      ) : activeDecoder === 'aprs' ? (
+        <AprsPanel
+          config={aprsConfig}
+          state={aprsState}
+          tunedFreqHz={centerFreqHz + vfoOffsetHz}
+          packetsDecoded={aprsPacketsDecoded}
+          onUpdateConfig={onUpdateAprsConfig}
+          onTuneAprsFreq={onTuneAprsFreq}
+          onClearAprs={onClearAprs}
+          onRunLoopback={() => onRunLoopback('aprs')}
+        />
+      ) : activeDecoder === 'tpms' ? (
+        <TpmsPanel
+          config={tpmsConfig}
+          state={tpmsState}
+          tunedFreqHz={centerFreqHz + vfoOffsetHz}
+          packetsDecoded={tpmsPacketsDecoded}
+          onUpdateConfig={onUpdateTpmsConfig}
+          onTuneTpmsFreq={onTuneTpmsFreq}
+          onClearTpms={onClearTpms}
+          onRunLoopback={() => onRunLoopback('tpms')}
         />
       ) : activeDecoder === 'dmr' ? (
         <>

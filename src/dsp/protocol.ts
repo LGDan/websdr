@@ -1,6 +1,7 @@
 import type {
   AcarsRawFrame,
   AdsbRawFrame,
+  AprsRawFrame,
   DabFicBlock,
   DabMscCif,
   DabTiiTransmitter,
@@ -10,6 +11,7 @@ import type {
   Mpt1327RawFrame,
   PagerRawEvent,
   TetraRawBurst,
+  TpmsRawBurst,
   Vdl2RawFrame,
 } from '../decoders/types';
 import type { DspTelemetry, RnnoiseStatus } from '../types/sdr';
@@ -33,6 +35,8 @@ export type DspWorkerOutbound =
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'vdl2Frames'; frames: Vdl2RawFrame[]; activeChannelsHz: number[] }
+  | { type: 'aprsFrames'; frames: AprsRawFrame[] }
+  | { type: 'tpmsBursts'; bursts: TpmsRawBurst[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }

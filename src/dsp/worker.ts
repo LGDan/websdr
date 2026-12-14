@@ -196,6 +196,23 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         );
       }
 
+      if (result.aprsFrames.length > 0) {
+        postOutbound(
+          {
+            type: 'aprsFrames',
+            frames: result.aprsFrames,
+          },
+          result.aprsFrames.map((f) => f.ax25Bytes.buffer),
+        );
+      }
+
+      if (result.tpmsBursts.length > 0) {
+        postOutbound({
+          type: 'tpmsBursts',
+          bursts: result.tpmsBursts,
+        });
+      }
+
       if (result.ismBursts.length > 0) {
         postOutbound({
           type: 'ismBursts',

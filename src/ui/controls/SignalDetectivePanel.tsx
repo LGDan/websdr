@@ -22,6 +22,8 @@ const DECODER_LABELS: Record<ActiveDecoderId, string> = {
   adsb: 'ADS-B',
   acars: 'ACARS',
   vdl2: 'VDL2',
+  aprs: 'APRS',
+  tpms: 'TPMS',
   dmr: 'DMR',
   tetra: 'TETRA',
   mpt1327: 'MPT-1327',

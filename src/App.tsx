@@ -11,6 +11,8 @@ import type {
   ActiveDecoderId,
   AdsbAircraftState,
   AdsbDecoderConfig,
+  AprsDecoderConfig,
+  AprsLiveState,
   BurstDiagnostic,
   DabAudioStatus,
   DabDecoderConfig,
@@ -36,6 +38,8 @@ import type {
   SstvDecoderConfig,
   TetraDecoderConfig,
   TetraLiveState,
+  TpmsDecoderConfig,
+  TpmsLiveState,
   Vdl2DecoderConfig,
   Vdl2LiveState,
   Vdl2RegionPresetId,
@@ -400,6 +404,14 @@ export const App: React.FC = () => {
   const [acarsConfig, setAcarsConfig] = useState<AcarsDecoderConfig>(INITIAL_ACARS_CONFIG);
   const [vdl2Config, setVdl2Config] = useState<Vdl2DecoderConfig>(INITIAL_VDL2_CONFIG);
   const [vdl2State, setVdl2State] = useState<Vdl2LiveState | null>(null);
+  const [aprsConfig, setAprsConfig] = useState<AprsDecoderConfig>({ enabled: false });
+  const [aprsState, setAprsState] = useState<AprsLiveState | null>(null);
+  const [tpmsConfig, setTpmsConfig] = useState<TpmsDecoderConfig>({
+    enabled: false,
+    unit: 'psi',
+    includeUnknown: false,
+  });
+  const [tpmsState, setTpmsState] = useState<TpmsLiveState | null>(null);
   const [ismConfig, setIsmConfig] = useState<IsmDecoderConfig>(INITIAL_ISM_CONFIG);
   const [dabConfig, setDabConfig] = useState<DabDecoderConfig>(INITIAL_DAB_CONFIG);
   const [dmrConfig, setDmrConfig] = useState<DmrDecoderConfig>({
@@ -478,6 +490,10 @@ export const App: React.FC = () => {
   vdl2ConfigRef.current = vdl2Config;
   const ismConfigRef = useRef(ismConfig);
   ismConfigRef.current = ismConfig;
+  const aprsConfigRef = useRef(aprsConfig);
+  aprsConfigRef.current = aprsConfig;
+  const tpmsConfigRef = useRef(tpmsConfig);
+  tpmsConfigRef.current = tpmsConfig;
   const dabConfigRef = useRef(dabConfig);
   dabConfigRef.current = dabConfig;
   const dmrConfigRef = useRef(dmrConfig);
@@ -875,6 +891,10 @@ export const App: React.FC = () => {
         setMpt1327State(msg.state);
       } else if (msg.type === 'vdl2State') {
         setVdl2State(msg.state);
+      } else if (msg.type === 'aprsState') {
+        setAprsState(msg.state);
+      } else if (msg.type === 'tpmsState') {
+        setTpmsState(msg.state);
       }
     };
 
@@ -882,6 +902,7 @@ export const App: React.FC = () => {
       type: 'config',
       lora: loraConfigRef.current,
       ism: ismConfigRef.current,
+      tpms: tpmsConfigRef.current,
     } satisfies DecoderWorkerInbound);
     if (rxPosRef.current) {
       decoderWorker.postMessage({
@@ -1012,6 +1033,19 @@ export const App: React.FC = () => {
           } satisfies DecoderWorkerInbound,
           msg.frames.map((f) => f.avlcBytes.buffer),
         );
+      } else if (msg.type === 'aprsFrames' && msg.frames.length > 0) {
+        decoderWorker.postMessage(
+          {
+            type: 'aprsFrames',
+            frames: msg.frames,
+          } satisfies DecoderWorkerInbound,
+          msg.frames.map((f) => f.ax25Bytes.buffer),
+        );
+      } else if (msg.type === 'tpmsBursts' && msg.bursts.length > 0) {
+        decoderWorker.postMessage({
+          type: 'tpmsBursts',
+          bursts: msg.bursts,
+        } satisfies DecoderWorkerInbound);
       } else if (msg.type === 'ismBursts' && msg.bursts.length > 0) {
         decoderWorker.postMessage({
           type: 'ismBursts',
@@ -1165,6 +1199,8 @@ export const App: React.FC = () => {
         acarsChannelsHz: ac.channelsHz,
         vdl2DecoderEnabled: vdl2ConfigRef.current.enabled,
         vdl2ChannelsHz: vdl2ConfigRef.current.channelsHz,
+        aprsDecoderEnabled: aprsConfigRef.current.enabled,
+        tpmsDecoderEnabled: tpmsConfigRef.current.enabled,
         ismDecoderEnabled: ism.enabled,
         ismBandwidthHz: ism.bandwidthHz,
         ismThresholdDb: ism.thresholdDb,
@@ -2320,6 +2356,8 @@ export const App: React.FC = () => {
         | 'adsb'
         | 'acars'
         | 'vdl2'
+        | 'aprs'
+        | 'tpms'
         | 'ism'
         | 'dab'
         | 'dmr'
@@ -2773,6 +2811,52 @@ export const App: React.FC = () => {
     postToDecoder({ type: 'clearMpt1327' });
   }, [postToDecoder]);
 
+  const handleUpdateAprsConfig = useCallback(
+    (partial: Partial<AprsDecoderConfig>) => {
+      setAprsConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: { aprsDecoderEnabled: next.enabled },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleClearAprs = useCallback(() => {
+    setAprsState(null);
+    postToDecoder({ type: 'clearAprs' });
+  }, [postToDecoder]);
+
+  const handleUpdateTpmsConfig = useCallback(
+    (partial: Partial<TpmsDecoderConfig>) => {
+      setTpmsConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: { tpmsDecoderEnabled: next.enabled },
+        });
+        postToDecoder({
+          type: 'config',
+          lora: loraConfigRef.current,
+          ism: ismConfigRef.current,
+          tpms: next,
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleClearTpms = useCallback(() => {
+    setTpmsState(null);
+    postToDecoder({ type: 'clearTpms' });
+  }, [postToDecoder]);
+
   const handleUpdateVdl2Config = useCallback(
     (partial: Partial<Vdl2DecoderConfig>) => {
       setVdl2Config((prev) => {
@@ -2934,6 +3018,97 @@ export const App: React.FC = () => {
         },
       });
       postToDecoder({ type: 'clearMpt1327' });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleTuneAprsFreq = useCallback(
+    async (freqHz?: number) => {
+      const targetFreq = freqHz ?? radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
+      setAprsConfig({ enabled: true });
+      setConsoleOpen(true);
+
+      const r = radioRef.current;
+      let nextCenter = r.centerFreqHz;
+      let nextVfo = Math.round(targetFreq - r.centerFreqHz);
+
+      const halfSpan = r.sampleRateHz * 0.42;
+      if (Math.abs(nextVfo) > halfSpan || Math.abs(nextVfo) < 20_000) {
+        nextCenter = Math.round(targetFreq - 150_000);
+        nextVfo = 150_000;
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(nextCenter);
+        }
+        setClearSignal((n) => n + 1);
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: nextCenter,
+        vfoOffsetHz: nextVfo,
+        mode: 'NFM',
+        bandwidthHz: 12_500,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          centerFreqHz: nextCenter,
+          vfoOffsetHz: nextVfo,
+          mode: 'NFM',
+          bandwidthHz: 12_500,
+          aprsDecoderEnabled: true,
+        },
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleTuneTpmsFreq = useCallback(
+    async (freqHz?: number) => {
+      const targetFreq = freqHz ?? radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
+      setTpmsConfig((prev) => {
+        const next = { ...prev, enabled: true };
+        postToDecoder({
+          type: 'config',
+          lora: loraConfigRef.current,
+          ism: ismConfigRef.current,
+          tpms: next,
+        });
+        return next;
+      });
+      setConsoleOpen(true);
+
+      const r = radioRef.current;
+      let nextCenter = r.centerFreqHz;
+      let nextVfo = Math.round(targetFreq - r.centerFreqHz);
+
+      const halfSpan = r.sampleRateHz * 0.42;
+      if (Math.abs(nextVfo) > halfSpan || Math.abs(nextVfo) < 40_000) {
+        nextCenter = Math.round(targetFreq - 180_000);
+        nextVfo = 180_000;
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(nextCenter);
+        }
+        setClearSignal((n) => n + 1);
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: nextCenter,
+        vfoOffsetHz: nextVfo,
+        mode: 'NFM',
+        bandwidthHz: 25_000,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          centerFreqHz: nextCenter,
+          vfoOffsetHz: nextVfo,
+          mode: 'NFM',
+          bandwidthHz: 25_000,
+          tpmsDecoderEnabled: true,
+        },
+      });
     },
     [postToDecoder, postToWorker],
   );
@@ -3534,6 +3709,8 @@ export const App: React.FC = () => {
               adsbEnabled={adsbConfig.enabled}
               acarsEnabled={acarsConfig.enabled}
               vdl2Enabled={vdl2Config.enabled}
+              aprsEnabled={aprsConfig.enabled}
+              tpmsEnabled={tpmsConfig.enabled}
               ismEnabled={ismConfig.enabled}
               dmrEnabled={dmrConfig.enabled}
               tetraEnabled={tetraConfig.enabled}
@@ -3550,12 +3727,16 @@ export const App: React.FC = () => {
                 setTetraState(null);
                 setMpt1327State(null);
                 setVdl2State(null);
+                setAprsState(null);
+                setTpmsState(null);
                 setPagerState(null);
                 postToDecoder({ type: 'clearAdsb' });
                 postToDecoder({ type: 'clearDmr' });
                 postToDecoder({ type: 'clearTetra' });
                 postToDecoder({ type: 'clearMpt1327' });
                 postToDecoder({ type: 'clearVdl2' });
+                postToDecoder({ type: 'clearAprs' });
+                postToDecoder({ type: 'clearTpms' });
                 postToDecoder({ type: 'clearPager' });
               }}
               onExportBurst={handleExportBurst}
@@ -3654,6 +3835,8 @@ export const App: React.FC = () => {
                 adsbConfig.enabled ||
                 acarsConfig.enabled ||
                 vdl2Config.enabled ||
+                aprsConfig.enabled ||
+                tpmsConfig.enabled ||
                 ismConfig.enabled ||
                 dabConfig.enabled ||
                 dmrConfig.enabled ||
@@ -3820,6 +4003,10 @@ export const App: React.FC = () => {
                 acarsConfig={acarsConfig}
                 vdl2Config={vdl2Config}
                 vdl2State={vdl2State}
+                aprsConfig={aprsConfig}
+                aprsState={aprsState}
+                tpmsConfig={tpmsConfig}
+                tpmsState={tpmsState}
                 ismConfig={ismConfig}
                 dabConfig={dabConfig}
                 dabEnsemble={dabEnsemble}
@@ -3851,6 +4038,8 @@ export const App: React.FC = () => {
                       p.protocol !== 'adsb' &&
                       p.protocol !== 'acars' &&
                       p.protocol !== 'vdl2' &&
+                      p.protocol !== 'aprs' &&
+                      p.protocol !== 'tpms' &&
                       p.protocol !== 'ism' &&
                       p.protocol !== 'dmr' &&
                       p.protocol !== 'tetra' &&
@@ -3869,6 +4058,12 @@ export const App: React.FC = () => {
                 }
                 vdl2FramesDecoded={
                   decodedPackets.filter((p) => p.protocol === 'vdl2').length
+                }
+                aprsPacketsDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'aprs').length
+                }
+                tpmsPacketsDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'tpms').length
                 }
                 ismPacketsDecoded={
                   decodedPackets.filter((p) => p.protocol === 'ism').length
@@ -3897,6 +4092,12 @@ export const App: React.FC = () => {
                 onUpdateVdl2Config={handleUpdateVdl2Config}
                 onTuneVdl2Preset={(r) => void handleTuneVdl2Preset(r)}
                 onClearVdl2={handleClearVdl2}
+                onUpdateAprsConfig={handleUpdateAprsConfig}
+                onTuneAprsFreq={(f) => void handleTuneAprsFreq(f)}
+                onClearAprs={handleClearAprs}
+                onUpdateTpmsConfig={handleUpdateTpmsConfig}
+                onTuneTpmsFreq={(f) => void handleTuneTpmsFreq(f)}
+                onClearTpms={handleClearTpms}
                 onUpdateIsmConfig={handleUpdateIsmConfig}
                 onUpdateDabConfig={handleUpdateDabConfig}
                 onUpdateDmrConfig={handleUpdateDmrConfig}
@@ -3984,6 +4185,8 @@ export const App: React.FC = () => {
                       else if (dec === 'lora') handleUpdateLoraConfig({ enabled: true });
                       else if (dec === 'acars') handleUpdateAcarsConfig({ enabled: true });
                       else if (dec === 'vdl2') handleUpdateVdl2Config({ enabled: true });
+                      else if (dec === 'aprs') void handleTuneAprsFreq();
+                      else if (dec === 'tpms') void handleTuneTpmsFreq();
                       else if (dec === 'adsb') handleUpdateAdsbConfig({ enabled: true });
                       else if (dec === 'dab') handleUpdateDabConfig({ enabled: true });
                     }}

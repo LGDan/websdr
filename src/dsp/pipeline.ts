@@ -1,5 +1,6 @@
 import { AcarsMultiChannelScanner } from '../decoders/acars/acarsPhy';
 import { AdsbPhyScanner } from '../decoders/adsb/adsbPhy';
+import { AprsPhyScanner } from '../decoders/aprs/aprsPhy';
 import { IqBurstDetector } from '../decoders/burstDetector';
 import {
   DabMode1OfdmPhy,
@@ -16,16 +17,19 @@ import {
 import { PagerPhyScanner } from '../decoders/pager/pagerPhy';
 import { Mpt1327PhyScanner } from '../decoders/mpt1327/mpt1327Phy';
 import { TetraPhyScanner } from '../decoders/tetra/tetraPhy';
+import { TpmsPhyScanner } from '../decoders/tpms/tpmsPhy';
 import { Vdl2MultiChannelScanner } from '../decoders/vdl2/vdl2Phy';
 import type {
   AcarsRawFrame,
   AdsbRawFrame,
+  AprsRawFrame,
   DmrRawBurst,
   IqBurstCapture,
   IsmPulseBurst,
   Mpt1327RawFrame,
   PagerRawEvent,
   TetraRawBurst,
+  TpmsRawBurst,
   Vdl2RawFrame,
 } from '../decoders/types';
 import type {
@@ -82,6 +86,8 @@ export interface DspPipelineConfig {
   acarsChannelsHz?: number[];
   vdl2DecoderEnabled?: boolean;
   vdl2ChannelsHz?: number[];
+  aprsDecoderEnabled?: boolean;
+  tpmsDecoderEnabled?: boolean;
   ismDecoderEnabled?: boolean;
   ismBandwidthHz?: number;
   ismThresholdDb?: number;
@@ -108,6 +114,8 @@ export interface DspProcessResult {
   acarsFrames: AcarsRawFrame[];
   vdl2Frames: Vdl2RawFrame[];
   vdl2ActiveChannelsHz: number[];
+  aprsFrames: AprsRawFrame[];
+  tpmsBursts: TpmsRawBurst[];
   ismBursts: IsmPulseBurst[];
   dmrBursts: DmrRawBurst[];
   tetraBursts: TetraRawBurst[];
@@ -161,6 +169,12 @@ export class DspPipeline {
   private adsbScanner = new AdsbPhyScanner();
   private acarsScanner = new AcarsMultiChannelScanner();
   private vdl2Scanner = new Vdl2MultiChannelScanner();
+  private aprsNco = new ComplexNco();
+  private aprsDecimator: ChannelDecimator;
+  private aprsScanner = new AprsPhyScanner();
+  private tpmsNco = new ComplexNco();
+  private tpmsDecimator: ChannelDecimator;
+  private tpmsScanner = new TpmsPhyScanner();
   private ismNco = new ComplexNco();
   private ismDecimator: ChannelDecimator;
   private ismSlicer = new IsmOokSlicer();
@@ -226,6 +240,8 @@ export class DspPipeline {
       this.config.loraBandwidthHz * 2,
       this.config.loraBandwidthHz,
     );
+    this.aprsDecimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 12_500);
+    this.tpmsDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 140_000);
     this.ismDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 120_000);
     this.dmrDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
     this.tetraDecimator = new ChannelDecimator(this.config.sampleRateHz, 72_000, 26_000);
@@ -327,6 +343,8 @@ export class DspPipeline {
       this.config.acarsChannelsHz !== prev.acarsChannelsHz ||
       this.config.vdl2DecoderEnabled !== prev.vdl2DecoderEnabled ||
       this.config.vdl2ChannelsHz !== prev.vdl2ChannelsHz ||
+      this.config.aprsDecoderEnabled !== prev.aprsDecoderEnabled ||
+      this.config.tpmsDecoderEnabled !== prev.tpmsDecoderEnabled ||
       this.config.ismDecoderEnabled !== prev.ismDecoderEnabled ||
       this.config.ismBandwidthHz !== prev.ismBandwidthHz ||
       this.config.ismThresholdDb !== prev.ismThresholdDb ||
@@ -362,6 +380,15 @@ export class DspPipeline {
         Math.abs(nextTunedHz - prevTunedHz) > 5_000
       ) {
         this.mpt1327Scanner.reset();
+      }
+      if (
+        this.config.aprsDecoderEnabled !== prev.aprsDecoderEnabled ||
+        Math.abs(nextTunedHz - prevTunedHz) > 5_000
+      ) {
+        this.aprsScanner.reset();
+      }
+      if (this.config.tpmsDecoderEnabled !== prev.tpmsDecoderEnabled) {
+        this.tpmsScanner.reset();
       }
       if (this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled) {
         this.pagerScanner.reset();
@@ -415,6 +442,12 @@ export class DspPipeline {
     this.adsbScanner.reset();
     this.acarsScanner.reset();
     this.vdl2Scanner.reset();
+    this.aprsNco.reset();
+    this.aprsDecimator.reset();
+    this.aprsScanner.reset();
+    this.tpmsNco.reset();
+    this.tpmsDecimator.reset();
+    this.tpmsScanner.reset();
     this.ismNco.reset();
     this.ismDecimator.reset();
     this.ismSlicer.reset();
@@ -551,6 +584,12 @@ export class DspPipeline {
           : [this.config.centerFreqHz + this.config.vfoOffsetHz];
       this.vdl2Scanner.configure(this.config.centerFreqHz, this.config.sampleRateHz, vChannels);
     }
+    this.aprsNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const aprsRate = this.aprsDecimator.configure(this.config.sampleRateHz, 32_000, 12_500);
+    this.aprsScanner.configure(aprsRate);
+    this.tpmsNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const tpmsRate = this.tpmsDecimator.configure(this.config.sampleRateHz, 256_000, 140_000);
+    this.tpmsScanner.configure(tpmsRate);
     this.ismNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const ismBw = Math.max(10_000, Math.min(200_000, this.config.ismBandwidthHz ?? 120_000));
     const ismRate = this.ismDecimator.configure(this.config.sampleRateHz, 256_000, ismBw);
@@ -598,6 +637,8 @@ export class DspPipeline {
         acarsFrames: [],
         vdl2Frames: [],
         vdl2ActiveChannelsHz: [],
+        aprsFrames: [],
+        tpmsBursts: [],
         ismBursts: [],
         dmrBursts: [],
         tetraBursts: [],
@@ -859,6 +900,50 @@ export class DspPipeline {
       }
     }
 
+    // 8d. APRS (1200 bps Bell 202 AFSK / AX.25) VFO scanner
+    let aprsFrames: AprsRawFrame[] = [];
+    if (this.config.aprsDecoderEnabled) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      this.aprsNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const aprsCount = this.aprsDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (aprsCount > 0) {
+        aprsFrames = this.aprsScanner.processBasebandIq(
+          this.decoderBasebandIq,
+          aprsCount,
+          this.config.centerFreqHz + this.config.vfoOffsetHz,
+        );
+      }
+    }
+
+    // 8e. TPMS (433.92 / 315 MHz FSK + OOK Manchester tire sensor burst detector)
+    let tpmsBursts: TpmsRawBurst[] = [];
+    if (this.config.tpmsDecoderEnabled) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      this.tpmsNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const tpmsCount = this.tpmsDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (tpmsCount > 0) {
+        tpmsBursts = this.tpmsScanner.processBasebandIq(
+          this.decoderBasebandIq,
+          tpmsCount,
+          this.config.centerFreqHz + this.config.vfoOffsetHz,
+        );
+      }
+    }
+
     // 9. Pager (POCSAG 512/1200/2400 + Motorola FLEX 1600/3200/6400) VFO scanner
     let pagerEvents: PagerRawEvent[] = [];
     if (this.config.pagerDecoderEnabled) {
@@ -922,6 +1007,8 @@ export class DspPipeline {
       acarsFrames,
       vdl2Frames,
       vdl2ActiveChannelsHz,
+      aprsFrames,
+      tpmsBursts,
       ismBursts,
       dmrBursts,
       tetraBursts,
