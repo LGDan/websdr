@@ -4,6 +4,7 @@ import type {
   DabFicBlock,
   DabMscCif,
   DabTiiTransmitter,
+  DmrRawBurst,
   IqBurstCapture,
   IsmPulseBurst,
 } from '../decoders/types';
@@ -28,6 +29,7 @@ export type DspWorkerOutbound =
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
+  | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | {
       type: 'dabFic';
       blocks: DabFicBlock[];

@@ -18,6 +18,8 @@ import type {
   DabSelectedSubchannel,
   DabServiceInfo,
   DecodedPacket,
+  DmrDecoderConfig,
+  DmrLiveState,
   GeoPoint,
   IqBurstCapture,
   IsmDecoderConfig,
@@ -126,6 +128,7 @@ const INITIAL_DISPLAY: DisplayConfig = {
   panNormalized: 0,
   waterfallSpeed: 1,
   showPeakHold: false,
+  showRfiMarkers: true,
 };
 
 const INITIAL_TELEMETRY: DspTelemetry = {
@@ -327,6 +330,8 @@ export const App: React.FC = () => {
   const [acarsConfig, setAcarsConfig] = useState<AcarsDecoderConfig>(INITIAL_ACARS_CONFIG);
   const [ismConfig, setIsmConfig] = useState<IsmDecoderConfig>(INITIAL_ISM_CONFIG);
   const [dabConfig, setDabConfig] = useState<DabDecoderConfig>(INITIAL_DAB_CONFIG);
+  const [dmrConfig, setDmrConfig] = useState<DmrDecoderConfig>({ enabled: false });
+  const [dmrState, setDmrState] = useState<DmrLiveState | null>(null);
   const [dabEnsemble, setDabEnsemble] = useState<DabEnsembleState | null>(null);
   const [dabAudioStatus, setDabAudioStatus] = useState<DabAudioStatus | null>(null);
   const [decodedPackets, setDecodedPackets] = useState<DecodedPacket[]>([]);
@@ -376,6 +381,8 @@ export const App: React.FC = () => {
   ismConfigRef.current = ismConfig;
   const dabConfigRef = useRef(dabConfig);
   dabConfigRef.current = dabConfig;
+  const dmrConfigRef = useRef(dmrConfig);
+  dmrConfigRef.current = dmrConfig;
   const tunerStateRef = useRef(tunerState);
   tunerStateRef.current = tunerState;
   const rxPosRef = useRef(rxPos);
@@ -506,6 +513,8 @@ export const App: React.FC = () => {
         setConsoleOpen(true);
       } else if (msg.type === 'adsbAircraft') {
         setAdsbAircraft(msg.aircraft);
+      } else if (msg.type === 'dmrState') {
+        setDmrState(msg.state);
       } else if (msg.type === 'dabEnsemble') {
         setDabEnsemble(msg.ensemble);
       } else if (msg.type === 'dabAudioStatus') {
@@ -618,6 +627,11 @@ export const App: React.FC = () => {
           type: 'ismBursts',
           bursts: msg.bursts,
         } satisfies DecoderWorkerInbound);
+      } else if (msg.type === 'dmrBursts' && msg.bursts.length > 0) {
+        decoderWorker.postMessage({
+          type: 'dmrBursts',
+          bursts: msg.bursts,
+        } satisfies DecoderWorkerInbound);
       } else if (msg.type === 'dabFic') {
         const transfers: Transferable[] = [
           ...msg.blocks.map((b) => b.softBits.buffer),
@@ -702,6 +716,7 @@ export const App: React.FC = () => {
         ismBandwidthHz: ism.bandwidthHz,
         ismThresholdDb: ism.thresholdDb,
         dabDecoderEnabled: dab.enabled,
+        dmrDecoderEnabled: dmrConfigRef.current.enabled,
       },
     } satisfies DspWorkerInbound);
 
@@ -1762,13 +1777,77 @@ export const App: React.FC = () => {
   }, [handleSetManualLocation]);
 
   const handleRunLoopback = useCallback(
-    (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab') => {
+    (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab' | 'dmr') => {
       if (kind !== 'dab') {
         setConsoleOpen(true);
       }
       postToDecoder({ type: 'runLoopback', kind });
     },
     [postToDecoder],
+  );
+
+  const handleUpdateDmrConfig = useCallback(
+    (partial: Partial<DmrDecoderConfig>) => {
+      setDmrConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: { dmrDecoderEnabled: next.enabled },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleClearDmr = useCallback(() => {
+    setDmrState(null);
+    postToDecoder({ type: 'clearDmr' });
+  }, [postToDecoder]);
+
+  const handleTuneDmrBand = useCallback(
+    async (freqHz?: number) => {
+      const targetFreq = freqHz ?? radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
+      setDmrConfig({ enabled: true });
+      setConsoleOpen(true);
+
+      // Set NFM 12.5 kHz channel width cleanly for DMR (7.6 kHz occupied BW)
+      const r = radioRef.current;
+      let nextCenter = r.centerFreqHz;
+      let nextVfo = Math.round(targetFreq - r.centerFreqHz);
+
+      // If target frequency is outside safe span or near DC spike, recenter slightly offset (-150 kHz)
+      const halfSpan = r.sampleRateHz * 0.42;
+      if (Math.abs(nextVfo) > halfSpan || Math.abs(nextVfo) < 20_000) {
+        nextCenter = Math.round(targetFreq - 150_000);
+        nextVfo = 150_000;
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(nextCenter);
+        }
+        setClearSignal((n) => n + 1);
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: nextCenter,
+        vfoOffsetHz: nextVfo,
+        mode: 'NFM',
+        bandwidthHz: 12_500,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          centerFreqHz: nextCenter,
+          vfoOffsetHz: nextVfo,
+          mode: 'NFM',
+          bandwidthHz: 12_500,
+          dmrDecoderEnabled: true,
+        },
+      });
+      postToDecoder({ type: 'clearDmr' });
+    },
+    [postToDecoder, postToWorker],
   );
 
   const handleSelectDabService = useCallback(
@@ -2300,12 +2379,15 @@ export const App: React.FC = () => {
               adsbEnabled={adsbConfig.enabled}
               acarsEnabled={acarsConfig.enabled}
               ismEnabled={ismConfig.enabled}
+              dmrEnabled={dmrConfig.enabled}
               onClearPackets={() => {
                 setDecodedPackets([]);
                 setAdsbAircraft([]);
                 setBurstLogs([]);
                 setBurstsDetected(0);
+                setDmrState(null);
                 postToDecoder({ type: 'clearAdsb' });
+                postToDecoder({ type: 'clearDmr' });
               }}
               onExportBurst={handleExportBurst}
               hasSavedBurst={(id) => savedBurstsRef.current.has(id)}
@@ -2402,7 +2484,8 @@ export const App: React.FC = () => {
                 adsbConfig.enabled ||
                 acarsConfig.enabled ||
                 ismConfig.enabled ||
-                dabConfig.enabled) && <span className="tab-dot live" />}
+                dabConfig.enabled ||
+                dmrConfig.enabled) && <span className="tab-dot live" />}
               {decodedPackets.length > 0 && (
                 <span className="tab-count">{decodedPackets.length}</span>
               )}
@@ -2546,11 +2629,16 @@ export const App: React.FC = () => {
                 dabConfig={dabConfig}
                 dabEnsemble={dabEnsemble}
                 dabAudioStatus={dabAudioStatus}
+                dmrConfig={dmrConfig}
+                dmrState={dmrState}
                 burstsDetected={burstsDetected}
                 loraPacketsDecoded={
                   decodedPackets.filter(
                     (p) =>
-                      p.protocol !== 'adsb' && p.protocol !== 'acars' && p.protocol !== 'ism',
+                      p.protocol !== 'adsb' &&
+                      p.protocol !== 'acars' &&
+                      p.protocol !== 'ism' &&
+                      p.protocol !== 'dmr',
                   ).length
                 }
                 adsbFramesDecoded={
@@ -2562,6 +2650,9 @@ export const App: React.FC = () => {
                 ismPacketsDecoded={
                   decodedPackets.filter((p) => p.protocol === 'ism').length
                 }
+                dmrPacketsDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'dmr').length
+                }
                 aircraftCount={adsbAircraft.length}
                 hasLastBurst={lastBurstId !== null && savedBurstsRef.current.has(lastBurstId)}
                 consoleOpen={consoleOpen}
@@ -2571,6 +2662,9 @@ export const App: React.FC = () => {
                 onUpdateAcarsConfig={handleUpdateAcarsConfig}
                 onUpdateIsmConfig={handleUpdateIsmConfig}
                 onUpdateDabConfig={handleUpdateDabConfig}
+                onUpdateDmrConfig={handleUpdateDmrConfig}
+                onClearDmr={handleClearDmr}
+                onTuneDmrBand={(f) => void handleTuneDmrBand(f)}
                 onTuneDabChannel={(blk, f) => void handleTuneDabChannel(blk, f)}
                 onSelectDabService={(svc) => void handleSelectDabService(svc)}
                 onTuneAcarsPreset={(r) => void handleTuneAcarsPreset(r)}

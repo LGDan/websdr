@@ -14,6 +14,7 @@ interface PacketConsoleProps {
   adsbEnabled: boolean;
   acarsEnabled: boolean;
   ismEnabled: boolean;
+  dmrEnabled: boolean;
   onClearPackets: () => void;
   onExportBurst: (burstId: string) => void;
   hasSavedBurst: (burstId: string) => boolean;
@@ -34,6 +35,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   adsbEnabled,
   acarsEnabled,
   ismEnabled,
+  dmrEnabled,
   onClearPackets,
   onExportBurst,
   hasSavedBurst,
@@ -49,6 +51,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   const activeLabels: string[] = [];
   if (adsbEnabled) activeLabels.push('ADS-B');
   if (acarsEnabled) activeLabels.push('ACARS');
+  if (dmrEnabled) activeLabels.push('DMR');
   if (ismEnabled) activeLabels.push('ISM');
   if (loraEnabled) activeLabels.push('LORA');
   const statusBadge = activeLabels.length > 0 ? `${activeLabels.join(' + ')} LIVE` : 'STANDBY';
@@ -110,9 +113,9 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
             {packets.length === 0 ? (
               <div className="packet-empty">
                 No decoded packets yet. Tune to <strong>1090 MHz (ADS-B)</strong>,{' '}
-                <strong>131 MHz (ACARS)</strong>, <strong>433.92 MHz (ISM)</strong>, or{' '}
-                <strong>868 MHz (LoRa)</strong> in the Decoders tab, or click a{' '}
-                <strong>Test</strong> loopback button.
+                <strong>131 MHz (ACARS)</strong>, <strong>DMR (VHF/UHF)</strong>,{' '}
+                <strong>433.92 MHz (ISM)</strong>, or <strong>868 MHz (LoRa)</strong> in the
+                Decoders tab, or click a <strong>Test</strong> loopback button.
               </div>
             ) : (
               <table className="packet-table">

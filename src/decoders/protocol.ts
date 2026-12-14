@@ -10,6 +10,8 @@ import type {
   DabSelectedSubchannel,
   DabTiiTransmitter,
   DecodedPacket,
+  DmrLiveState,
+  DmrRawBurst,
   GeoPoint,
   IqBurstCapture,
   IsmDecoderConfig,
@@ -24,6 +26,7 @@ export type DecoderWorkerInbound =
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
+  | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | {
       type: 'dabFic';
       blocks: DabFicBlock[];
@@ -40,12 +43,14 @@ export type DecoderWorkerInbound =
       audioSampleRateHz?: number;
     }
   | { type: 'clearDab'; freqHz?: number }
+  | { type: 'clearDmr' }
   | { type: 'clearAdsb' }
-  | { type: 'runLoopback'; kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab' };
+  | { type: 'runLoopback'; kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab' | 'dmr' };
 
 export type DecoderWorkerOutbound =
   | { type: 'packets'; packets: DecodedPacket[]; burstId?: string; durationMs?: number }
   | { type: 'adsbAircraft'; aircraft: AdsbAircraftState[] }
+  | { type: 'dmrState'; state: DmrLiveState }
   | { type: 'dabEnsemble'; ensemble: DabEnsembleState }
   | { type: 'dabAudio'; left: Float32Array; right: Float32Array; sampleRateHz: number }
   | { type: 'dabAudioStatus'; status: DabAudioStatus }

@@ -30,7 +30,74 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora' | 'dab';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora' | 'dab' | 'dmr';
+
+export type DmrSyncKind =
+  | 'bs_voice'
+  | 'bs_data'
+  | 'ms_voice'
+  | 'ms_data'
+  | 'direct_voice'
+  | 'direct_data'
+  | 'tdma1_voice'
+  | 'tdma1_data'
+  | 'tdma2_voice'
+  | 'tdma2_data';
+
+export type DmrDataTypeName =
+  | 'PI Header'
+  | 'Voice LC Header'
+  | 'Terminator with LC'
+  | 'CSBK'
+  | 'MBC Header'
+  | 'MBC Continuation'
+  | 'Data Header'
+  | 'Rate 1/2 Data'
+  | 'Rate 3/4 Data'
+  | 'Idle'
+  | 'Rate 1 Data'
+  | 'Reserved';
+
+export interface DmrDecoderConfig {
+  enabled: boolean;
+}
+
+export interface DmrRawBurst {
+  timestampMs: number;
+  freqHz: number;
+  cfoHz: number;
+  snrDb: number;
+  corr: number;
+  syncKind: DmrSyncKind;
+  /** -1 for Data/Control burst, 0 for Voice A (sync), 1..5 for Voice B..F (EMB). */
+  voiceBurstIndex: number;
+  fixedSlot: 1 | 2 | null;
+  dibits: Uint8Array;
+  cachDibits: Uint8Array | null;
+}
+
+export interface DmrCallSummary {
+  timeslot: 1 | 2;
+  colorCode: number;
+  sourceType: string;
+  callType: string;
+  srcId: number | null;
+  dstId: number | null;
+  encrypted: boolean;
+  active: boolean;
+  lastSeenMs: number;
+}
+
+export interface DmrLiveState {
+  active: boolean;
+  freqHz: number;
+  snrDb: number;
+  colorCode: number | null;
+  syncKind: DmrSyncKind | null;
+  framesDecoded: number;
+  slot1: DmrCallSummary | null;
+  slot2: DmrCallSummary | null;
+}
 
 export interface DabDecoderConfig {
   enabled: boolean;
@@ -216,7 +283,7 @@ export interface AdsbAircraftState {
   trail: AdsbTrailPoint[];
 }
 
-export type DecodedProtocolKind = 'meshtastic' | 'lorawan' | 'lora' | 'adsb' | 'acars' | 'ism';
+export type DecodedProtocolKind = 'meshtastic' | 'lorawan' | 'lora' | 'adsb' | 'acars' | 'ism' | 'dmr';
 
 export interface BurstDiagnostic {
   burstId: string;

@@ -1,4 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  findNearestRfiMarker,
+  getVisibleRfiMarkers,
+  type RfiMarker,
+} from '../../data/rfiMarkers';
 import type {
   DemodulatorMetadata,
   DisplayConfig,
@@ -331,6 +336,64 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             ctx.fillText(formatFreqTick(f, visSpanHz), x, plotH + 17 * dpr);
           }
           ctx.textAlign = 'left';
+
+          // Common RFI frequency warning markers (HDMI, USB, Ethernet, RTL XO harmonics)
+          if (disp.showRfiMarkers) {
+            const visibleRfi = getVisibleRfiMarkers(visStartHz, visEndHz);
+            if (visibleRfi.length > 0) {
+              const rowRightEnds: number[] = [-Infinity, -Infinity, -Infinity];
+              const pillH = 14 * dpr;
+              const padX = 5 * dpr;
+
+              for (const rfi of visibleRfi) {
+                const rx = offsetToX(rfi.freqHz - cf, w);
+                if (rx < -10 || rx > w + 10) continue;
+
+                // Subtle dashed amber vertical warning line
+                ctx.save();
+                ctx.setLineDash([2 * dpr, 3 * dpr]);
+                ctx.strokeStyle = 'rgba(249, 115, 22, 0.52)';
+                ctx.lineWidth = Math.max(1, dpr);
+                ctx.beginPath();
+                ctx.moveTo(rx, 0);
+                ctx.lineTo(rx, plotH);
+                ctx.stroke();
+                ctx.restore();
+
+                // Compact warning pill anchored near bottom of spectrum plot (avoids top monitor pins)
+                const label = `⚠ ${rfi.shortLabel}`;
+                const textW = ctx.measureText(label).width;
+                const pillW = textW + padX * 2;
+                const pillX = Math.max(2 * dpr, Math.min(w - pillW - 2 * dpr, rx - pillW / 2));
+
+                let row = 0;
+                for (let r = 0; r < rowRightEnds.length; r++) {
+                  if (pillX >= rowRightEnds[r] + 4 * dpr) {
+                    row = r;
+                    break;
+                  }
+                  row = Math.min(rowRightEnds.length - 1, r + 1);
+                }
+                rowRightEnds[row] = pillX + pillW;
+
+                const pillY = Math.max(
+                  22 * dpr,
+                  plotH - (row + 1) * (pillH + 3 * dpr) - 2 * dpr,
+                );
+
+                ctx.fillStyle = 'rgba(124, 45, 18, 0.86)';
+                ctx.fillRect(pillX, pillY, pillW, pillH);
+                ctx.strokeStyle = 'rgba(251, 146, 60, 0.72)';
+                ctx.lineWidth = Math.max(1, 0.8 * dpr);
+                ctx.strokeRect(pillX, pillY, pillW, pillH);
+
+                ctx.fillStyle = '#fed7aa';
+                ctx.textAlign = 'center';
+                ctx.fillText(label, pillX + pillW / 2, pillY + 10.5 * dpr);
+                ctx.textAlign = 'left';
+              }
+            }
+          }
 
           // Center DC marker (subtle dashed vertical line)
           const centerX = offsetToX(0, w);
@@ -783,12 +846,23 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     >
       <div className="spectrum-pane">
         <canvas ref={spectrumCanvasRef} className="fill-canvas" />
-        {hoverInfo && (
-          <div className="hover-readout">
-            <span>{(hoverInfo.freqHz / 1_000_000).toFixed(6)} MHz</span>
-            {hoverInfo.db !== null && <span>{hoverInfo.db.toFixed(1)} dBFS</span>}
-          </div>
-        )}
+        {hoverInfo && (() => {
+          const visSpanHz = sampleRateHz / Math.max(1, display.zoom);
+          const nearRfi: RfiMarker | null = display.showRfiMarkers
+            ? findNearestRfiMarker(hoverInfo.freqHz, Math.max(8_000, visSpanHz * 0.018))
+            : null;
+          return (
+            <div className="hover-readout">
+              <span>{(hoverInfo.freqHz / 1_000_000).toFixed(6)} MHz</span>
+              {hoverInfo.db !== null && <span>{hoverInfo.db.toFixed(1)} dBFS</span>}
+              {nearRfi && (
+                <span className="hover-rfi-warn" title={nearRfi.detail}>
+                  ⚠ Likely RFI: {nearRfi.detail}
+                </span>
+              )}
+            </div>
+          );
+        })()}
         <div className="interaction-hint">
           {pinMode
             ? 'PIN MODE ACTIVE: Click anywhere to add a monitor point'

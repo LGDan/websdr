@@ -10,6 +10,12 @@ import { DabAudioSession } from './dab/dabAudioSession';
 import { DabEnsembleParser } from './dab/dabFigParser';
 import { DabMode1OfdmPhy, modulateSyntheticDabMode1Frame } from './dab/dabOfdmPhy';
 import { DabFicDecoder } from './dab/dabViterbi';
+import {
+  buildDmrDataBurstDibits,
+  computeDmrCrcCcitt,
+  DmrSessionTracker,
+} from './dmr/dmrDissector';
+import { DmrPhyScanner, modulateDmrBurstsIq } from './dmr/dmrPhy';
 import { dissectIsmBurst } from './ism/ismDissector';
 import {
   encodeEv1527FobPulses,
@@ -30,6 +36,7 @@ const adsbDissector = new AdsbDissector();
 const dabFicDecoder = new DabFicDecoder();
 const dabEnsembleParser = new DabEnsembleParser();
 const dabAudioSession = new DabAudioSession();
+const dmrTracker = new DmrSessionTracker();
 let lastAircraftPostMs = 0;
 let lastDabPostMs = 0;
 let lastDabAudioStatusPostMs = 0;
@@ -461,7 +468,80 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'dmrBursts') {
+    const packets: DecodedPacket[] = [];
+    for (const b of msg.bursts) {
+      const pkt = dmrTracker.processBurst(b);
+      if (pkt) packets.push(pkt);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
+    return;
+  }
+
+  if (msg.type === 'clearDmr') {
+    dmrTracker.reset();
+    postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
+    return;
+  }
+
   if (msg.type === 'runLoopback') {
+    if (msg.kind === 'dmr') {
+      // Synthesize a BS Voice LC Header + CSBK Radio Check + Terminator with LC over 4-FSK IQ
+      const voiceHeaderInfo = new Uint8Array([
+        0x00, 0x00, 0x00, // Group Voice Call (FLCO=0), Clear
+        0x00, 0x00, 0x5b, // Talkgroup 91 (Worldwide)
+        0x23, 0xca, 0x01, // Source Radio 2345473
+        0x00, 0x00, 0x00,
+      ]);
+      const csbkInfo = new Uint8Array([
+        0x24, 0x00, 0x00, 0x00, // Radio Check CSBK (opcode 0x24)
+        0x01, 0xb6, 0xb5, // Target 112309
+        0x01, 0xa2, 0x4a, // Source 107082
+        0x00, 0x00,
+      ]);
+      const csbkCrc = computeDmrCrcCcitt(csbkInfo, 10, 0xa5a5);
+      csbkInfo[10] = (csbkCrc >>> 8) & 0xff;
+      csbkInfo[11] = csbkCrc & 0xff;
+
+      const b1 = buildDmrDataBurstDibits({
+        syncHex: 'DFF57D75DF5D', // BS Data
+        colorCode: 1,
+        dataType: 1, // Voice LC Header
+        infoBytes12: voiceHeaderInfo,
+      });
+      const b2 = buildDmrDataBurstDibits({
+        syncHex: 'D5D7F77FD757', // MS Data
+        colorCode: 0,
+        dataType: 3, // CSBK
+        infoBytes12: csbkInfo,
+      });
+
+      const mod = modulateDmrBurstsIq({
+        bursts: [
+          { dibits: b1, offsetSymbols: 20 },
+          { dibits: b2, offsetSymbols: 320 },
+        ],
+        sampleRateHz: 48_000,
+        cfoHz: -520,
+        snrDb: 16,
+      });
+
+      const scanner = new DmrPhyScanner(mod.sampleRateHz);
+      const bursts = scanner.processBasebandIq(mod.iq, mod.iq.length / 2, 148_593_750);
+      const packets: DecodedPacket[] = [];
+      for (const burst of bursts) {
+        const pkt = dmrTracker.processBurst(burst);
+        if (pkt) packets.push(pkt);
+      }
+      if (packets.length > 0) {
+        postOut({ type: 'packets', packets });
+      }
+      postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
+      return;
+    }
     if (msg.kind === 'adsb') {
       runAdsbLoopbackTest();
       return;

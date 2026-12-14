@@ -68,6 +68,7 @@ export interface DisplayConfig {
   panNormalized: number; // -0.5 to 0.5 relative to full bandwidth
   waterfallSpeed: number; // 1 to 4 (rows per frame divisor)
   showPeakHold: boolean;
+  showRfiMarkers: boolean;
 }
 
 export interface DemodulatorMetadata {

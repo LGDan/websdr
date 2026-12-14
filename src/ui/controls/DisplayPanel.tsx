@@ -169,8 +169,22 @@ export const DisplayPanel: React.FC<DisplayPanelProps> = ({
           <span>Peak Hold</span>
         </label>
 
+        <label
+          className="checkbox-label"
+          title="Highlight common HDMI, USB, Ethernet, and oscillator RFI frequencies on the spectrum"
+        >
+          <input
+            type="checkbox"
+            checked={display.showRfiMarkers}
+            onChange={(e) => onUpdateDisplay({ showRfiMarkers: e.target.checked })}
+          />
+          <span>RFI Warnings</span>
+        </label>
+      </div>
+
+      <div className="toggle-row">
         <label className="inline-compact">
-          <span>Speed</span>
+          <span>Waterfall Speed</span>
           <select
             value={display.waterfallSpeed}
             onChange={(e) => onUpdateDisplay({ waterfallSpeed: Number(e.target.value) })}

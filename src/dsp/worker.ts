@@ -186,6 +186,13 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         });
       }
 
+      if (result.dmrBursts.length > 0) {
+        postOutbound({
+          type: 'dmrBursts',
+          bursts: result.dmrBursts,
+        });
+      }
+
       if (
         result.dabResult &&
         (result.dabResult.ficBlocks.length > 0 ||

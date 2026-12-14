@@ -6,10 +6,12 @@ import {
   type DabMscSelection,
   type DabPhyStepResult,
 } from '../decoders/dab/dabOfdmPhy';
+import { DmrPhyScanner } from '../decoders/dmr/dmrPhy';
 import { IsmOokSlicer } from '../decoders/ism/ismPhy';
 import type {
   AcarsRawFrame,
   AdsbRawFrame,
+  DmrRawBurst,
   IqBurstCapture,
   IsmPulseBurst,
 } from '../decoders/types';
@@ -70,6 +72,7 @@ export interface DspPipelineConfig {
   ismThresholdDb?: number;
   dabDecoderEnabled?: boolean;
   dabSelectedSubchannel?: DabMscSelection | null;
+  dmrDecoderEnabled?: boolean;
 }
 
 export interface DspProcessResult {
@@ -79,6 +82,7 @@ export interface DspProcessResult {
   adsbFrames: AdsbRawFrame[];
   acarsFrames: AcarsRawFrame[];
   ismBursts: IsmPulseBurst[];
+  dmrBursts: DmrRawBurst[];
   dabResult: DabPhyStepResult | null;
   completedRecording: IqRecordingPayload | null;
   telemetry: DspTelemetry;
@@ -129,6 +133,9 @@ export class DspPipeline {
   private ismNco = new ComplexNco();
   private ismDecimator: ChannelDecimator;
   private ismSlicer = new IsmOokSlicer();
+  private dmrNco = new ComplexNco();
+  private dmrDecimator: ChannelDecimator;
+  private dmrScanner = new DmrPhyScanner();
   private dabPhy = new DabMode1OfdmPhy();
   private iqRecorder = new BasebandIqRecorder();
 
@@ -177,6 +184,7 @@ export class DspPipeline {
       this.config.loraBandwidthHz,
     );
     this.ismDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 120_000);
+    this.dmrDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
 
     this.reconfigureChannelizer();
     this.reconfigureAudioPost();
@@ -274,7 +282,8 @@ export class DspPipeline {
       this.config.ismBandwidthHz !== prev.ismBandwidthHz ||
       this.config.ismThresholdDb !== prev.ismThresholdDb ||
       this.config.dabDecoderEnabled !== prev.dabDecoderEnabled ||
-      this.config.dabSelectedSubchannel !== prev.dabSelectedSubchannel
+      this.config.dabSelectedSubchannel !== prev.dabSelectedSubchannel ||
+      this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled
     ) {
       if (
         this.config.centerFreqHz !== prev.centerFreqHz ||
@@ -282,6 +291,9 @@ export class DspPipeline {
         this.config.dabDecoderEnabled !== prev.dabDecoderEnabled
       ) {
         this.dabPhy.reset();
+      }
+      if (this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled) {
+        this.dmrScanner.reset();
       }
       this.dabPhy.setSelectedSubchannel(this.config.dabSelectedSubchannel ?? null);
       this.reconfigureDecoderTap();
@@ -328,6 +340,9 @@ export class DspPipeline {
     this.ismNco.reset();
     this.ismDecimator.reset();
     this.ismSlicer.reset();
+    this.dmrNco.reset();
+    this.dmrDecimator.reset();
+    this.dmrScanner.reset();
     this.dabPhy.reset();
     this.iqRecorder.reset();
   }
@@ -447,6 +462,9 @@ export class DspPipeline {
       ismRate,
       this.config.ismThresholdDb ?? 9,
     );
+    this.dmrNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const dmrRate = this.dmrDecimator.configure(this.config.sampleRateHz, 48_000, 12_500);
+    this.dmrScanner.configure(dmrRate);
   }
 
   /**
@@ -462,6 +480,7 @@ export class DspPipeline {
         adsbFrames: [],
         acarsFrames: [],
         ismBursts: [],
+        dmrBursts: [],
         dabResult: null,
         completedRecording: null,
         telemetry: this.buildTelemetry(samplesPerSecond),
@@ -618,7 +637,29 @@ export class DspPipeline {
       }
     }
 
-    // 8. DAB Mode I OFDM PHY (runs natively at 2.048 MSPS)
+    // 8. DMR 4-FSK 4800 sym/s (9600 bps) 12.5 kHz VFO channel scanner
+    let dmrBursts: DmrRawBurst[] = [];
+    if (this.config.dmrDecoderEnabled) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      this.dmrNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const dmrCount = this.dmrDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (dmrCount > 0) {
+        dmrBursts = this.dmrScanner.processBasebandIq(
+          this.decoderBasebandIq,
+          dmrCount,
+          this.config.centerFreqHz + this.config.vfoOffsetHz,
+        );
+      }
+    }
+
+    // 9. DAB Mode I OFDM PHY (runs natively at 2.048 MSPS)
     const dabResult =
       this.config.dabDecoderEnabled && Math.abs(this.config.sampleRateHz - 2_048_000) <= 50_000
         ? this.dabPhy.processU8Iq(rawU8Iq, this.config.centerFreqHz)
@@ -634,6 +675,7 @@ export class DspPipeline {
       adsbFrames,
       acarsFrames,
       ismBursts,
+      dmrBursts,
       dabResult,
       completedRecording,
       telemetry: this.buildTelemetry(samplesPerSecond),

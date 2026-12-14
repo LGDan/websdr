@@ -14,6 +14,8 @@ import type {
   DabDecoderConfig,
   DabEnsembleState,
   DabServiceInfo,
+  DmrDecoderConfig,
+  DmrLiveState,
   IsmDecoderConfig,
   LoraDecoderConfig,
   LoraProfileId,
@@ -33,11 +35,14 @@ interface DecoderPanelProps {
   dabConfig: DabDecoderConfig;
   dabEnsemble: DabEnsembleState | null;
   dabAudioStatus: DabAudioStatus | null;
+  dmrConfig: DmrDecoderConfig;
+  dmrState: DmrLiveState | null;
   burstsDetected: number;
   loraPacketsDecoded: number;
   adsbFramesDecoded: number;
   acarsMessagesDecoded: number;
   ismPacketsDecoded: number;
+  dmrPacketsDecoded: number;
   aircraftCount: number;
   hasLastBurst: boolean;
   consoleOpen: boolean;
@@ -47,6 +52,9 @@ interface DecoderPanelProps {
   onUpdateAcarsConfig: (partial: Partial<AcarsDecoderConfig>) => void;
   onUpdateIsmConfig: (partial: Partial<IsmDecoderConfig>) => void;
   onUpdateDabConfig: (partial: Partial<DabDecoderConfig>) => void;
+  onUpdateDmrConfig: (partial: Partial<DmrDecoderConfig>) => void;
+  onClearDmr: () => void;
+  onTuneDmrBand: (freqHz?: number) => void;
   onTuneDabChannel: (block: string, freqHz: number) => void;
   onSelectDabService: (service: DabServiceInfo | null) => void;
   onTuneAcarsPreset: (region: Exclude<AcarsRegionPresetId, 'vfo'>) => void;
@@ -54,7 +62,7 @@ interface DecoderPanelProps {
   onJumpToFreq: (freqHz: number) => void;
   onApplyLoraPreset: (preset: LoraRegionalPreset) => void;
   onTuneAdsb1090: () => void;
-  onRunLoopback: (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab') => void;
+  onRunLoopback: (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab' | 'dmr') => void;
   onExportLastBurst: () => void;
   onImportBurstFile: (file: File) => void;
   onToggleConsole: () => void;
@@ -75,11 +83,14 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   dabConfig,
   dabEnsemble,
   dabAudioStatus,
+  dmrConfig,
+  dmrState,
   burstsDetected,
   loraPacketsDecoded,
   adsbFramesDecoded,
   acarsMessagesDecoded,
   ismPacketsDecoded,
+  dmrPacketsDecoded,
   aircraftCount,
   hasLastBurst,
   consoleOpen,
@@ -89,6 +100,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateAcarsConfig,
   onUpdateIsmConfig,
   onUpdateDabConfig,
+  onUpdateDmrConfig,
+  onClearDmr,
+  onTuneDmrBand,
   onTuneDabChannel,
   onSelectDabService,
   onTuneAcarsPreset,
@@ -142,8 +156,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
         </button>
       </div>
 
-      {/* Modular Protocol Selector */}
-      <div className="five-col">
+      {/* Modular Protocol Selector (3x2 grid) */}
+      <div className="decoder-mode-grid">
         <button
           className={`mode-btn ${activeDecoder === 'dab' ? 'active' : ''}`}
           onClick={() => onSelectDecoder('dab')}
@@ -161,6 +175,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('acars')}
         >
           ACARS {acarsConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'dmr' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('dmr')}
+        >
+          DMR {dmrConfig.enabled ? '●' : ''}
         </button>
         <button
           className={`mode-btn ${activeDecoder === 'ism' ? 'active' : ''}`}
@@ -656,6 +676,122 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           </div>
 
           <p className="monitor-empty">{regionProfile.acarsTip}</p>
+        </>
+      ) : activeDecoder === 'dmr' ? (
+        <>
+          <div className="card-header">
+            <span className="device-meta">DMR Tier II (4-FSK · 9600 bps)</span>
+            <div className="header-actions">
+              {dmrState && dmrState.framesDecoded > 0 && (
+                <button className="btn-tiny" onClick={onClearDmr} title="Reset DMR slot display">
+                  Reset
+                </button>
+              )}
+              <button
+                className={`btn-tiny ${dmrConfig.enabled ? 'btn-play' : ''}`}
+                onClick={() => onUpdateDmrConfig({ enabled: !dmrConfig.enabled })}
+              >
+                {dmrConfig.enabled ? 'Listening' : 'Enable'}
+              </button>
+            </div>
+          </div>
+
+          <button
+            className="btn btn-primary"
+            onClick={() => onTuneDmrBand()}
+            title="Set 12.5 kHz narrowband channel on the current VFO and start decoding DMR frames"
+          >
+            {dmrConfig.enabled
+              ? `Monitoring ${((centerFreqHz + vfoOffsetHz) / 1_000_000).toFixed(4)} MHz`
+              : 'Start DMR on Current VFO (12.5 kHz)'}
+          </button>
+
+          <div className="kv-row">
+            <span>Decoded Events</span>
+            <span className="mono">
+              <strong className="accent-text">{dmrPacketsDecoded}</strong>
+              {dmrState && dmrState.framesDecoded > 0
+                ? ` (${dmrState.framesDecoded} bursts · CC ${dmrState.colorCode ?? '—'})`
+                : ''}
+            </span>
+          </div>
+
+          {/* Live Timeslot 1 & Timeslot 2 Cards */}
+          <div className="dmr-slots-grid">
+            {([1, 2] as const).map((slotNum) => {
+              const info = slotNum === 1 ? dmrState?.slot1 ?? null : dmrState?.slot2 ?? null;
+              return (
+                <div
+                  key={slotNum}
+                  className={`dmr-slot-card ${info?.active ? 'is-live' : info ? 'has-data' : ''}`}
+                >
+                  <div className="dmr-slot-top">
+                    <span className="dmr-slot-title mono">
+                      TS{slotNum}
+                      {info ? ` · CC${info.colorCode}` : ''}
+                    </span>
+                    {info ? (
+                      <span className={`dmr-sec-pill ${info.encrypted ? 'enc' : 'clear'}`}>
+                        {info.encrypted ? 'ENC' : 'CLEAR'}
+                      </span>
+                    ) : (
+                      <span className="dmr-idle-label">Idle</span>
+                    )}
+                  </div>
+                  {info ? (
+                    <>
+                      <div className="dmr-slot-call">
+                        {info.sourceType} · {info.callType}
+                      </div>
+                      <div className="dmr-slot-ids mono">
+                        {info.srcId ?? '—'} → {info.dstId ?? '—'}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="dmr-slot-empty">Waiting for 4-FSK sync…</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="field-label-row">
+            <span>Common DMR Bands (12.5 kHz grid)</span>
+          </div>
+          <div className="preset-row">
+            {[
+              { label: '2m 145.6', freqHz: 145_600_000 },
+              { label: 'VHF 148.6', freqHz: 148_593_750 },
+              { label: '70cm 439.0', freqHz: 439_000_000 },
+              { label: 'UHF 446.1', freqHz: 446_100_000 },
+            ].map((b) => (
+              <button
+                key={b.label}
+                className="btn-chip"
+                onClick={() => onTuneDmrBand(b.freqHz)}
+                title={`Jump to ${(b.freqHz / 1_000_000).toFixed(4)} MHz and enable DMR decoding`}
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="toggle-row">
+            <span className="device-meta">ETSI TS 102 361 · BS/MS/Direct</span>
+            <button
+              className="btn-tiny"
+              onClick={() => onRunLoopback('dmr')}
+              title="Synthesize BS Voice LC Header + MS CSBK 4-FSK IQ bursts and decode through the DMR worker"
+            >
+              Test DMR
+            </button>
+          </div>
+
+          <p className="monitor-empty">
+            Tune your VFO onto any 12.5 kHz DMR channel (7.6 kHz wide pulsing 4-FSK on the
+            waterfall) to decode Color Code, Timeslots, Call Type, Talkgroup &amp; Radio IDs,
+            CSBK, and Data Headers.
+          </p>
         </>
       ) : activeDecoder === 'ism' ? (
         <>

@@ -385,7 +385,10 @@ body,
   top: 8px;
   right: 10px;
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: calc(100% - 20px);
   padding: 4px 8px;
   border-radius: 5px;
   background: rgba(7, 11, 19, 0.85);
@@ -394,6 +397,12 @@ body,
   font-size: 11px;
   color: var(--accent);
   pointer-events: none;
+}
+
+.hover-rfi-warn {
+  color: #fdba74;
+  border-left: 1px solid rgba(251, 146, 60, 0.45);
+  padding-left: 8px;
 }
 
 .interaction-hint {
@@ -2354,6 +2363,107 @@ input[type='number'] {
 .rds-af-chip {
   font-size: 10.5px;
   padding: 2px 6px;
+}
+
+/* -------------------------------------------------------------------------- */
+/* DMR Tier II Decoder Panel                                                  */
+/* -------------------------------------------------------------------------- */
+
+.decoder-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.dmr-slots-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.dmr-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.dmr-slot-card.has-data {
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.dmr-slot-card.is-live {
+  border-color: rgba(34, 197, 94, 0.65);
+  background: rgba(20, 83, 45, 0.2);
+}
+
+.dmr-slot-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.dmr-slot-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #7dd3fc;
+}
+
+.dmr-idle-label {
+  font-size: 9.5px;
+  color: #64748b;
+  text-transform: uppercase;
+}
+
+.dmr-sec-pill {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.dmr-sec-pill.clear {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+}
+
+.dmr-sec-pill.enc {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.dmr-slot-call {
+  font-size: 11px;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dmr-slot-ids {
+  font-size: 11px;
+  color: #38bdf8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dmr-slot-empty {
+  font-size: 10.5px;
+  color: #64748b;
+  font-style: italic;
+}
+
+.proto-pill.proto-dmr {
+  background: rgba(168, 85, 247, 0.22);
+  border-color: rgba(168, 85, 247, 0.5);
+  color: #d8b4fe;
 }
 
 @media (max-width: 900px) {
