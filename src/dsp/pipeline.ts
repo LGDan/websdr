@@ -15,6 +15,7 @@ import {
 } from '../decoders/lrpt/lrptPhy';
 import { PagerPhyScanner } from '../decoders/pager/pagerPhy';
 import { TetraPhyScanner } from '../decoders/tetra/tetraPhy';
+import { Vdl2MultiChannelScanner } from '../decoders/vdl2/vdl2Phy';
 import type {
   AcarsRawFrame,
   AdsbRawFrame,
@@ -23,6 +24,7 @@ import type {
   IsmPulseBurst,
   PagerRawEvent,
   TetraRawBurst,
+  Vdl2RawFrame,
 } from '../decoders/types';
 import type {
   AudioAgcSpeed,
@@ -76,6 +78,8 @@ export interface DspPipelineConfig {
   adsbMinSnrDb: number;
   acarsDecoderEnabled?: boolean;
   acarsChannelsHz?: number[];
+  vdl2DecoderEnabled?: boolean;
+  vdl2ChannelsHz?: number[];
   ismDecoderEnabled?: boolean;
   ismBandwidthHz?: number;
   ismThresholdDb?: number;
@@ -99,6 +103,8 @@ export interface DspProcessResult {
   burstCapture: IqBurstCapture | null;
   adsbFrames: AdsbRawFrame[];
   acarsFrames: AcarsRawFrame[];
+  vdl2Frames: Vdl2RawFrame[];
+  vdl2ActiveChannelsHz: number[];
   ismBursts: IsmPulseBurst[];
   dmrBursts: DmrRawBurst[];
   tetraBursts: TetraRawBurst[];
@@ -150,6 +156,7 @@ export class DspPipeline {
   private decoderBasebandIq = new Float32Array(0);
   private adsbScanner = new AdsbPhyScanner();
   private acarsScanner = new AcarsMultiChannelScanner();
+  private vdl2Scanner = new Vdl2MultiChannelScanner();
   private ismNco = new ComplexNco();
   private ismDecimator: ChannelDecimator;
   private ismSlicer = new IsmOokSlicer();
@@ -310,6 +317,8 @@ export class DspPipeline {
       this.config.adsbMinSnrDb !== prev.adsbMinSnrDb ||
       this.config.acarsDecoderEnabled !== prev.acarsDecoderEnabled ||
       this.config.acarsChannelsHz !== prev.acarsChannelsHz ||
+      this.config.vdl2DecoderEnabled !== prev.vdl2DecoderEnabled ||
+      this.config.vdl2ChannelsHz !== prev.vdl2ChannelsHz ||
       this.config.ismDecoderEnabled !== prev.ismDecoderEnabled ||
       this.config.ismBandwidthHz !== prev.ismBandwidthHz ||
       this.config.ismThresholdDb !== prev.ismThresholdDb ||
@@ -390,6 +399,7 @@ export class DspPipeline {
     this.burstDetector.reset();
     this.adsbScanner.reset();
     this.acarsScanner.reset();
+    this.vdl2Scanner.reset();
     this.ismNco.reset();
     this.ismDecimator.reset();
     this.ismSlicer.reset();
@@ -516,6 +526,13 @@ export class DspPipeline {
           : [this.config.centerFreqHz + this.config.vfoOffsetHz];
       this.acarsScanner.configure(this.config.centerFreqHz, this.config.sampleRateHz, channels);
     }
+    if (this.config.vdl2DecoderEnabled) {
+      const vChannels =
+        this.config.vdl2ChannelsHz && this.config.vdl2ChannelsHz.length > 0
+          ? this.config.vdl2ChannelsHz
+          : [this.config.centerFreqHz + this.config.vfoOffsetHz];
+      this.vdl2Scanner.configure(this.config.centerFreqHz, this.config.sampleRateHz, vChannels);
+    }
     this.ismNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const ismBw = Math.max(10_000, Math.min(200_000, this.config.ismBandwidthHz ?? 120_000));
     const ismRate = this.ismDecimator.configure(this.config.sampleRateHz, 256_000, ismBw);
@@ -558,6 +575,8 @@ export class DspPipeline {
         burstCapture: null,
         adsbFrames: [],
         acarsFrames: [],
+        vdl2Frames: [],
+        vdl2ActiveChannelsHz: [],
         ismBursts: [],
         dmrBursts: [],
         tetraBursts: [],
@@ -722,6 +741,14 @@ export class DspPipeline {
       ? this.acarsScanner.processF32Iq(f32, numComplex)
       : [];
 
+    // 6b. Multi-channel VHF VDL Mode 2 31.5 kbps D8PSK Scanner
+    const vdl2Frames = this.config.vdl2DecoderEnabled
+      ? this.vdl2Scanner.processIq(f32, numComplex)
+      : [];
+    const vdl2ActiveChannelsHz = this.config.vdl2DecoderEnabled
+      ? this.vdl2Scanner.getActiveChannelsHz()
+      : [];
+
     // 7. 433/868 MHz ISM OOK Pulse Slicer (~256 kSPS, 120 kHz passband)
     let ismBursts: IsmPulseBurst[] = [];
     if (this.config.ismDecoderEnabled) {
@@ -849,6 +876,8 @@ export class DspPipeline {
       burstCapture,
       adsbFrames,
       acarsFrames,
+      vdl2Frames,
+      vdl2ActiveChannelsHz,
       ismBursts,
       dmrBursts,
       tetraBursts,

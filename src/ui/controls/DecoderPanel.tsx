@@ -40,11 +40,15 @@ import type {
   SstvDecoderConfig,
   TetraDecoderConfig,
   TetraLiveState,
+  Vdl2DecoderConfig,
+  Vdl2LiveState,
+  Vdl2RegionPresetId,
 } from '../../decoders/types';
 import type { DemodulationMode } from '../../types/sdr';
 import { LrptPanel } from './LrptPanel';
 import { SstvPanel, type SstvGalleryItem } from './SstvPanel';
 import { TetraPanel } from './TetraPanel';
+import { Vdl2Panel } from './Vdl2Panel';
 
 interface DecoderPanelProps {
   regionProfile: RegionProfile;
@@ -55,6 +59,8 @@ interface DecoderPanelProps {
   loraConfig: LoraDecoderConfig;
   adsbConfig: AdsbDecoderConfig;
   acarsConfig: AcarsDecoderConfig;
+  vdl2Config: Vdl2DecoderConfig;
+  vdl2State: Vdl2LiveState | null;
   ismConfig: IsmDecoderConfig;
   dabConfig: DabDecoderConfig;
   dabEnsemble: DabEnsembleState | null;
@@ -81,6 +87,7 @@ interface DecoderPanelProps {
   loraPacketsDecoded: number;
   adsbFramesDecoded: number;
   acarsMessagesDecoded: number;
+  vdl2FramesDecoded: number;
   ismPacketsDecoded: number;
   dmrPacketsDecoded: number;
   tetraPacketsDecoded: number;
@@ -92,6 +99,9 @@ interface DecoderPanelProps {
   onUpdateLoraConfig: (partial: Partial<LoraDecoderConfig>) => void;
   onUpdateAdsbConfig: (partial: Partial<AdsbDecoderConfig>) => void;
   onUpdateAcarsConfig: (partial: Partial<AcarsDecoderConfig>) => void;
+  onUpdateVdl2Config: (partial: Partial<Vdl2DecoderConfig>) => void;
+  onTuneVdl2Preset: (region: Exclude<Vdl2RegionPresetId, 'vfo'>) => void;
+  onClearVdl2: () => void;
   onUpdateIsmConfig: (partial: Partial<IsmDecoderConfig>) => void;
   onUpdateDabConfig: (partial: Partial<DabDecoderConfig>) => void;
   onUpdateDmrConfig: (partial: Partial<DmrDecoderConfig>) => void;
@@ -130,6 +140,7 @@ interface DecoderPanelProps {
       | 'lorawan'
       | 'adsb'
       | 'acars'
+      | 'vdl2'
       | 'ism'
       | 'dab'
       | 'dmr'
@@ -156,6 +167,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   loraConfig,
   adsbConfig,
   acarsConfig,
+  vdl2Config,
+  vdl2State,
   ismConfig,
   dabConfig,
   dabEnsemble,
@@ -182,6 +195,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   loraPacketsDecoded,
   adsbFramesDecoded,
   acarsMessagesDecoded,
+  vdl2FramesDecoded,
   ismPacketsDecoded,
   dmrPacketsDecoded,
   tetraPacketsDecoded,
@@ -193,6 +207,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateLoraConfig,
   onUpdateAdsbConfig,
   onUpdateAcarsConfig,
+  onUpdateVdl2Config,
+  onTuneVdl2Preset,
+  onClearVdl2,
   onUpdateIsmConfig,
   onUpdateDabConfig,
   onUpdateDmrConfig,
@@ -333,6 +350,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('acars')}
         >
           ACARS {acarsConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'vdl2' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('vdl2')}
+        >
+          VDL2 {vdl2Config.enabled ? '●' : ''}
         </button>
         <button
           className={`mode-btn ${activeDecoder === 'dmr' ? 'active' : ''}`}
@@ -861,6 +884,18 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
 
           <p className="monitor-empty">{regionProfile.acarsTip}</p>
         </>
+      ) : activeDecoder === 'vdl2' ? (
+        <Vdl2Panel
+          config={vdl2Config}
+          state={vdl2State}
+          centerFreqHz={centerFreqHz}
+          sampleRateHz={sampleRateHz}
+          framesDecoded={vdl2FramesDecoded}
+          onUpdateConfig={onUpdateVdl2Config}
+          onTuneVdl2Preset={onTuneVdl2Preset}
+          onClearVdl2={onClearVdl2}
+          onRunLoopback={() => onRunLoopback('vdl2')}
+        />
       ) : activeDecoder === 'dmr' ? (
         <>
           <div className="card-header">

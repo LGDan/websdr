@@ -48,6 +48,12 @@ import {
 import type { SstvModeId } from './sstv/sstvModes';
 import { buildTetraSyncSlotBits, TetraSessionTracker } from './tetra/tetraDissector';
 import { modulateTetraSlotsIq, TetraPhyScanner } from './tetra/tetraPhy';
+import {
+  buildSyntheticVdl2AcarsAvlc,
+  buildSyntheticVdl2XidAvlc,
+  Vdl2SessionTracker,
+} from './vdl2/vdl2Dissector';
+import { modulateVdl2BurstIq, Vdl2ChannelDemodulator } from './vdl2/vdl2Phy';
 import type {
   DecodedPacket,
   DmrVoiceSlotFilter,
@@ -64,6 +70,7 @@ const dabEnsembleParser = new DabEnsembleParser();
 const dabAudioSession = new DabAudioSession();
 const dmrTracker = new DmrSessionTracker();
 const tetraTracker = new TetraSessionTracker();
+const vdl2Tracker = new Vdl2SessionTracker();
 const pagerTracker = new PagerSessionTracker();
 let lastTetraStatePostMs = 0;
 const sstvDecoder = new SstvDecoder(12_000);
@@ -747,6 +754,28 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'vdl2Frames') {
+    if (msg.activeChannelsHz) {
+      vdl2Tracker.setActiveChannels(msg.activeChannelsHz);
+    }
+    const packets: DecodedPacket[] = [];
+    for (const f of msg.frames) {
+      const pkt = vdl2Tracker.processFrame(f);
+      if (pkt) packets.push(pkt);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+      postOut({ type: 'vdl2State', state: vdl2Tracker.getLiveState() });
+    }
+    return;
+  }
+
+  if (msg.type === 'clearVdl2') {
+    vdl2Tracker.reset();
+    postOut({ type: 'vdl2State', state: vdl2Tracker.getLiveState() });
+    return;
+  }
+
   if (msg.type === 'ismBursts') {
     const packets: DecodedPacket[] = [];
     for (const b of msg.bursts) {
@@ -1006,6 +1035,36 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     }
     if (msg.kind === 'acars') {
       runAcarsLoopbackTest();
+      return;
+    }
+    if (msg.kind === 'vdl2') {
+      const gsif = buildSyntheticVdl2XidAvlc({
+        groundIcao24: 0x2088a1,
+        airportIcao: 'EGLL',
+      });
+      const acarsAvlc = buildSyntheticVdl2AcarsAvlc({
+        srcIcao24: 0x40093e,
+        dstIcao24: 0x2088a1,
+        acarsBodyAscii: '2.G-XWBA\x15H11\x02M42ABA0117POSN N5128.4W00027.3 FL280 CLIMBING\x03',
+      });
+      const mod = modulateVdl2BurstIq({
+        avlcFrames: [gsif, acarsAvlc],
+        sampleRateHz: 63_000,
+        freqOffsetHz: -620,
+        snrDb: 18,
+      });
+      const demod = new Vdl2ChannelDemodulator(mod.sampleRateHz);
+      const rawFrames = demod.processBasebandIq(mod.iq, mod.iq.length >>> 1, 136_975_000);
+      vdl2Tracker.setActiveChannels([136_975_000]);
+      const packets: DecodedPacket[] = [];
+      for (const f of rawFrames) {
+        const pkt = vdl2Tracker.processFrame(f);
+        if (pkt) packets.push(pkt);
+      }
+      if (packets.length > 0) {
+        postOut({ type: 'packets', packets });
+      }
+      postOut({ type: 'vdl2State', state: vdl2Tracker.getLiveState() });
       return;
     }
     if (msg.kind === 'ism') {

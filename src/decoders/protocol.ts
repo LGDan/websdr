@@ -28,6 +28,8 @@ import type {
   PagerRawEvent,
   TetraLiveState,
   TetraRawBurst,
+  Vdl2LiveState,
+  Vdl2RawFrame,
 } from './types';
 
 export type DecoderWorkerInbound =
@@ -36,6 +38,7 @@ export type DecoderWorkerInbound =
   | { type: 'burst'; burst: IqBurstCapture }
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
+  | { type: 'vdl2Frames'; frames: Vdl2RawFrame[]; activeChannelsHz?: number[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
@@ -87,6 +90,7 @@ export type DecoderWorkerInbound =
     }
   | { type: 'clearDmr' }
   | { type: 'clearTetra' }
+  | { type: 'clearVdl2' }
   | { type: 'clearPager' }
   | { type: 'clearAdsb' }
   | {
@@ -96,6 +100,7 @@ export type DecoderWorkerInbound =
         | 'lorawan'
         | 'adsb'
         | 'acars'
+        | 'vdl2'
         | 'ism'
         | 'dab'
         | 'dmr'
@@ -112,6 +117,7 @@ export type DecoderWorkerOutbound =
   | { type: 'adsbAircraft'; aircraft: AdsbAircraftState[] }
   | { type: 'dmrState'; state: DmrLiveState }
   | { type: 'tetraState'; state: TetraLiveState }
+  | { type: 'vdl2State'; state: Vdl2LiveState }
   | { type: 'pagerState'; state: PagerLiveState }
   | { type: 'sstvRows'; rows: SstvRowEvent[]; status: SstvStatusSnapshot }
   | { type: 'sstvStatus'; status: SstvStatusSnapshot }

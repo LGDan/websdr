@@ -9,6 +9,7 @@ import type {
   IsmPulseBurst,
   PagerRawEvent,
   TetraRawBurst,
+  Vdl2RawFrame,
 } from '../decoders/types';
 import type { DspTelemetry, RnnoiseStatus } from '../types/sdr';
 import type { IqRecordingPayload } from './iqRecorder';
@@ -30,6 +31,7 @@ export type DspWorkerOutbound =
   | { type: 'burst'; burst: IqBurstCapture }
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
   | { type: 'acarsFrames'; frames: AcarsRawFrame[] }
+  | { type: 'vdl2Frames'; frames: Vdl2RawFrame[]; activeChannelsHz: number[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }

@@ -13,6 +13,7 @@ interface PacketConsoleProps {
   loraEnabled: boolean;
   adsbEnabled: boolean;
   acarsEnabled: boolean;
+  vdl2Enabled: boolean;
   ismEnabled: boolean;
   dmrEnabled: boolean;
   tetraEnabled: boolean;
@@ -38,6 +39,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   loraEnabled,
   adsbEnabled,
   acarsEnabled,
+  vdl2Enabled,
   ismEnabled,
   dmrEnabled,
   tetraEnabled,
@@ -59,6 +61,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   const activeLabels: string[] = [];
   if (adsbEnabled) activeLabels.push('ADS-B');
   if (acarsEnabled) activeLabels.push('ACARS');
+  if (vdl2Enabled) activeLabels.push('VDL2');
   if (dmrEnabled) activeLabels.push('DMR');
   if (tetraEnabled) activeLabels.push('TETRA');
   if (pagerEnabled) activeLabels.push('PAGER');

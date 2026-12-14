@@ -21,6 +21,7 @@ const DECODER_LABELS: Record<ActiveDecoderId, string> = {
   dab: 'DAB',
   adsb: 'ADS-B',
   acars: 'ACARS',
+  vdl2: 'VDL2',
   dmr: 'DMR',
   tetra: 'TETRA',
   pager: 'Pager (POCSAG/FLEX)',

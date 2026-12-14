@@ -372,7 +372,11 @@ export function dissectAcarsFrame(frame: AcarsRawFrame): DecodedPacket {
   const registration = rawReg.replace(/^\.+/, '') || 'UNKNOWN';
   const ackByte = len > 8 ? b[8] : 0x15;
   const ack = ackByte === 0x15 ? 'NAK' : String.fromCharCode(ackByte);
-  const label = sanitizeAscii(b, 9, Math.min(11, len)) || '??';
+  const rawLabel =
+    len >= 11 && b[9] === 0x5f && b[10] === 0x7f
+      ? '_d'
+      : sanitizeAscii(b, 9, Math.min(11, len));
+  const label = rawLabel || '??';
   const blockIdByte = len > 11 ? b[11] : 0x15;
   const blockId = blockIdByte === 0x15 ? 'NAK' : String.fromCharCode(blockIdByte);
 

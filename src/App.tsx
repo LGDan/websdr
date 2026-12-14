@@ -34,7 +34,11 @@ import type {
   SstvDecoderConfig,
   TetraDecoderConfig,
   TetraLiveState,
+  Vdl2DecoderConfig,
+  Vdl2LiveState,
+  Vdl2RegionPresetId,
 } from './decoders/types';
+import { VDL2_REGION_PRESETS } from './decoders/vdl2/vdl2Dissector';
 import {
   compositeLrptStrip,
   LRPT_SWATH_WIDTH,
@@ -209,6 +213,12 @@ const INITIAL_ACARS_CONFIG: AcarsDecoderConfig = {
   enabled: false,
   region: 'global',
   channelsHz: ACARS_REGION_PRESETS.global.channelsHz,
+};
+
+const INITIAL_VDL2_CONFIG: Vdl2DecoderConfig = {
+  enabled: false,
+  region: 'europe',
+  channelsHz: VDL2_REGION_PRESETS.europe.channelsHz,
 };
 
 const INITIAL_ISM_CONFIG: IsmDecoderConfig = {
@@ -386,6 +396,8 @@ export const App: React.FC = () => {
   const [loraConfig, setLoraConfig] = useState<LoraDecoderConfig>(INITIAL_LORA_CONFIG);
   const [adsbConfig, setAdsbConfig] = useState<AdsbDecoderConfig>(INITIAL_ADSB_CONFIG);
   const [acarsConfig, setAcarsConfig] = useState<AcarsDecoderConfig>(INITIAL_ACARS_CONFIG);
+  const [vdl2Config, setVdl2Config] = useState<Vdl2DecoderConfig>(INITIAL_VDL2_CONFIG);
+  const [vdl2State, setVdl2State] = useState<Vdl2LiveState | null>(null);
   const [ismConfig, setIsmConfig] = useState<IsmDecoderConfig>(INITIAL_ISM_CONFIG);
   const [dabConfig, setDabConfig] = useState<DabDecoderConfig>(INITIAL_DAB_CONFIG);
   const [dmrConfig, setDmrConfig] = useState<DmrDecoderConfig>({
@@ -458,6 +470,8 @@ export const App: React.FC = () => {
   adsbConfigRef.current = adsbConfig;
   const acarsConfigRef = useRef(acarsConfig);
   acarsConfigRef.current = acarsConfig;
+  const vdl2ConfigRef = useRef(vdl2Config);
+  vdl2ConfigRef.current = vdl2Config;
   const ismConfigRef = useRef(ismConfig);
   ismConfigRef.current = ismConfig;
   const dabConfigRef = useRef(dabConfig);
@@ -851,6 +865,8 @@ export const App: React.FC = () => {
         setDetectiveError(null);
       } else if (msg.type === 'tetraState') {
         setTetraState(msg.state);
+      } else if (msg.type === 'vdl2State') {
+        setVdl2State(msg.state);
       }
     };
 
@@ -979,6 +995,15 @@ export const App: React.FC = () => {
           type: 'acarsFrames',
           frames: msg.frames,
         } satisfies DecoderWorkerInbound);
+      } else if (msg.type === 'vdl2Frames' && msg.frames.length > 0) {
+        decoderWorker.postMessage(
+          {
+            type: 'vdl2Frames',
+            frames: msg.frames,
+            activeChannelsHz: msg.activeChannelsHz,
+          } satisfies DecoderWorkerInbound,
+          msg.frames.map((f) => f.avlcBytes.buffer),
+        );
       } else if (msg.type === 'ismBursts' && msg.bursts.length > 0) {
         decoderWorker.postMessage({
           type: 'ismBursts',
@@ -1125,6 +1150,8 @@ export const App: React.FC = () => {
         adsbMinSnrDb: a.minSnrDb,
         acarsDecoderEnabled: ac.enabled,
         acarsChannelsHz: ac.channelsHz,
+        vdl2DecoderEnabled: vdl2ConfigRef.current.enabled,
+        vdl2ChannelsHz: vdl2ConfigRef.current.channelsHz,
         ismDecoderEnabled: ism.enabled,
         ismBandwidthHz: ism.bandwidthHz,
         ismThresholdDb: ism.thresholdDb,
@@ -2278,6 +2305,7 @@ export const App: React.FC = () => {
         | 'lorawan'
         | 'adsb'
         | 'acars'
+        | 'vdl2'
         | 'ism'
         | 'dab'
         | 'dmr'
@@ -2709,6 +2737,85 @@ export const App: React.FC = () => {
     setTetraState(null);
     postToDecoder({ type: 'clearTetra' });
   }, [postToDecoder]);
+
+  const handleUpdateVdl2Config = useCallback(
+    (partial: Partial<Vdl2DecoderConfig>) => {
+      setVdl2Config((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: {
+            vdl2DecoderEnabled: next.enabled,
+            vdl2ChannelsHz: next.channelsHz,
+          },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleClearVdl2 = useCallback(() => {
+    setVdl2State(null);
+    postToDecoder({ type: 'clearVdl2' });
+  }, [postToDecoder]);
+
+  const handleTuneVdl2Preset = useCallback(
+    async (region: Exclude<Vdl2RegionPresetId, 'vfo'>) => {
+      setErrorMessage(null);
+      const preset = VDL2_REGION_PRESETS[region];
+      const targetCenter = preset.centerFreqHz;
+      const vfoOffsetHz = preset.primaryFreqHz - targetCenter;
+      const targetRate = 1_024_000;
+
+      try {
+        let actualRate = targetRate;
+        if (sourceRef.current) {
+          actualRate = await sourceRef.current.setSampleRate(targetRate);
+          await sourceRef.current.setCenterFrequency(targetCenter);
+        }
+
+        if (radioRef.current.demodPlaying) {
+          await audioRef.current?.suspend();
+        }
+
+        setRadio((prev) => ({
+          ...prev,
+          centerFreqHz: targetCenter,
+          vfoOffsetHz,
+          sampleRateHz: actualRate,
+          mode: 'NFM',
+          bandwidthHz: 25_000,
+          demodPlaying: false,
+        }));
+        setVdl2Config({
+          enabled: true,
+          region,
+          channelsHz: preset.channelsHz,
+        });
+        setConsoleOpen(true);
+        setClearSignal((n) => n + 1);
+
+        postToWorker({
+          type: 'config',
+          partial: {
+            centerFreqHz: targetCenter,
+            vfoOffsetHz,
+            sampleRateHz: actualRate,
+            mode: 'NFM',
+            bandwidthHz: 25_000,
+            demodPlaying: false,
+            vdl2DecoderEnabled: true,
+            vdl2ChannelsHz: preset.channelsHz,
+          },
+        });
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [postToWorker],
+  );
 
   const handleTuneTetraFreq = useCallback(
     async (freqHz?: number) => {
@@ -3348,6 +3455,7 @@ export const App: React.FC = () => {
               loraEnabled={loraConfig.enabled}
               adsbEnabled={adsbConfig.enabled}
               acarsEnabled={acarsConfig.enabled}
+              vdl2Enabled={vdl2Config.enabled}
               ismEnabled={ismConfig.enabled}
               dmrEnabled={dmrConfig.enabled}
               tetraEnabled={tetraConfig.enabled}
@@ -3361,10 +3469,12 @@ export const App: React.FC = () => {
                 setBurstsDetected(0);
                 setDmrState(null);
                 setTetraState(null);
+                setVdl2State(null);
                 setPagerState(null);
                 postToDecoder({ type: 'clearAdsb' });
                 postToDecoder({ type: 'clearDmr' });
                 postToDecoder({ type: 'clearTetra' });
+                postToDecoder({ type: 'clearVdl2' });
                 postToDecoder({ type: 'clearPager' });
               }}
               onExportBurst={handleExportBurst}
@@ -3462,6 +3572,7 @@ export const App: React.FC = () => {
               {(loraConfig.enabled ||
                 adsbConfig.enabled ||
                 acarsConfig.enabled ||
+                vdl2Config.enabled ||
                 ismConfig.enabled ||
                 dabConfig.enabled ||
                 dmrConfig.enabled ||
@@ -3625,6 +3736,8 @@ export const App: React.FC = () => {
                 loraConfig={loraConfig}
                 adsbConfig={adsbConfig}
                 acarsConfig={acarsConfig}
+                vdl2Config={vdl2Config}
+                vdl2State={vdl2State}
                 ismConfig={ismConfig}
                 dabConfig={dabConfig}
                 dabEnsemble={dabEnsemble}
@@ -3653,6 +3766,7 @@ export const App: React.FC = () => {
                     (p) =>
                       p.protocol !== 'adsb' &&
                       p.protocol !== 'acars' &&
+                      p.protocol !== 'vdl2' &&
                       p.protocol !== 'ism' &&
                       p.protocol !== 'dmr' &&
                       p.protocol !== 'tetra' &&
@@ -3667,6 +3781,9 @@ export const App: React.FC = () => {
                 }
                 acarsMessagesDecoded={
                   decodedPackets.filter((p) => p.protocol === 'acars').length
+                }
+                vdl2FramesDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'vdl2').length
                 }
                 ismPacketsDecoded={
                   decodedPackets.filter((p) => p.protocol === 'ism').length
@@ -3689,6 +3806,9 @@ export const App: React.FC = () => {
                 onUpdateLoraConfig={handleUpdateLoraConfig}
                 onUpdateAdsbConfig={handleUpdateAdsbConfig}
                 onUpdateAcarsConfig={handleUpdateAcarsConfig}
+                onUpdateVdl2Config={handleUpdateVdl2Config}
+                onTuneVdl2Preset={(r) => void handleTuneVdl2Preset(r)}
+                onClearVdl2={handleClearVdl2}
                 onUpdateIsmConfig={handleUpdateIsmConfig}
                 onUpdateDabConfig={handleUpdateDabConfig}
                 onUpdateDmrConfig={handleUpdateDmrConfig}
@@ -3771,6 +3891,7 @@ export const App: React.FC = () => {
                       else if (dec === 'lrpt') handleUpdateLrptConfig({ enabled: true });
                       else if (dec === 'lora') handleUpdateLoraConfig({ enabled: true });
                       else if (dec === 'acars') handleUpdateAcarsConfig({ enabled: true });
+                      else if (dec === 'vdl2') handleUpdateVdl2Config({ enabled: true });
                       else if (dec === 'adsb') handleUpdateAdsbConfig({ enabled: true });
                       else if (dec === 'dab') handleUpdateDabConfig({ enabled: true });
                     }}

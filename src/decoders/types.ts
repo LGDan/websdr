@@ -30,7 +30,44 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'pager' | 'sstv' | 'lrpt';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'pager' | 'sstv' | 'lrpt';
+
+export type Vdl2RegionPresetId = 'europe' | 'north_america' | 'global' | 'vfo';
+
+export interface Vdl2DecoderConfig {
+  enabled: boolean;
+  region: Vdl2RegionPresetId;
+  channelsHz: number[];
+}
+
+export interface Vdl2RawFrame {
+  timestampMs: number;
+  freqHz: number;
+  snrDb: number;
+  cfoHz: number;
+  rsCorrectedBytes: number;
+  /** CRC-verified raw AVLC frame bytes (excluding opening/closing 0x7E flags and trailing 2-byte FCS). */
+  avlcBytes: Uint8Array;
+}
+
+export interface Vdl2SeenStation {
+  icaoHex: string;
+  kind: 'aircraft' | 'ground';
+  label: string | null; // Flight/Reg or Airport ICAO code (e.g. EGLL)
+  lastSummary: string;
+  framesCount: number;
+  lastSeenMs: number;
+}
+
+export interface Vdl2LiveState {
+  framesDecoded: number;
+  acarsFrames: number;
+  cpdlcFrames: number;
+  xidFrames: number;
+  rsCorrectedBytes: number;
+  activeChannelsHz: number[];
+  stations: Vdl2SeenStation[];
+}
 
 export interface TetraDecoderConfig {
   enabled: boolean;
@@ -503,6 +540,7 @@ export type DecodedProtocolKind =
   | 'lora'
   | 'adsb'
   | 'acars'
+  | 'vdl2'
   | 'ism'
   | 'dmr'
   | 'tetra'

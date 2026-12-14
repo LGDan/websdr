@@ -2509,6 +2509,57 @@ input[type='number'] {
   color: #7dd3fc;
 }
 
+.proto-pill.proto-tetra {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #6ee7b7;
+}
+
+.proto-pill.proto-vdl2 {
+  background: rgba(99, 102, 241, 0.22);
+  border-color: rgba(99, 102, 241, 0.5);
+  color: #c7d2fe;
+}
+
+.vdl2-ch-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.vdl2-ch-pill {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.12);
+  color: #64748b;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.vdl2-ch-pill.in-span {
+  background: rgba(99, 102, 241, 0.2);
+  color: #c7d2fe;
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.vdl2-kind-tag {
+  font-size: 8.5px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.vdl2-kind-tag.aircraft {
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+
+.vdl2-kind-tag.ground {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+
 /* Meteor-M2-4 LRPT Satellite Panel */
 .lrpt-telemetry-box {
   display: flex;

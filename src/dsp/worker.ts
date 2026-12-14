@@ -185,6 +185,17 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         });
       }
 
+      if (result.vdl2Frames.length > 0) {
+        postOutbound(
+          {
+            type: 'vdl2Frames',
+            frames: result.vdl2Frames,
+            activeChannelsHz: result.vdl2ActiveChannelsHz,
+          },
+          result.vdl2Frames.map((f) => f.avlcBytes.buffer),
+        );
+      }
+
       if (result.ismBursts.length > 0) {
         postOutbound({
           type: 'ismBursts',
