@@ -134,6 +134,8 @@ interface PendingFollowup {
   cfoHz: number;
   unitHz: number;
   corr: number;
+  /** RF carrier power measured during Voice A sync burst (used to detect unkeying). */
+  refPwr: number;
 }
 
 interface PendingSyncBurst {
@@ -375,6 +377,12 @@ export class DmrPhyScanner {
 
               // If this is a Voice Sync (Burst A), schedule Bursts B..F (+1..+5 frames = +288 syms each)
               if (bestHit.def.isVoice) {
+                let refPwrSum = 0;
+                for (let s = 0; s < 24; s += 2) {
+                  refPwrSum += this.sampleRing(this.pwrRing, bestStart + s * sps);
+                }
+                const refPwr = refPwrSum / 12;
+
                 for (let k = 1; k <= 5; k++) {
                   this.pendingFollowups.push({
                     syncStartSample: bestStart + k * DMR_FRAME_SYMBOLS * sps,
@@ -385,8 +393,11 @@ export class DmrPhyScanner {
                     cfoHz: bestHit.cfoHz,
                     unitHz: bestHit.unitHz,
                     corr: bestHit.corr,
+                    refPwr,
                   });
                 }
+                // Keep chronological order so simultaneous TS1 + TS2 calls never block each other
+                this.pendingFollowups.sort((a, b) => a.syncStartSample - b.syncStartSample);
               }
             }
           }
@@ -408,6 +419,7 @@ export class DmrPhyScanner {
           job.cfoHz,
           job.unitHz,
           job.corr,
+          0,
           freqHz,
         );
         if (burst) out.push(burst);
@@ -428,6 +440,7 @@ export class DmrPhyScanner {
           job.cfoHz,
           job.unitHz,
           job.corr,
+          job.refPwr,
           freqHz,
         );
         if (burst) out.push(burst);
@@ -449,6 +462,7 @@ export class DmrPhyScanner {
     cfoHz: number,
     unitHz: number,
     corr: number,
+    refPwr: number,
     freqHz: number,
   ): DmrRawBurst | null {
     const sps = this.sps;
@@ -458,15 +472,16 @@ export class DmrPhyScanner {
       return null;
     }
 
-    // Measure burst RF power vs quiet floor (skip if burst is actually dead air on a follow-up slot)
+    // Measure burst RF power; for Voice B..F compare against Voice A carrier power (refPwr)
+    // so continuous BS repeaters (where noisePwr rises to carrier level) NEVER drop Voice B..F!
     let pwrSum = 0;
     for (let k = 0; k < DMR_BURST_SYMBOLS; k += 4) {
       pwrSum += this.sampleRing(this.pwrRing, burstStart + k * sps);
     }
     const burstPwr = pwrSum / (DMR_BURST_SYMBOLS / 4);
     const snrDb = 10 * Math.log10((burstPwr + 1e-12) / (this.noisePwr + 1e-12));
-    if (voiceBurstIndex > 0 && snrDb < 2.5) {
-      return null; // Transmitter unkeyed before end of superframe
+    if (voiceBurstIndex > 0 && refPwr > 0 && burstPwr < refPwr * 0.12) {
+      return null; // RF carrier dropped >9 dB below Voice A -> transmitter unkeyed
     }
 
     // Extract 132 dibits (54 left + 24 sync/EMB + 54 right)

@@ -761,9 +761,7 @@ export const App: React.FC = () => {
           setLrptLiveRevision((r) => r + 1);
         }
       } else if (msg.type === 'dmrAudio') {
-        if (msg.playLive) {
-          audio.pushStereoSamples(msg.samples, msg.samples);
-        }
+        // Record BEFORE transferring msg.samples.buffer to the AudioWorklet (transfer detaches the buffer!)
         if (dmrRecordingRef.current) {
           const slot = msg.timeslot;
           const now = Date.now();
@@ -802,6 +800,9 @@ export const App: React.FC = () => {
           if (active.totalSamples >= active.sampleRateHz * 60) {
             finalizeDmrRecSlot(slot);
           }
+        }
+        if (msg.playLive) {
+          audio.pushStereoSamples(msg.samples, msg.samples);
         }
       } else if (msg.type === 'dmrCallEnded') {
         if (dmrRecordingRef.current) {
@@ -2531,8 +2532,21 @@ export const App: React.FC = () => {
   const handleTuneDmrBand = useCallback(
     async (freqHz?: number) => {
       const targetFreq = freqHz ?? radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
-      setDmrConfig((prev) => ({ ...prev, enabled: true }));
+      const nextVoiceSlot: DmrVoiceSlotFilter =
+        dmrConfigRef.current.voiceSlot === 'off' ? 'any' : dmrConfigRef.current.voiceSlot;
+      setDmrConfig({ enabled: true, voiceSlot: nextVoiceSlot });
       setConsoleOpen(true);
+
+      // Pause analog NFM audio & DAB audio so AMBE+2 digital speech plays cleanly without 4-FSK buzz
+      setDabAudioStatus(null);
+      postToDecoder({ type: 'selectDabService', service: null });
+      let audioRate = 48_000;
+      if (audioRef.current) {
+        audioRef.current.clearBuffer();
+        audioRate = await audioRef.current.ensureStarted();
+        audioRef.current.setVolume(radioRef.current.volume);
+        audioRef.current.setMuted(radioRef.current.muted);
+      }
 
       // Set NFM 12.5 kHz channel width cleanly for DMR (7.6 kHz occupied BW)
       const r = radioRef.current;
@@ -2556,6 +2570,7 @@ export const App: React.FC = () => {
         vfoOffsetHz: nextVfo,
         mode: 'NFM',
         bandwidthHz: 12_500,
+        demodPlaying: false,
       }));
       postToWorker({
         type: 'config',
@@ -2564,10 +2579,18 @@ export const App: React.FC = () => {
           vfoOffsetHz: nextVfo,
           mode: 'NFM',
           bandwidthHz: 12_500,
+          demodPlaying: false,
           dmrDecoderEnabled: true,
+          dabSelectedSubchannel: null,
         },
       });
       postToDecoder({ type: 'clearDmr' });
+      postToDecoder({
+        type: 'setDmrVoice',
+        voiceSlot: nextVoiceSlot,
+        recordEnabled: dmrRecordingRef.current,
+        audioSampleRateHz: audioRate,
+      });
     },
     [postToDecoder, postToWorker],
   );

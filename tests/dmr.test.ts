@@ -350,4 +350,46 @@ describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
     expect(fname).toContain('dmr-TS1-CC0-Site_Ops_1-to-ID112309-');
     expect(fname.endsWith('.wav')).toBe(true);
   });
+
+  it('captures all 6 Voice A..F bursts on a continuous BS repeater without dropping B..F', () => {
+    // Build a continuous BS repeater stream: 1 second of steady carrier (raising noisePwr to carrier level!)
+    // followed by a full 6-burst Voice Superframe (Voice A at offset 0, Voice B..F at +288..+1440 syms).
+    const voiceA = new Uint8Array(132);
+    const bsVoiceSyncHex = '755FD7DF75F7';
+    for (let i = 0; i < 24; i++) {
+      const hexPair = Number.parseInt(bsVoiceSyncHex.slice(i >> 1, (i >> 1) + 1), 16);
+      // Extract 2 bits per dibit from 48-bit hex string
+      const byteIdx = i >>> 2;
+      const byteVal = Number.parseInt(bsVoiceSyncHex.slice(byteIdx * 2, byteIdx * 2 + 2), 16);
+      const shift = 6 - (i & 3) * 2;
+      voiceA[54 + i] = (byteVal >>> shift) & 3;
+      void hexPair;
+    }
+
+    const voiceFollow = new Uint8Array(132);
+    const mod = modulateDmrBurstsIq({
+      bursts: [
+        { dibits: voiceA, offsetSymbols: 4800 }, // 1.0 sec into continuous carrier!
+        { dibits: voiceFollow, offsetSymbols: 4800 + 288 },
+        { dibits: voiceFollow, offsetSymbols: 4800 + 576 },
+        { dibits: voiceFollow, offsetSymbols: 4800 + 864 },
+        { dibits: voiceFollow, offsetSymbols: 4800 + 1152 },
+        { dibits: voiceFollow, offsetSymbols: 4800 + 1440 },
+      ],
+      sampleRateHz: 48_000,
+    });
+
+    // Make carrier continuous across the entire 1.0 s lead-in (simulating 24/7 BS repeater!)
+    for (let n = 0; n < 48_000; n++) {
+      mod.iq[n * 2] = 0.7;
+      mod.iq[n * 2 + 1] = 0;
+    }
+
+    const phy = new DmrPhyScanner(48_000);
+    const bursts = phy.processBasebandIq(mod.iq, mod.iq.length / 2, 446_000_000);
+    const voiceIndices = bursts
+      .filter((b) => b.voiceBurstIndex >= 0)
+      .map((b) => b.voiceBurstIndex);
+    expect(voiceIndices).toEqual([0, 1, 2, 3, 4, 5]);
+  });
 });
