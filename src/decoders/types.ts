@@ -30,7 +30,33 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora' | 'dab' | 'dmr' | 'pager';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'ism' | 'lora' | 'dab' | 'dmr' | 'pager' | 'sstv' | 'lrpt';
+
+export interface SstvDecoderConfig {
+  enabled: boolean;
+  autoSync: boolean;
+  slantMsPerLine: number;
+}
+
+export interface LrptDecoderConfig {
+  enabled: boolean;
+  modMode: 'oqpsk' | 'qpsk';
+  compositeMode: 'rgb122' | 'ch1' | 'ch2' | 'ch3' | 'ir';
+}
+
+export interface LrptLiveState {
+  locked: boolean;
+  snrDb: number;
+  cfoHz: number;
+  caduFrames: number;
+  rsCorrected: number;
+  rsFailed: number;
+  packetsDecoded: number;
+  stripsDecoded: number;
+  activeApids: number[];
+  onboardTime: string | null;
+  constellation: Float32Array;
+}
 
 export interface PagerDecoderConfig {
   enabled: boolean;
@@ -392,7 +418,9 @@ export type DecodedProtocolKind =
   | 'ism'
   | 'dmr'
   | 'pocsag'
-  | 'flex';
+  | 'flex'
+  | 'sstv'
+  | 'lrpt';
 
 export interface BurstDiagnostic {
   burstId: string;

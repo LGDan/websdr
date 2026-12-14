@@ -15,6 +15,8 @@ import {
   type DmrBookLabels,
   type DmrEntityKind,
 } from '../../decoders/dmr/dmrBook';
+import type { SstvStatusSnapshot } from '../../decoders/sstv/sstvDecoder';
+import type { SstvModeId } from '../../decoders/sstv/sstvModes';
 import type {
   AcarsDecoderConfig,
   AcarsRegionPresetId,
@@ -31,9 +33,15 @@ import type {
   LoraDecoderConfig,
   LoraProfileId,
   LoraSpreadFactor,
+  LrptDecoderConfig,
+  LrptLiveState,
   PagerDecoderConfig,
   PagerLiveState,
+  SstvDecoderConfig,
 } from '../../decoders/types';
+import type { DemodulationMode } from '../../types/sdr';
+import { LrptPanel } from './LrptPanel';
+import { SstvPanel, type SstvGalleryItem } from './SstvPanel';
 
 interface DecoderPanelProps {
   regionProfile: RegionProfile;
@@ -55,6 +63,15 @@ interface DecoderPanelProps {
   dmrClips: readonly DmrVoiceClip[];
   pagerConfig: PagerDecoderConfig;
   pagerState: PagerLiveState | null;
+  sstvConfig: SstvDecoderConfig;
+  sstvStatus: SstvStatusSnapshot | null;
+  sstvLiveCanvas: HTMLCanvasElement | null;
+  sstvLiveRevision: number;
+  sstvGallery: readonly SstvGalleryItem[];
+  lrptConfig: LrptDecoderConfig;
+  lrptState: LrptLiveState | null;
+  lrptLiveCanvas: HTMLCanvasElement | null;
+  lrptLiveRevision: number;
   burstsDetected: number;
   loraPacketsDecoded: number;
   adsbFramesDecoded: number;
@@ -75,6 +92,15 @@ interface DecoderPanelProps {
   onUpdatePagerConfig: (partial: Partial<PagerDecoderConfig>) => void;
   onClearPager: () => void;
   onTunePagerFreq: (freqHz?: number) => void;
+  onUpdateSstvConfig: (partial: Partial<SstvDecoderConfig>) => void;
+  onTuneSstvPreset: (freqHz?: number, mode?: DemodulationMode, bandwidthHz?: number) => void;
+  onSstvForceStart: (modeId: SstvModeId) => void;
+  onSstvStop: () => void;
+  onClearSstv: () => void;
+  onDeleteSstvGalleryItem: (id: string) => void;
+  onUpdateLrptConfig: (partial: Partial<LrptDecoderConfig>) => void;
+  onTuneLrptPreset: (freqHz: number) => void;
+  onClearLrpt: () => void;
   onChangeDmrVoiceSlot: (slot: DmrVoiceSlotFilter) => void;
   onToggleDmrRecording: () => void;
   onDeleteDmrClip: (id: string) => void;
@@ -99,7 +125,10 @@ interface DecoderPanelProps {
       | 'dab'
       | 'dmr'
       | 'pocsag'
-      | 'flex',
+      | 'flex'
+      | 'sstv_pd120'
+      | 'sstv_martin1'
+      | 'lrpt',
   ) => void;
   onExportLastBurst: () => void;
   onImportBurstFile: (file: File) => void;
@@ -128,6 +157,15 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   dmrClips,
   pagerConfig,
   pagerState,
+  sstvConfig,
+  sstvStatus,
+  sstvLiveCanvas,
+  sstvLiveRevision,
+  sstvGallery,
+  lrptConfig,
+  lrptState,
+  lrptLiveCanvas,
+  lrptLiveRevision,
   burstsDetected,
   loraPacketsDecoded,
   adsbFramesDecoded,
@@ -148,6 +186,15 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdatePagerConfig,
   onClearPager,
   onTunePagerFreq,
+  onUpdateSstvConfig,
+  onTuneSstvPreset,
+  onSstvForceStart,
+  onSstvStop,
+  onClearSstv,
+  onDeleteSstvGalleryItem,
+  onUpdateLrptConfig,
+  onTuneLrptPreset,
+  onClearLrpt,
   onChangeDmrVoiceSlot,
   onToggleDmrRecording,
   onDeleteDmrClip,
@@ -282,6 +329,18 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('pager')}
         >
           Pager {pagerConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'sstv' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('sstv')}
+        >
+          SSTV {sstvConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'lrpt' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('lrpt')}
+        >
+          Meteor {lrptConfig.enabled ? '●' : ''}
         </button>
         <button
           className={`mode-btn ${activeDecoder === 'ism' ? 'active' : ''}`}
@@ -1339,6 +1398,36 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             inverted polarity and BCH(31,21) error correction.
           </p>
         </>
+      ) : activeDecoder === 'sstv' ? (
+        <SstvPanel
+          centerFreqHz={centerFreqHz}
+          vfoOffsetHz={vfoOffsetHz}
+          config={sstvConfig}
+          status={sstvStatus}
+          liveCanvas={sstvLiveCanvas}
+          liveRevision={sstvLiveRevision}
+          gallery={sstvGallery}
+          onUpdateConfig={onUpdateSstvConfig}
+          onTunePreset={onTuneSstvPreset}
+          onForceStart={onSstvForceStart}
+          onStopCurrent={onSstvStop}
+          onClear={onClearSstv}
+          onDeleteGalleryItem={onDeleteSstvGalleryItem}
+          onRunLoopback={onRunLoopback}
+        />
+      ) : activeDecoder === 'lrpt' ? (
+        <LrptPanel
+          centerFreqHz={centerFreqHz}
+          vfoOffsetHz={vfoOffsetHz}
+          config={lrptConfig}
+          state={lrptState}
+          liveCanvas={lrptLiveCanvas}
+          liveRevision={lrptLiveRevision}
+          onUpdateConfig={onUpdateLrptConfig}
+          onTunePreset={onTuneLrptPreset}
+          onClear={onClearLrpt}
+          onRunLoopback={() => onRunLoopback('lrpt')}
+        />
       ) : activeDecoder === 'ism' ? (
         <>
           <div className="card-header">

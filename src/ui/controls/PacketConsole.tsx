@@ -16,6 +16,8 @@ interface PacketConsoleProps {
   ismEnabled: boolean;
   dmrEnabled: boolean;
   pagerEnabled: boolean;
+  sstvEnabled: boolean;
+  lrptEnabled: boolean;
   onClearPackets: () => void;
   onExportBurst: (burstId: string) => void;
   hasSavedBurst: (burstId: string) => boolean;
@@ -38,6 +40,8 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   ismEnabled,
   dmrEnabled,
   pagerEnabled,
+  sstvEnabled,
+  lrptEnabled,
   onClearPackets,
   onExportBurst,
   hasSavedBurst,
@@ -55,6 +59,8 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   if (acarsEnabled) activeLabels.push('ACARS');
   if (dmrEnabled) activeLabels.push('DMR');
   if (pagerEnabled) activeLabels.push('PAGER');
+  if (sstvEnabled) activeLabels.push('SSTV');
+  if (lrptEnabled) activeLabels.push('METEOR');
   if (ismEnabled) activeLabels.push('ISM');
   if (loraEnabled) activeLabels.push('LORA');
   const statusBadge = activeLabels.length > 0 ? `${activeLabels.join(' + ')} LIVE` : 'STANDBY';

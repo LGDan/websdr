@@ -8,6 +8,11 @@ import {
 } from '../decoders/dab/dabOfdmPhy';
 import { DmrPhyScanner } from '../decoders/dmr/dmrPhy';
 import { IsmOokSlicer } from '../decoders/ism/ismPhy';
+import {
+  LrptOqpskDemodulator,
+  type LrptModulationMode,
+  type LrptPhyChunkResult,
+} from '../decoders/lrpt/lrptPhy';
 import { PagerPhyScanner } from '../decoders/pager/pagerPhy';
 import type {
   AcarsRawFrame,
@@ -78,11 +83,16 @@ export interface DspPipelineConfig {
   pagerDecoderEnabled?: boolean;
   pagerPocsagEnabled?: boolean;
   pagerFlexEnabled?: boolean;
+  sstvDecoderEnabled?: boolean;
+  lrptDecoderEnabled?: boolean;
+  lrptModMode?: LrptModulationMode;
 }
 
 export interface DspProcessResult {
   spectrumDb: Float32Array | null;
   audioSamples: Float32Array | null;
+  sstvAudio: { samples: Float32Array; sampleRateHz: number; freqHz: number } | null;
+  lrptPhy: (LrptPhyChunkResult & { freqHz: number }) | null;
   burstCapture: IqBurstCapture | null;
   adsbFrames: AdsbRawFrame[];
   acarsFrames: AcarsRawFrame[];
@@ -145,6 +155,9 @@ export class DspPipeline {
   private pagerNco = new ComplexNco();
   private pagerDecimator: ChannelDecimator;
   private pagerScanner = new PagerPhyScanner();
+  private lrptNco = new ComplexNco();
+  private lrptDecimator: ChannelDecimator;
+  private lrptDemod = new LrptOqpskDemodulator();
   private dabPhy = new DabMode1OfdmPhy();
   private iqRecorder = new BasebandIqRecorder();
 
@@ -195,6 +208,7 @@ export class DspPipeline {
     this.ismDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 120_000);
     this.dmrDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
     this.pagerDecimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 16_000);
+    this.lrptDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 145_000);
 
     this.reconfigureChannelizer();
     this.reconfigureAudioPost();
@@ -296,7 +310,9 @@ export class DspPipeline {
       this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled ||
       this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled ||
       this.config.pagerPocsagEnabled !== prev.pagerPocsagEnabled ||
-      this.config.pagerFlexEnabled !== prev.pagerFlexEnabled
+      this.config.pagerFlexEnabled !== prev.pagerFlexEnabled ||
+      this.config.lrptDecoderEnabled !== prev.lrptDecoderEnabled ||
+      this.config.lrptModMode !== prev.lrptModMode
     ) {
       if (
         this.config.centerFreqHz !== prev.centerFreqHz ||
@@ -310,6 +326,12 @@ export class DspPipeline {
       }
       if (this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled) {
         this.pagerScanner.reset();
+      }
+      if (
+        this.config.lrptDecoderEnabled !== prev.lrptDecoderEnabled ||
+        this.config.lrptModMode !== prev.lrptModMode
+      ) {
+        this.lrptDemod.reset();
       }
       this.dabPhy.setSelectedSubchannel(this.config.dabSelectedSubchannel ?? null);
       this.reconfigureDecoderTap();
@@ -362,6 +384,9 @@ export class DspPipeline {
     this.pagerNco.reset();
     this.pagerDecimator.reset();
     this.pagerScanner.reset();
+    this.lrptNco.reset();
+    this.lrptDecimator.reset();
+    this.lrptDemod.reset();
     this.dabPhy.reset();
     this.iqRecorder.reset();
   }
@@ -491,6 +516,11 @@ export class DspPipeline {
       this.config.pagerPocsagEnabled !== false,
       this.config.pagerFlexEnabled !== false,
     );
+
+    // Meteor-M2-4 LRPT 72 ksps OQPSK/QPSK tap: ~256 kHz baseband, 145 kHz channel bandwidth
+    this.lrptNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const lrptRate = this.lrptDecimator.configure(this.config.sampleRateHz, 256_000, 145_000);
+    this.lrptDemod.configure(lrptRate, this.config.lrptModMode ?? 'oqpsk');
   }
 
   /**
@@ -502,6 +532,8 @@ export class DspPipeline {
       return {
         spectrumDb: null,
         audioSamples: null,
+        sstvAudio: null,
+        lrptPhy: null,
         burstCapture: null,
         adsbFrames: [],
         acarsFrames: [],
@@ -549,7 +581,8 @@ export class DspPipeline {
 
     // 3. VFO Channelizer + Demodulator + Voice Clarity + Audio Post-Processing Branch
     let audioSamples: Float32Array | null = null;
-    if (this.config.demodPlaying) {
+    let sstvAudio: { samples: Float32Array; sampleRateHz: number; freqHz: number } | null = null;
+    if (this.config.demodPlaying || this.config.sstvDecoderEnabled) {
       this.nco.mix(f32, numComplex, this.shiftedIq);
       // Optional pre-FIR complex IQ impulse noise blanker (leaves waterfall spectrum untouched)
       this.noiseBlanker.processInPlace(this.shiftedIq, numComplex);
@@ -583,26 +616,51 @@ export class DspPipeline {
 
         const produced = this.demodulator.process(bb, decimatedCount, this.audioScratch);
         if (produced > 0) {
-          // Voice Clarity & Post-Processing Order:
-          //   a) NLMS Auto-Notch (strips heterodyne whistles / carrier beats)
-          //   b) Voice Clarity EQ (300–3000 Hz steep bandpass + 2.2 kHz presence boost)
-          //   c) MMSE-LSA Spectral Denoise (when selected — runs pre-AGC for stationary noise PSD)
-          //   d) Hang-AGC + safety soft limiter (levels speech into RNNoise's ideal operating range)
-          //   e) RNNoise AI Neural Denoiser (when selected — runs post-AGC at optimal speech level)
-          //   f) Soft-ramped Squelch Gate (mutes cleanly below threshold with hysteresis)
-          this.autoNotch.processInPlace(this.audioScratch, produced);
-          this.voiceEq.processInPlace(this.audioScratch, produced);
-          this.denoiser.processInPlace(this.audioScratch, produced);
-          this.audioAgc.processInPlace(this.audioScratch, produced);
-          this.rnnoise.processInPlace(this.audioScratch, produced);
-          this.squelchOpen = this.squelch.processInPlace(
-            this.audioScratch,
-            produced,
-            this.smoothedSignalPowerDb,
-          );
+          // Tap clean pre-Voice-Clarity demodulated audio for SSTV (~12 kHz boxcar decimation)
+          if (this.config.sstvDecoderEnabled) {
+            const dec = Math.max(1, Math.round(this.config.audioSampleRateHz / 12_000));
+            const outCount = Math.floor(produced / dec);
+            if (outCount > 0) {
+              const sstvBuf = new Float32Array(outCount);
+              const invDec = 1 / dec;
+              for (let i = 0; i < outCount; i++) {
+                let sum = 0;
+                const base = i * dec;
+                for (let k = 0; k < dec; k++) sum += this.audioScratch[base + k];
+                sstvBuf[i] = sum * invDec;
+              }
+              sstvAudio = {
+                samples: sstvBuf,
+                sampleRateHz: this.config.audioSampleRateHz / dec,
+                freqHz: this.config.centerFreqHz + this.config.vfoOffsetHz,
+              };
+            }
+          }
 
-          audioSamples = new Float32Array(produced);
-          audioSamples.set(this.audioScratch.subarray(0, produced));
+          if (this.config.demodPlaying) {
+            // Voice Clarity & Post-Processing Order:
+            //   a) NLMS Auto-Notch (strips heterodyne whistles / carrier beats)
+            //   b) Voice Clarity EQ (300–3000 Hz steep bandpass + 2.2 kHz presence boost)
+            //   c) MMSE-LSA Spectral Denoise (when selected — runs pre-AGC for stationary noise PSD)
+            //   d) Hang-AGC + safety soft limiter (levels speech into RNNoise's ideal operating range)
+            //   e) RNNoise AI Neural Denoiser (when selected — runs post-AGC at optimal speech level)
+            //   f) Soft-ramped Squelch Gate (mutes cleanly below threshold with hysteresis)
+            this.autoNotch.processInPlace(this.audioScratch, produced);
+            this.voiceEq.processInPlace(this.audioScratch, produced);
+            this.denoiser.processInPlace(this.audioScratch, produced);
+            this.audioAgc.processInPlace(this.audioScratch, produced);
+            this.rnnoise.processInPlace(this.audioScratch, produced);
+            this.squelchOpen = this.squelch.processInPlace(
+              this.audioScratch,
+              produced,
+              this.smoothedSignalPowerDb,
+            );
+
+            audioSamples = new Float32Array(produced);
+            audioSamples.set(this.audioScratch.subarray(0, produced));
+          } else {
+            this.squelchOpen = false;
+          }
         }
       }
     } else {
@@ -714,12 +772,36 @@ export class DspPipeline {
         ? this.dabPhy.processU8Iq(rawU8Iq, this.config.centerFreqHz)
         : null;
 
-    // 9. Optional on-demand VFO Baseband I/Q WAV recorder
+    // 11. Meteor-M2-4 LRPT 72 ksps OQPSK / QPSK PHY
+    let lrptPhy: (LrptPhyChunkResult & { freqHz: number }) | null = null;
+    if (this.config.lrptDecoderEnabled) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      this.lrptNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const lrptCount = this.lrptDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (lrptCount > 0) {
+        const res = this.lrptDemod.processBasebandIq(this.decoderBasebandIq, lrptCount);
+        lrptPhy = {
+          ...res,
+          freqHz: this.config.centerFreqHz + this.config.vfoOffsetHz,
+        };
+      }
+    }
+
+    // 12. Optional on-demand VFO Baseband I/Q WAV recorder
     const completedRecording = this.iqRecorder.feed(f32, numComplex);
 
     return {
       spectrumDb,
       audioSamples,
+      sstvAudio,
+      lrptPhy,
       burstCapture,
       adsbFrames,
       acarsFrames,

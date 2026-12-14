@@ -200,6 +200,36 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         });
       }
 
+      if (result.sstvAudio && result.sstvAudio.samples.length > 0) {
+        postOutbound(
+          {
+            type: 'sstvAudio',
+            samples: result.sstvAudio.samples,
+            sampleRateHz: result.sstvAudio.sampleRateHz,
+            freqHz: result.sstvAudio.freqHz,
+          },
+          [result.sstvAudio.samples.buffer],
+        );
+      }
+
+      if (result.lrptPhy && result.lrptPhy.softBits.length > 0) {
+        const lp = result.lrptPhy;
+        const softCopy = new Int8Array(lp.softBits);
+        const constCopy = new Float32Array(lp.constellation);
+        postOutbound(
+          {
+            type: 'lrptSoftBits',
+            softBits: softCopy,
+            snrDb: lp.snrDb,
+            cfoHz: lp.cfoHz,
+            locked: lp.locked,
+            constellation: constCopy,
+            freqHz: lp.freqHz,
+          },
+          [softCopy.buffer, constCopy.buffer],
+        );
+      }
+
       if (
         result.dabResult &&
         (result.dabResult.ficBlocks.length > 0 ||

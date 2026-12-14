@@ -2371,7 +2371,7 @@ input[type='number'] {
 
 .decoder-mode-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 4px;
 }
 
@@ -2476,6 +2476,318 @@ input[type='number'] {
   background: rgba(6, 182, 212, 0.22);
   border-color: rgba(6, 182, 212, 0.5);
   color: #67e8f9;
+}
+
+.proto-pill.proto-sstv {
+  background: rgba(236, 72, 153, 0.22);
+  border-color: rgba(236, 72, 153, 0.5);
+  color: #f9a8d4;
+}
+
+.proto-pill.proto-lrpt {
+  background: rgba(14, 165, 233, 0.22);
+  border-color: rgba(14, 165, 233, 0.5);
+  color: #7dd3fc;
+}
+
+/* Meteor-M2-4 LRPT Satellite Panel */
+.lrpt-telemetry-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 6px;
+  background: #020617;
+  border: 1px solid var(--border);
+}
+
+.lrpt-telemetry-box.is-locked {
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.lrpt-constellation {
+  width: 84px;
+  height: 84px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(30, 45, 74, 0.9);
+  background: #020617;
+}
+
+.lrpt-stats-col {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10.5px;
+}
+
+.lrpt-stat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.lrpt-lock-pill {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.14);
+  color: #94a3b8;
+}
+
+.lrpt-lock-pill.locked {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+}
+
+.lrpt-snr-val {
+  color: #34d399;
+  font-weight: 600;
+}
+
+.lrpt-stat-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--text-muted);
+}
+
+.lrpt-stat-line strong {
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.lrpt-image-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border-radius: 6px;
+  background: #020617;
+  border: 1px solid var(--border);
+}
+
+.lrpt-comp-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.lrpt-strip-stage {
+  width: 100%;
+  min-height: 110px;
+  max-height: 240px;
+  overflow-y: auto;
+  border-radius: 4px;
+  border: 1px solid rgba(30, 45, 74, 0.85);
+  background: #020617;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.lrpt-strip-canvas {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* SSTV Live Image Decoder Panel */
+.sstv-monitor-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border-radius: 6px;
+  background: #020617;
+  border: 1px solid var(--border);
+}
+
+.sstv-monitor-box.is-rx {
+  border-color: rgba(236, 72, 153, 0.65);
+  box-shadow: 0 0 12px rgba(236, 72, 153, 0.14);
+}
+
+.sstv-monitor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sstv-state-pill {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.14);
+  color: #94a3b8;
+}
+
+.sstv-state-pill.vis {
+  background: rgba(251, 191, 36, 0.22);
+  color: #fde68a;
+}
+
+.sstv-state-pill.rx {
+  background: rgba(236, 72, 153, 0.26);
+  color: #fbcfe8;
+}
+
+.sstv-tone-readout {
+  font-size: 10px;
+  color: #7dd3fc;
+}
+
+.sstv-canvas-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #020617;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid rgba(30, 45, 74, 0.8);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sstv-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  image-rendering: auto;
+}
+
+.sstv-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 4px;
+  padding: 12px;
+  color: var(--text-muted);
+}
+
+.sstv-placeholder-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.sstv-placeholder-sub {
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.sstv-progress-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(30, 41, 59, 0.9);
+  overflow: hidden;
+}
+
+.sstv-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #ec4899, #38bdf8);
+  transition: width 0.08s linear;
+}
+
+.sstv-gallery-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+}
+
+.sstv-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.sstv-thumb {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  background: #020617;
+}
+
+.sstv-thumb.active {
+  border-color: #ec4899;
+  box-shadow: 0 0 0 1px rgba(236, 72, 153, 0.6);
+}
+
+.sstv-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.sstv-thumb-tag {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  font-size: 8.5px;
+  font-weight: 700;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: rgba(2, 6, 23, 0.82);
+  color: #f9a8d4;
+}
+
+.sstv-thumb-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: rgba(2, 6, 23, 0.82);
+  color: #cbd5e1;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sstv-thumb-del:hover {
+  background: rgba(239, 68, 68, 0.85);
+  color: #fff;
+}
+
+.sstv-force-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sstv-force-row select {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 11px;
 }
 
 /* Pager (POCSAG + FLEX) Decoder Panel */

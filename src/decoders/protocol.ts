@@ -1,3 +1,6 @@
+import type { LrptCompositeMode, LrptStripEvent } from './lrpt/lrptMsuMr';
+import type { SstvRowEvent, SstvStatusSnapshot } from './sstv/sstvDecoder';
+import type { SstvModeId } from './sstv/sstvModes';
 import type {
   AcarsRawFrame,
   AdsbAircraftState,
@@ -18,6 +21,7 @@ import type {
   IsmDecoderConfig,
   IsmPulseBurst,
   LoraDecoderConfig,
+  LrptLiveState,
   PagerLiveState,
   PagerRawEvent,
 } from './types';
@@ -31,6 +35,22 @@ export type DecoderWorkerInbound =
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'pagerEvents'; events: PagerRawEvent[] }
+  | { type: 'sstvAudio'; samples: Float32Array; sampleRateHz: number; freqHz: number }
+  | { type: 'sstvConfig'; slantMsPerLine?: number; autoSync?: boolean }
+  | { type: 'sstvForceStart'; modeId: SstvModeId; freqHz: number }
+  | { type: 'sstvStop' }
+  | { type: 'clearSstv' }
+  | {
+      type: 'lrptSoftBits';
+      softBits: Int8Array;
+      snrDb: number;
+      cfoHz: number;
+      locked: boolean;
+      constellation: Float32Array;
+      freqHz: number;
+    }
+  | { type: 'lrptSetComposite'; compositeMode: LrptCompositeMode }
+  | { type: 'clearLrpt' }
   | {
       type: 'dabFic';
       blocks: DabFicBlock[];
@@ -58,7 +78,19 @@ export type DecoderWorkerInbound =
   | { type: 'clearAdsb' }
   | {
       type: 'runLoopback';
-      kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab' | 'dmr' | 'pocsag' | 'flex';
+      kind:
+        | 'meshtastic'
+        | 'lorawan'
+        | 'adsb'
+        | 'acars'
+        | 'ism'
+        | 'dab'
+        | 'dmr'
+        | 'pocsag'
+        | 'flex'
+        | 'sstv_pd120'
+        | 'sstv_martin1'
+        | 'lrpt';
     };
 
 export type DecoderWorkerOutbound =
@@ -66,6 +98,9 @@ export type DecoderWorkerOutbound =
   | { type: 'adsbAircraft'; aircraft: AdsbAircraftState[] }
   | { type: 'dmrState'; state: DmrLiveState }
   | { type: 'pagerState'; state: PagerLiveState }
+  | { type: 'sstvRows'; rows: SstvRowEvent[]; status: SstvStatusSnapshot }
+  | { type: 'sstvStatus'; status: SstvStatusSnapshot }
+  | { type: 'lrptUpdate'; state: LrptLiveState; strips: LrptStripEvent[] }
   | {
       type: 'dmrAudio';
       samples: Float32Array;

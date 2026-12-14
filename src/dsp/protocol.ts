@@ -32,6 +32,16 @@ export type DspWorkerOutbound =
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'pagerEvents'; events: PagerRawEvent[] }
+  | { type: 'sstvAudio'; samples: Float32Array; sampleRateHz: number; freqHz: number }
+  | {
+      type: 'lrptSoftBits';
+      softBits: Int8Array;
+      snrDb: number;
+      cfoHz: number;
+      locked: boolean;
+      constellation: Float32Array;
+      freqHz: number;
+    }
   | {
       type: 'dabFic';
       blocks: DabFicBlock[];

@@ -27,9 +27,19 @@ import type {
   LoraDecoderConfig,
   LoraProfileId,
   LoraSpreadFactor,
+  LrptDecoderConfig,
+  LrptLiveState,
   PagerDecoderConfig,
   PagerLiveState,
+  SstvDecoderConfig,
 } from './decoders/types';
+import {
+  compositeLrptStrip,
+  LRPT_SWATH_WIDTH,
+  type LrptStripEvent,
+} from './decoders/lrpt/lrptMsuMr';
+import type { SstvRowEvent, SstvStatusSnapshot } from './decoders/sstv/sstvDecoder';
+import type { SstvModeId } from './decoders/sstv/sstvModes';
 import {
   encodeMonoPcmWav,
   type DmrVoiceClip,
@@ -97,6 +107,7 @@ import { GainPanel } from './ui/controls/GainPanel';
 import { MonitorPanel } from './ui/controls/MonitorPanel';
 import { PacketConsole } from './ui/controls/PacketConsole';
 import { RdsPanel } from './ui/controls/RdsPanel';
+import type { SstvGalleryItem } from './ui/controls/SstvPanel';
 import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { AdsbRadarView } from './ui/radar/AdsbRadarView';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
@@ -203,6 +214,18 @@ const INITIAL_PAGER_CONFIG: PagerDecoderConfig = {
   enabled: false,
   pocsagEnabled: true,
   flexEnabled: true,
+};
+
+const INITIAL_SSTV_CONFIG: SstvDecoderConfig = {
+  enabled: false,
+  autoSync: true,
+  slantMsPerLine: 0,
+};
+
+const INITIAL_LRPT_CONFIG: LrptDecoderConfig = {
+  enabled: false,
+  modMode: 'oqpsk',
+  compositeMode: 'rgb122',
 };
 
 const INITIAL_ANTENNA_TUNER: AntennaTunerState = {
@@ -360,6 +383,13 @@ export const App: React.FC = () => {
   const [dmrClips, setDmrClips] = useState<DmrVoiceClip[]>([]);
   const [pagerConfig, setPagerConfig] = useState<PagerDecoderConfig>(INITIAL_PAGER_CONFIG);
   const [pagerState, setPagerState] = useState<PagerLiveState | null>(null);
+  const [sstvConfig, setSstvConfig] = useState<SstvDecoderConfig>(INITIAL_SSTV_CONFIG);
+  const [sstvStatus, setSstvStatus] = useState<SstvStatusSnapshot | null>(null);
+  const [sstvLiveRevision, setSstvLiveRevision] = useState(0);
+  const [sstvGallery, setSstvGallery] = useState<SstvGalleryItem[]>([]);
+  const [lrptConfig, setLrptConfig] = useState<LrptDecoderConfig>(INITIAL_LRPT_CONFIG);
+  const [lrptState, setLrptState] = useState<LrptLiveState | null>(null);
+  const [lrptLiveRevision, setLrptLiveRevision] = useState(0);
   const [dabEnsemble, setDabEnsemble] = useState<DabEnsembleState | null>(null);
   const [dabAudioStatus, setDabAudioStatus] = useState<DabAudioStatus | null>(null);
   const [decodedPackets, setDecodedPackets] = useState<DecodedPacket[]>([]);
@@ -413,6 +443,14 @@ export const App: React.FC = () => {
   dmrConfigRef.current = dmrConfig;
   const pagerConfigRef = useRef(pagerConfig);
   pagerConfigRef.current = pagerConfig;
+  const sstvConfigRef = useRef(sstvConfig);
+  sstvConfigRef.current = sstvConfig;
+  const sstvCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sstvActiveImageIdRef = useRef<string | null>(null);
+  const lrptConfigRef = useRef(lrptConfig);
+  lrptConfigRef.current = lrptConfig;
+  const lrptCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lrptStripsRef = useRef<LrptStripEvent[]>([]);
   const dmrRecordingRef = useRef(dmrRecording);
   dmrRecordingRef.current = dmrRecording;
   const dmrRecBuffersRef = useRef<
@@ -638,6 +676,90 @@ export const App: React.FC = () => {
         setDmrState(msg.state);
       } else if (msg.type === 'pagerState') {
         setPagerState(msg.state);
+      } else if (msg.type === 'sstvStatus') {
+        setSstvStatus(msg.status);
+      } else if (msg.type === 'sstvRows') {
+        setSstvStatus(msg.status);
+        if (msg.rows.length > 0 && typeof document !== 'undefined') {
+          if (!sstvCanvasRef.current) {
+            sstvCanvasRef.current = document.createElement('canvas');
+          }
+          const canvas = sstvCanvasRef.current;
+          let completedRow: SstvRowEvent | null = null;
+          for (const row of msg.rows) {
+            if (
+              sstvActiveImageIdRef.current !== row.imageId ||
+              canvas.width !== row.width ||
+              canvas.height !== row.height
+            ) {
+              sstvActiveImageIdRef.current = row.imageId;
+              canvas.width = row.width;
+              canvas.height = row.height;
+              const initCtx = canvas.getContext('2d');
+              if (initCtx) {
+                initCtx.fillStyle = '#020617';
+                initCtx.fillRect(0, 0, row.width, row.height);
+              }
+            }
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              const imgData = ctx.createImageData(row.width, row.rowCount);
+              imgData.data.set(row.rgba);
+              ctx.putImageData(imgData, 0, row.rowIndex);
+            }
+            if (row.complete) completedRow = row;
+          }
+          setSstvLiveRevision((r) => r + 1);
+          if (completedRow) {
+            const dataUrl = canvas.toDataURL('image/png');
+            const item: SstvGalleryItem = {
+              id: completedRow.imageId,
+              timestampMs: completedRow.timestampMs,
+              freqHz: completedRow.freqHz,
+              modeId: completedRow.modeId,
+              modeName: completedRow.modeName,
+              width: completedRow.width,
+              height: completedRow.height,
+              dataUrl,
+            };
+            setSstvGallery((prev) => [item, ...prev].slice(0, 12));
+          }
+        }
+      } else if (msg.type === 'lrptUpdate') {
+        setLrptState(msg.state);
+        if (msg.strips.length > 0 && typeof document !== 'undefined') {
+          if (!lrptCanvasRef.current) {
+            lrptCanvasRef.current = document.createElement('canvas');
+            lrptCanvasRef.current.width = LRPT_SWATH_WIDTH;
+            lrptCanvasRef.current.height = 0;
+          }
+          const canvas = lrptCanvasRef.current;
+          const stored = lrptStripsRef.current;
+          for (const strip of msg.strips) {
+            // Reset canvas cleanly if a new pass started at stripIndex 0
+            if (strip.stripIndex === 0 && stored.length > 0) {
+              stored.length = 0;
+              canvas.height = 0;
+            }
+            stored.push(strip);
+            if (stored.length > 512) stored.shift();
+          }
+          const targetH = stored.length * 8;
+          canvas.width = LRPT_SWATH_WIDTH;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            const compMode = lrptConfigRef.current.compositeMode;
+            for (let i = 0; i < stored.length; i++) {
+              const s = stored[i];
+              const rgba = compositeLrptStrip(s.ch64, s.ch65, s.ch66, s.ch68, compMode);
+              const imgData = ctx.createImageData(LRPT_SWATH_WIDTH, 8);
+              imgData.data.set(rgba);
+              ctx.putImageData(imgData, 0, i * 8);
+            }
+          }
+          setLrptLiveRevision((r) => r + 1);
+        }
       } else if (msg.type === 'dmrAudio') {
         if (msg.playLive) {
           audio.pushStereoSamples(msg.samples, msg.samples);
@@ -807,6 +929,29 @@ export const App: React.FC = () => {
           type: 'pagerEvents',
           events: msg.events,
         } satisfies DecoderWorkerInbound);
+      } else if (msg.type === 'sstvAudio' && msg.samples.length > 0) {
+        decoderWorker.postMessage(
+          {
+            type: 'sstvAudio',
+            samples: msg.samples,
+            sampleRateHz: msg.sampleRateHz,
+            freqHz: msg.freqHz,
+          } satisfies DecoderWorkerInbound,
+          [msg.samples.buffer],
+        );
+      } else if (msg.type === 'lrptSoftBits' && msg.softBits.length > 0) {
+        decoderWorker.postMessage(
+          {
+            type: 'lrptSoftBits',
+            softBits: msg.softBits,
+            snrDb: msg.snrDb,
+            cfoHz: msg.cfoHz,
+            locked: msg.locked,
+            constellation: msg.constellation,
+            freqHz: msg.freqHz,
+          } satisfies DecoderWorkerInbound,
+          [msg.softBits.buffer, msg.constellation.buffer],
+        );
       } else if (msg.type === 'dabFic') {
         const transfers: Transferable[] = [
           ...msg.blocks.map((b) => b.softBits.buffer),
@@ -895,6 +1040,9 @@ export const App: React.FC = () => {
         pagerDecoderEnabled: pagerConfigRef.current.enabled,
         pagerPocsagEnabled: pagerConfigRef.current.pocsagEnabled,
         pagerFlexEnabled: pagerConfigRef.current.flexEnabled,
+        sstvDecoderEnabled: sstvConfigRef.current.enabled,
+        lrptDecoderEnabled: lrptConfigRef.current.enabled,
+        lrptModMode: lrptConfigRef.current.modMode,
       },
     } satisfies DspWorkerInbound);
 
@@ -1973,15 +2121,213 @@ export const App: React.FC = () => {
         | 'dab'
         | 'dmr'
         | 'pocsag'
-        | 'flex',
+        | 'flex'
+        | 'sstv_pd120'
+        | 'sstv_martin1'
+        | 'lrpt',
     ) => {
-      if (kind !== 'dab') {
+      if (kind !== 'dab' && kind !== 'sstv_pd120' && kind !== 'sstv_martin1' && kind !== 'lrpt') {
         setConsoleOpen(true);
       }
       postToDecoder({ type: 'runLoopback', kind });
     },
     [postToDecoder],
   );
+
+  const handleUpdateLrptConfig = useCallback(
+    (partial: Partial<LrptDecoderConfig>) => {
+      setLrptConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: {
+            lrptDecoderEnabled: next.enabled,
+            lrptModMode: next.modMode,
+          },
+        });
+        if (partial.compositeMode && partial.compositeMode !== prev.compositeMode) {
+          postToDecoder({ type: 'lrptSetComposite', compositeMode: next.compositeMode });
+          // Immediately re-composite existing strips on canvas!
+          const canvas = lrptCanvasRef.current;
+          const stored = lrptStripsRef.current;
+          if (canvas && stored.length > 0) {
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              for (let i = 0; i < stored.length; i++) {
+                const s = stored[i];
+                const rgba = compositeLrptStrip(
+                  s.ch64,
+                  s.ch65,
+                  s.ch66,
+                  s.ch68,
+                  next.compositeMode,
+                );
+                const imgData = ctx.createImageData(LRPT_SWATH_WIDTH, 8);
+                imgData.data.set(rgba);
+                ctx.putImageData(imgData, 0, i * 8);
+              }
+              setLrptLiveRevision((r) => r + 1);
+            }
+          }
+        }
+        return next;
+      });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleClearLrpt = useCallback(() => {
+    lrptStripsRef.current = [];
+    if (lrptCanvasRef.current) {
+      lrptCanvasRef.current.height = 0;
+    }
+    setLrptLiveRevision(0);
+    setLrptState(null);
+    postToDecoder({ type: 'clearLrpt' });
+  }, [postToDecoder]);
+
+  const handleTuneLrptPreset = useCallback(
+    async (freqHz: number) => {
+      setErrorMessage(null);
+      const targetRate = 1_024_000;
+      const targetCenter = freqHz - 150_000;
+      const vfoOffsetHz = 150_000;
+
+      try {
+        let actualRate = targetRate;
+        if (sourceRef.current) {
+          actualRate = await sourceRef.current.setSampleRate(targetRate);
+          await sourceRef.current.setCenterFrequency(targetCenter);
+        }
+        if (radioRef.current.demodPlaying) {
+          await audioRef.current?.suspend();
+        }
+        setRadio((prev) => ({
+          ...prev,
+          centerFreqHz: targetCenter,
+          vfoOffsetHz,
+          sampleRateHz: actualRate,
+          mode: 'WFM',
+          bandwidthHz: 145_000,
+          demodPlaying: false,
+        }));
+        setLrptConfig((prev) => ({ ...prev, enabled: true }));
+        lrptStripsRef.current = [];
+        if (lrptCanvasRef.current) lrptCanvasRef.current.height = 0;
+        setLrptLiveRevision(0);
+        setLrptState(null);
+        setClearSignal((n) => n + 1);
+
+        postToDecoder({ type: 'clearLrpt' });
+        postToWorker({
+          type: 'config',
+          partial: {
+            centerFreqHz: targetCenter,
+            vfoOffsetHz,
+            sampleRateHz: actualRate,
+            mode: 'WFM',
+            bandwidthHz: 145_000,
+            demodPlaying: false,
+            lrptDecoderEnabled: true,
+            lrptModMode: lrptConfigRef.current.modMode,
+          },
+        });
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleUpdateSstvConfig = useCallback(
+    (partial: Partial<SstvDecoderConfig>) => {
+      setSstvConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: { sstvDecoderEnabled: next.enabled },
+        });
+        postToDecoder({
+          type: 'sstvConfig',
+          slantMsPerLine: next.slantMsPerLine,
+          autoSync: next.autoSync,
+        });
+        return next;
+      });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleTuneSstvPreset = useCallback(
+    async (freqHz?: number, mode: DemodulationMode = 'NFM', bandwidthHz = 12_500) => {
+      const targetFreq = freqHz ?? radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
+      setSstvConfig((prev) => ({ ...prev, enabled: true }));
+
+      const r = radioRef.current;
+      let nextCenter = r.centerFreqHz;
+      let nextVfo = Math.round(targetFreq - r.centerFreqHz);
+
+      const halfSpan = r.sampleRateHz * 0.42;
+      if (Math.abs(nextVfo) > halfSpan || Math.abs(nextVfo) < 20_000) {
+        nextCenter = Math.round(targetFreq - 150_000);
+        nextVfo = 150_000;
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(nextCenter);
+        }
+        setClearSignal((n) => n + 1);
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: nextCenter,
+        vfoOffsetHz: nextVfo,
+        mode,
+        bandwidthHz,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          centerFreqHz: nextCenter,
+          vfoOffsetHz: nextVfo,
+          mode,
+          bandwidthHz,
+          sstvDecoderEnabled: true,
+        },
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleSstvForceStart = useCallback(
+    (modeId: SstvModeId) => {
+      const freqHz = radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
+      if (!sstvConfigRef.current.enabled) {
+        setSstvConfig((prev) => ({ ...prev, enabled: true }));
+        postToWorker({ type: 'config', partial: { sstvDecoderEnabled: true } });
+      }
+      postToDecoder({ type: 'sstvForceStart', modeId, freqHz });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleSstvStop = useCallback(() => {
+    postToDecoder({ type: 'sstvStop' });
+  }, [postToDecoder]);
+
+  const handleClearSstv = useCallback(() => {
+    sstvActiveImageIdRef.current = null;
+    if (sstvCanvasRef.current) {
+      sstvCanvasRef.current.width = 0;
+      sstvCanvasRef.current.height = 0;
+    }
+    setSstvLiveRevision(0);
+    setSstvStatus(null);
+    postToDecoder({ type: 'clearSstv' });
+  }, [postToDecoder]);
+
+  const handleDeleteSstvGalleryItem = useCallback((id: string) => {
+    setSstvGallery((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
   const handleUpdatePagerConfig = useCallback(
     (partial: Partial<PagerDecoderConfig>) => {
@@ -2757,6 +3103,8 @@ export const App: React.FC = () => {
               ismEnabled={ismConfig.enabled}
               dmrEnabled={dmrConfig.enabled}
               pagerEnabled={pagerConfig.enabled}
+              sstvEnabled={sstvConfig.enabled}
+              lrptEnabled={lrptConfig.enabled}
               onClearPackets={() => {
                 setDecodedPackets([]);
                 setAdsbAircraft([]);
@@ -2866,7 +3214,9 @@ export const App: React.FC = () => {
                 ismConfig.enabled ||
                 dabConfig.enabled ||
                 dmrConfig.enabled ||
-                pagerConfig.enabled) && <span className="tab-dot live" />}
+                pagerConfig.enabled ||
+                sstvConfig.enabled ||
+                lrptConfig.enabled) && <span className="tab-dot live" />}
               {decodedPackets.length > 0 && (
                 <span className="tab-count">{decodedPackets.length}</span>
               )}
@@ -3017,6 +3367,15 @@ export const App: React.FC = () => {
                 dmrClips={dmrClips}
                 pagerConfig={pagerConfig}
                 pagerState={pagerState}
+                sstvConfig={sstvConfig}
+                sstvStatus={sstvStatus}
+                sstvLiveCanvas={sstvCanvasRef.current}
+                sstvLiveRevision={sstvLiveRevision}
+                sstvGallery={sstvGallery}
+                lrptConfig={lrptConfig}
+                lrptState={lrptState}
+                lrptLiveCanvas={lrptCanvasRef.current}
+                lrptLiveRevision={lrptLiveRevision}
                 burstsDetected={burstsDetected}
                 loraPacketsDecoded={
                   decodedPackets.filter(
@@ -3026,7 +3385,9 @@ export const App: React.FC = () => {
                       p.protocol !== 'ism' &&
                       p.protocol !== 'dmr' &&
                       p.protocol !== 'pocsag' &&
-                      p.protocol !== 'flex',
+                      p.protocol !== 'flex' &&
+                      p.protocol !== 'sstv' &&
+                      p.protocol !== 'lrpt',
                   ).length
                 }
                 adsbFramesDecoded={
@@ -3059,6 +3420,15 @@ export const App: React.FC = () => {
                 onUpdatePagerConfig={handleUpdatePagerConfig}
                 onClearPager={handleClearPager}
                 onTunePagerFreq={(f) => void handleTunePagerFreq(f)}
+                onUpdateSstvConfig={handleUpdateSstvConfig}
+                onTuneSstvPreset={(f, m, bw) => void handleTuneSstvPreset(f, m, bw)}
+                onSstvForceStart={handleSstvForceStart}
+                onSstvStop={handleSstvStop}
+                onClearSstv={handleClearSstv}
+                onDeleteSstvGalleryItem={handleDeleteSstvGalleryItem}
+                onUpdateLrptConfig={handleUpdateLrptConfig}
+                onTuneLrptPreset={(f) => void handleTuneLrptPreset(f)}
+                onClearLrpt={handleClearLrpt}
                 onChangeDmrVoiceSlot={(s) => void handleChangeDmrVoiceSlot(s)}
                 onToggleDmrRecording={handleToggleDmrRecording}
                 onDeleteDmrClip={handleDeleteDmrClip}

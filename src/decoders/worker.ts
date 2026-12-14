@@ -27,11 +27,24 @@ import {
 import { LoraProtocolDecoder } from './lora/loraDecoder';
 import { modulateLoraPacket } from './lora/loraModulator';
 import { cryptMeshtasticDefaultKey } from './lora/meshtasticDissector';
+import { CcsdsCaduDeframer, encodeCcsdsCadu, encodeCcsdsConv } from './lrpt/lrptCcsds';
+import {
+  MeteorMsuMrAssembler,
+  buildSyntheticMeteorVcdus,
+  type LrptStripEvent,
+} from './lrpt/lrptMsuMr';
+import { LrptOqpskDemodulator, modulateMeteorLrptIq } from './lrpt/lrptPhy';
 import { encodeFlex1600FrameBits } from './pager/flexDecoder';
 import { PagerSessionTracker } from './pager/pagerDissector';
 import { modulatePager2FskIq, PagerPhyScanner } from './pager/pagerPhy';
 import { encodePocsagMessageBits } from './pager/pocsagDecoder';
 import type { DecoderWorkerInbound, DecoderWorkerOutbound } from './protocol';
+import {
+  SstvDecoder,
+  synthesizeSstvAudio,
+  type SstvRowEvent,
+} from './sstv/sstvDecoder';
+import type { SstvModeId } from './sstv/sstvModes';
 import type {
   DecodedPacket,
   DmrVoiceSlotFilter,
@@ -48,6 +61,15 @@ const dabEnsembleParser = new DabEnsembleParser();
 const dabAudioSession = new DabAudioSession();
 const dmrTracker = new DmrSessionTracker();
 const pagerTracker = new PagerSessionTracker();
+const sstvDecoder = new SstvDecoder(12_000);
+const lrptDeframer = new CcsdsCaduDeframer();
+const lrptMsu = new MeteorMsuMrAssembler();
+let lastSstvStatusPostMs = 0;
+let lastLrptStatusPostMs = 0;
+let lrptLastSnrDb = 0;
+let lrptLastCfoHz = 0;
+let lrptLastLocked = false;
+let lrptLastConstellation: Float32Array = new Float32Array(0);
 let dmrVoiceSlot: DmrVoiceSlotFilter = 'off';
 let dmrRecordEnabled = false;
 let dmrAudioRateHz = 48_000;
@@ -346,6 +368,182 @@ function runDabLoopbackTest(): void {
   postOut({ type: 'dabEnsemble', ensemble: dabEnsembleParser.getState() });
 }
 
+function emitSstvRows(rows: SstvRowEvent[]): void {
+  const status = sstvDecoder.getStatus();
+  if (rows.length > 0) {
+    const transfers: Transferable[] = rows.map((r) => r.rgba.buffer);
+    postOut({ type: 'sstvRows', rows, status }, transfers);
+    for (const r of rows) {
+      if (r.complete) {
+        postOut({
+          type: 'packets',
+          packets: [
+            {
+              id: r.imageId,
+              timestampMs: r.timestampMs,
+              freqHz: r.freqHz,
+              protocol: 'sstv',
+              phyLabel: `${r.modeName} · ${r.width}×${r.height}`,
+              sf: 7,
+              bandwidthHz: 12_500,
+              codingRate: 'VIS',
+              syncWord: 0,
+              snrDb: 15,
+              cfoHz: 0,
+              crcValid: true,
+              payloadHex: '',
+              payloadBytes: [],
+              sourceLabel: r.modeName,
+              summary: `SSTV ${r.modeName} image decoded (${r.width}×${r.height})`,
+              details: {
+                Protocol: 'SSTV',
+                Mode: r.modeName,
+                Resolution: `${r.width} × ${r.height}`,
+                Frequency: `${(r.freqHz / 1_000_000).toFixed(4)} MHz`,
+              },
+            },
+          ],
+        });
+      }
+    }
+  } else {
+    const now = performance.now();
+    if (now - lastSstvStatusPostMs >= 180) {
+      lastSstvStatusPostMs = now;
+      postOut({ type: 'sstvStatus', status });
+    }
+  }
+}
+
+async function runSstvLoopbackTest(modeId: SstvModeId): Promise<void> {
+  const synth = synthesizeSstvAudio({
+    modeId,
+    sampleRateHz: 12_000,
+    noiseStd: 0.025,
+  });
+  sstvDecoder.configure({ sampleRateHz: synth.sampleRateHz });
+  sstvDecoder.reset();
+  const freqHz = modeId === 'pd120' ? 145_800_000 : 144_500_000;
+  // Stream in ~24 slices so the user watches the image paint live onto the canvas!
+  const chunkSize = Math.max(4096, Math.ceil(synth.audio.length / 24));
+  for (let off = 0; off < synth.audio.length; off += chunkSize) {
+    const slice = synth.audio.subarray(off, Math.min(synth.audio.length, off + chunkSize));
+    const rows = sstvDecoder.processAudio(slice, freqHz);
+    emitSstvRows(rows);
+    await new Promise((resolve) => setTimeout(resolve, 24));
+  }
+  postOut({ type: 'sstvStatus', status: sstvDecoder.getStatus() });
+}
+
+function buildLrptLiveState(): import('./types').LrptLiveState {
+  const ccsdsStats = lrptDeframer.stats;
+  const msuStats = lrptMsu.stats;
+  return {
+    locked: lrptLastLocked,
+    snrDb: lrptLastSnrDb,
+    cfoHz: lrptLastCfoHz,
+    caduFrames: ccsdsStats.frames,
+    rsCorrected: ccsdsStats.rsCorrected,
+    rsFailed: ccsdsStats.rsFailed,
+    packetsDecoded: msuStats.packetsDecoded,
+    stripsDecoded: msuStats.stripsDecoded,
+    activeApids: msuStats.activeApids,
+    onboardTime: msuStats.onboardTime,
+    constellation: new Float32Array(lrptLastConstellation),
+  };
+}
+
+function postLrptUpdate(strips: LrptStripEvent[], force = false): void {
+  const now = performance.now();
+  if (!force && strips.length === 0 && now - lastLrptStatusPostMs < 180) return;
+  lastLrptStatusPostMs = now;
+  const state = buildLrptLiveState();
+  const transfers: Transferable[] = [
+    state.constellation.buffer,
+    ...strips.map((s) => s.rgba.buffer),
+  ];
+  postOut({ type: 'lrptUpdate', state, strips }, transfers);
+}
+
+async function runLrptLoopbackTest(): Promise<void> {
+  lrptDeframer.reset();
+  lrptMsu.reset();
+
+  // Build 12 full 8-row Earth strips (1568 x 96 RGB coastline + clouds) through real CCSDS + OQPSK 72k
+  const vcdus = buildSyntheticMeteorVcdus(12);
+  const allCadus = new Uint8Array((vcdus.length + 1) * 1024);
+  for (let i = 0; i < vcdus.length; i++) {
+    allCadus.set(encodeCcsdsCadu(vcdus[i]), i * 1024);
+  }
+  allCadus.set(encodeCcsdsCadu(new Uint8Array(892)), vcdus.length * 1024);
+
+  const { bits: codedBits } = encodeCcsdsConv(allCadus, 0);
+  const { iq, sampleRateHz } = modulateMeteorLrptIq({
+    codedBits,
+    sampleRateHz: 288_000,
+    modMode: 'oqpsk',
+    cfoHz: 1_380,
+    snrDb: 13.5,
+  });
+
+  const phy = new LrptOqpskDemodulator();
+  phy.configure(sampleRateHz, 'oqpsk');
+  const chunkComplex = Math.max(16_384, Math.ceil(iq.length / 2 / 14));
+
+  for (let off = 0; off < iq.length; off += chunkComplex * 2) {
+    const slice = iq.subarray(off, Math.min(iq.length, off + chunkComplex * 2));
+    const phyRes = phy.processBasebandIq(slice, slice.length >>> 1);
+    lrptLastSnrDb = phyRes.snrDb;
+    lrptLastCfoHz = phyRes.cfoHz;
+    lrptLastLocked = phyRes.locked;
+    lrptLastConstellation = phyRes.constellation;
+
+    const cadus = lrptDeframer.processSoftBits(phyRes.softBits);
+    const strips: LrptStripEvent[] = [];
+    for (const c of cadus) {
+      strips.push(...lrptMsu.processVcdu(c.vcdu));
+    }
+    postLrptUpdate(strips, true);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  const tail = lrptMsu.flushPendingStrip();
+  postLrptUpdate(tail ? [tail] : [], true);
+
+  const st = buildLrptLiveState();
+  postOut({
+    type: 'packets',
+    packets: [
+      {
+        id: `lrpt-${Date.now()}`,
+        timestampMs: Date.now(),
+        freqHz: 137_900_000,
+        protocol: 'lrpt',
+        phyLabel: 'OQPSK 72k · RS(255,223)',
+        sf: 7,
+        bandwidthHz: 145_000,
+        codingRate: 'K=7 R=1/2',
+        syncWord: 0x1acf,
+        snrDb: st.snrDb,
+        cfoHz: st.cfoHz,
+        crcValid: st.rsFailed === 0,
+        payloadHex: '',
+        payloadBytes: [],
+        sourceLabel: 'METEOR-M2-4',
+        summary: `Meteor-M2-4 LRPT: ${st.caduFrames} CADUs, ${st.stripsDecoded * 8} image rows (APID ${st.activeApids.join('/')})`,
+        details: {
+          Protocol: 'Meteor-M2-4 LRPT',
+          CADUs: st.caduFrames,
+          'RS Corrected Bytes': st.rsCorrected,
+          'MSU-MR Packets': st.packetsDecoded,
+          'Image Size': `1568 × ${st.stripsDecoded * 8} px`,
+          APIDs: st.activeApids.join(', '),
+        },
+      },
+    ],
+  });
+}
+
 workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
   const msg = event.data;
 
@@ -365,6 +563,69 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
   if (msg.type === 'clearAdsb') {
     adsbDissector.reset();
     postOut({ type: 'adsbAircraft', aircraft: [] });
+    return;
+  }
+
+  if (msg.type === 'sstvAudio') {
+    sstvDecoder.configure({ sampleRateHz: msg.sampleRateHz });
+    const rows = sstvDecoder.processAudio(msg.samples, msg.freqHz);
+    emitSstvRows(rows);
+    return;
+  }
+
+  if (msg.type === 'sstvConfig') {
+    sstvDecoder.configure({
+      slantMsPerLine: msg.slantMsPerLine,
+      autoSync: msg.autoSync,
+    });
+    return;
+  }
+
+  if (msg.type === 'sstvForceStart') {
+    sstvDecoder.forceStart(msg.modeId, msg.freqHz);
+    postOut({ type: 'sstvStatus', status: sstvDecoder.getStatus() });
+    return;
+  }
+
+  if (msg.type === 'sstvStop') {
+    sstvDecoder.stopCurrent();
+    postOut({ type: 'sstvStatus', status: sstvDecoder.getStatus() });
+    return;
+  }
+
+  if (msg.type === 'clearSstv') {
+    sstvDecoder.reset();
+    postOut({ type: 'sstvStatus', status: sstvDecoder.getStatus() });
+    return;
+  }
+
+  if (msg.type === 'lrptSoftBits') {
+    lrptLastSnrDb = msg.snrDb;
+    lrptLastCfoHz = msg.cfoHz;
+    lrptLastLocked = msg.locked;
+    lrptLastConstellation = msg.constellation;
+    const cadus = lrptDeframer.processSoftBits(msg.softBits);
+    const strips: LrptStripEvent[] = [];
+    for (const c of cadus) {
+      strips.push(...lrptMsu.processVcdu(c.vcdu));
+    }
+    postLrptUpdate(strips, strips.length > 0);
+    return;
+  }
+
+  if (msg.type === 'lrptSetComposite') {
+    lrptMsu.setCompositeMode(msg.compositeMode);
+    return;
+  }
+
+  if (msg.type === 'clearLrpt') {
+    lrptDeframer.reset();
+    lrptMsu.reset();
+    lrptLastSnrDb = 0;
+    lrptLastCfoHz = 0;
+    lrptLastLocked = false;
+    lrptLastConstellation = new Float32Array(0);
+    postLrptUpdate([], true);
     return;
   }
 
@@ -714,6 +975,14 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     }
     if (msg.kind === 'dab') {
       runDabLoopbackTest();
+      return;
+    }
+    if (msg.kind === 'sstv_pd120' || msg.kind === 'sstv_martin1') {
+      await runSstvLoopbackTest(msg.kind === 'sstv_pd120' ? 'pd120' : 'martin1');
+      return;
+    }
+    if (msg.kind === 'lrpt') {
+      await runLrptLoopbackTest();
       return;
     }
     const t0 = performance.now();
