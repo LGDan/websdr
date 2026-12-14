@@ -1,10 +1,11 @@
 import { ComplexFft } from '../../dsp/fft';
-import type { DabFicBlock, DabMscCif } from '../types';
+import type { DabFicBlock, DabMscCif, DabTiiTransmitter } from '../types';
 import {
   buildDabPrbs,
   buildMode1FreqDeinterleaver,
   buildMode1PrsTable,
   DAB_MODE1_K,
+  DAB_MODE1_L,
   DAB_MODE1_TF,
   DAB_MODE1_TG,
   DAB_MODE1_TNULL,
@@ -12,6 +13,7 @@ import {
   DAB_MODE1_TU,
   DAB_SAMPLE_RATE_HZ,
 } from './dabTables';
+import { DabTiiDetector } from './dabTiiDecoder';
 import { computeFibCrc16, convolutionalEncodeDab, punctureFicMother } from './dabViterbi';
 
 const U8_TO_F32_LUT = new Float32Array(256);
@@ -87,6 +89,7 @@ export interface DabPhyStepResult {
   freqHz: number;
   ficBlocks: DabFicBlock[];
   mscCifs: DabMscCif[];
+  tiiTransmitters: DabTiiTransmitter[];
   synced: boolean;
   snrDb: number;
   cfoHz: number;
@@ -139,6 +142,7 @@ export class DabMode1OfdmPhy {
   private dcI = 0;
   private dcQ = 0;
   private selectedSubchannel: DabMscSelection | null = null;
+  private tiiDetector = new DabTiiDetector();
 
   constructor() {
     const { refRe, refIm } = buildMode1PrsTable();
@@ -171,6 +175,7 @@ export class DabMode1OfdmPhy {
     this.missCount = 0;
     this.dcI = 0;
     this.dcQ = 0;
+    this.tiiDetector.reset();
   }
 
   setSelectedSubchannel(selection: DabMscSelection | null): void {
@@ -187,6 +192,7 @@ export class DabMode1OfdmPhy {
         freqHz,
         ficBlocks: [],
         mscCifs: [],
+        tiiTransmitters: this.tiiDetector.transmitters,
         synced: this.synced,
         snrDb: this.snrDb,
         cfoHz: this.totalCfoHz,
@@ -235,6 +241,7 @@ export class DabMode1OfdmPhy {
         freqHz,
         ficBlocks: [],
         mscCifs: [],
+        tiiTransmitters: this.tiiDetector.transmitters,
         synced: this.synced,
         snrDb: this.snrDb,
         cfoHz: this.totalCfoHz,
@@ -348,6 +355,9 @@ export class DabMode1OfdmPhy {
         );
       }
 
+      // Run Null-symbol TII comb detection on the trailing Null symbol (after Symbol 75)
+      this.processTrailingNullForTii(prsUsefulStart, this.totalCfoHz, freqHz);
+
       // Advance exactly 1 Mode I frame (adjusted by fine timing delta so clock drift stays locked!)
       const frameStep = Math.max(
         DAB_MODE1_TF - 128,
@@ -360,6 +370,7 @@ export class DabMode1OfdmPhy {
       freqHz,
       ficBlocks,
       mscCifs,
+      tiiTransmitters: this.tiiDetector.transmitters,
       synced: this.synced,
       snrDb: this.snrDb,
       cfoHz: this.totalCfoHz,
@@ -825,6 +836,31 @@ export class DabMode1OfdmPhy {
         softBits: cifSlice,
       });
     }
+  }
+
+  /**
+   * Computes a CFO-corrected 2048-point FFT on the trailing Mode I Null symbol
+   * (skipping its 608-sample cyclic prefix) and feeds it into the TII comb detector.
+   */
+  private processTrailingNullForTii(prsUsefulStart: number, cfoHz: number, freqHz: number): void {
+    const prsSymStart = prsUsefulStart - DAB_MODE1_TG;
+    const nullStart = prsSymStart + DAB_MODE1_L * DAB_MODE1_TS;
+    const nullUsefulStart = nullStart + (DAB_MODE1_TNULL - DAB_MODE1_TU);
+    if (nullUsefulStart < 0 || nullUsefulStart + DAB_MODE1_TU > this.writeLen) return;
+
+    const cfoStep = (-2 * Math.PI * cfoHz) / DAB_SAMPLE_RATE_HZ;
+    for (let i = 0; i < DAB_MODE1_TU; i++) {
+      const idx = nullUsefulStart + i;
+      const ang = cfoStep * i;
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      const x = this.bufRe[idx];
+      const y = this.bufIm[idx];
+      this.fftRe[i] = x * c - y * s;
+      this.fftIm[i] = x * s + y * c;
+    }
+    complexRadix2(this.fftRe, this.fftIm, false);
+    this.tiiDetector.feedNullFft(this.fftRe, this.fftIm, freqHz);
   }
 }
 

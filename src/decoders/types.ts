@@ -60,6 +60,8 @@ export interface DabServiceInfo {
   startCu: number | null;
   sizeCu: number | null;
   pty: string | null;
+  /** X-PAD MOT Slideshow application type (default 12 per ETSI EN 301 234, overridden by FIG 0/13). */
+  motAppType: number;
 }
 
 export interface DabSelectedSubchannel {
@@ -72,12 +74,36 @@ export interface DabSelectedSubchannel {
   codec: 'DAB' | 'DAB+';
   protectionType: DabProtectionType;
   protectionLevel: number;
+  motAppType: number;
 }
 
 export interface DabMscCif {
   subChId: number;
   /** `sizeCu * 64` signed soft bits (-127..+127) extracted from one 24 ms Mode I CIF. */
   softBits: Int16Array;
+}
+
+export interface DabDlPlusItem {
+  contentType: number;
+  label: string;
+  text: string;
+}
+
+export interface DabMotSlide {
+  transportId: number;
+  mimeType: 'image/jpeg' | 'image/png';
+  dataUrl: string;
+  contentName: string | null;
+  categoryTitle: string | null;
+  clickThroughUrl: string | null;
+  timestampMs: number;
+}
+
+export interface DabTiiTransmitter {
+  mainId: number;
+  subId: number;
+  strengthDb: number;
+  siteHint: string | null;
 }
 
 export interface DabAudioStatus {
@@ -92,6 +118,10 @@ export interface DabAudioStatus {
   rsCorrected: number;
   rsUncorrected: number;
   dlsText: string | null;
+  dlPlusItems: DabDlPlusItem[];
+  dlPlusItemRunning: boolean;
+  motSlide: DabMotSlide | null;
+  motSlideCount: number;
   error: string | null;
 }
 
@@ -100,9 +130,12 @@ export interface DabEnsembleState {
   synced: boolean;
   ensembleId: string | null;
   ensembleLabel: string | null;
+  eccHex: string | null;
+  dateTimeLabel: string | null;
   snrDb: number;
   cfoHz: number;
   fibCrcRatePct: number;
+  tiiTransmitters: DabTiiTransmitter[];
   services: DabServiceInfo[];
 }
 

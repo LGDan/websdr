@@ -3,6 +3,7 @@ import type {
   AdsbRawFrame,
   DabFicBlock,
   DabMscCif,
+  DabTiiTransmitter,
   IqBurstCapture,
   IsmPulseBurst,
 } from '../decoders/types';
@@ -30,6 +31,7 @@ export type DspWorkerOutbound =
       type: 'dabFic';
       blocks: DabFicBlock[];
       mscCifs: DabMscCif[];
+      tiiTransmitters: DabTiiTransmitter[];
       freqHz: number;
       synced: boolean;
       snrDb: number;

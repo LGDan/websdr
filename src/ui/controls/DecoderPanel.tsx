@@ -332,6 +332,61 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                 </span>
               </div>
 
+              {/* Live MOT Slideshow (Album Art / Station Logo / News Slides) */}
+              {dabAudioStatus.motSlide && (
+                <div className="dab-slide-wrap">
+                  {dabAudioStatus.motSlide.clickThroughUrl &&
+                  /^https?:\/\//i.test(dabAudioStatus.motSlide.clickThroughUrl) ? (
+                    <a
+                      href={dabAudioStatus.motSlide.clickThroughUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={dabAudioStatus.motSlide.clickThroughUrl}
+                    >
+                      <img
+                        src={dabAudioStatus.motSlide.dataUrl}
+                        alt={
+                          dabAudioStatus.motSlide.categoryTitle ??
+                          dabAudioStatus.motSlide.contentName ??
+                          'DAB Slideshow'
+                        }
+                        className="dab-slide-img"
+                      />
+                    </a>
+                  ) : (
+                    <img
+                      src={dabAudioStatus.motSlide.dataUrl}
+                      alt={
+                        dabAudioStatus.motSlide.categoryTitle ??
+                        dabAudioStatus.motSlide.contentName ??
+                        'DAB Slideshow'
+                      }
+                      className="dab-slide-img"
+                    />
+                  )}
+                  <div className="dab-slide-caption mono">
+                    <span>
+                      {dabAudioStatus.motSlide.categoryTitle ??
+                        dabAudioStatus.motSlide.contentName ??
+                        'MOT Slideshow'}
+                    </span>
+                    <span>Slide #{dabAudioStatus.motSlideCount}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* DL Plus Structured Track / Artist / Show Metadata */}
+              {dabAudioStatus.dlPlusItems.length > 0 && (
+                <div className="dab-dlplus-list">
+                  {dabAudioStatus.dlPlusItems.map((item, idx) => (
+                    <div key={`${item.contentType}-${idx}`} className="dab-dlplus-row">
+                      <span className="dab-dlplus-tag">{item.label}</span>
+                      <span className="dab-dlplus-val">{item.text}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {dabAudioStatus.dlsText ? (
                 <div className="dab-dls-banner" title={dabAudioStatus.dlsText}>
                   {dabAudioStatus.dlsText}
@@ -339,7 +394,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
               ) : (
                 <div className="dab-dls-placeholder">
                   {dabAudioStatus.audioLocked
-                    ? 'Waiting for station DLS text…'
+                    ? 'Waiting for station DLS / album art…'
                     : 'Locking MSC audio superframe…'}
                 </div>
               )}
@@ -366,7 +421,10 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             </div>
 
             <div className="dab-metrics-row mono">
-              <span>EId: {dabEnsemble?.ensembleId ?? '—'}</span>
+              <span>
+                EId: {dabEnsemble?.ensembleId ?? '—'}
+                {dabEnsemble?.eccHex ? ` (${dabEnsemble.eccHex})` : ''}
+              </span>
               <span>SNR: {dabEnsemble?.synced ? `+${dabEnsemble.snrDb.toFixed(1)} dB` : '—'}</span>
               <span>
                 CFO:{' '}
@@ -376,6 +434,35 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
               </span>
               <span>FIB: {dabEnsemble ? `${dabEnsemble.fibCrcRatePct}%` : '—'}</span>
             </div>
+
+            {dabEnsemble?.dateTimeLabel && (
+              <div className="dab-meta-line mono">
+                <span className="dab-meta-key">Clock</span>
+                <span>{dabEnsemble.dateTimeLabel}</span>
+              </div>
+            )}
+
+            {dabEnsemble && dabEnsemble.tiiTransmitters.length > 0 && (
+              <div className="dab-tii-box">
+                <span className="dab-meta-key mono">TII Masts</span>
+                <div className="dab-tii-chips">
+                  {dabEnsemble.tiiTransmitters.map((tx) => {
+                    const code = `${String(tx.mainId).padStart(2, '0')}-${String(tx.subId).padStart(2, '0')}`;
+                    return (
+                      <span
+                        key={code}
+                        className="dab-tii-chip mono"
+                        title={`MainId ${tx.mainId}, SubId ${tx.subId} (+${tx.strengthDb.toFixed(1)} dB)`}
+                      >
+                        <strong>{code}</strong>
+                        {tx.siteHint ? ` ${tx.siteHint}` : ''}
+                        <span className="dab-tii-db">+{tx.strengthDb.toFixed(0)}dB</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {dabEnsemble && dabEnsemble.services.length > 0 ? (
               <div className="dab-station-list">

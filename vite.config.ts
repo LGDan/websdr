@@ -3,6 +3,9 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  optimizeDeps: {
+    exclude: ['@axonkit/audio-codecs-js'],
+  },
   server: {
     headers: {
       // Enable SharedArrayBuffer if needed in future DSP upgrades

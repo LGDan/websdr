@@ -1,42 +1,31 @@
-import type { Faad2WasmModule } from '@ecliptia/faad2-wasm';
+import type { FdkAacWasmModule } from '@axonkit/audio-codecs-js/wasm/fdk-aac.js';
 import type { MPEGDecoder } from 'mpg123-decoder';
 import type { DabAudioStatus, DabSelectedSubchannel } from '../types';
 import { DabMscSubchannelDecoder } from './dabMscDecoder';
 import { DabPadDlsDecoder } from './dabPadDls';
 import { DabPlusSuperframeDecoder } from './dabPlusSuperframe';
 
-const FAAD2_SAMPLE_RATES: Record<number, number> = {
-  1: 8_000,
-  2: 16_000,
-  3: 22_050,
-  4: 32_000,
-  5: 44_100,
-  6: 48_000,
-  7: 64_000,
-  8: 88_200,
-  9: 96_000,
-};
+const FDK_TT_MP4_RAW = 0; // Raw MPEG-4 Access Units configured via AudioSpecificConfig
+const FDK_PCM_CAPACITY_SAMPLES = 8_192; // Up to 4,096 stereo frames (Int16)
 
-const FAAD2_INPUT_PAD = 64;
+let sharedFdkPromise: Promise<FdkAacWasmModule> | null = null;
 
-let sharedFaad2Promise: Promise<Faad2WasmModule> | null = null;
-
-async function loadFaad2Wasm(): Promise<Faad2WasmModule> {
-  if (!sharedFaad2Promise) {
-    sharedFaad2Promise = (async () => {
-      const [{ default: Faad2ModuleFactory }, { default: wasmUrl }] = await Promise.all([
-        import('@ecliptia/faad2-wasm'),
-        import('@ecliptia/faad2-wasm/faad2_wasm.wasm?url'),
+async function loadFdkAacWasm(): Promise<FdkAacWasmModule> {
+  if (!sharedFdkPromise) {
+    sharedFdkPromise = (async () => {
+      const [{ default: createFdkAacModule }, { default: wasmUrl }] = await Promise.all([
+        import('@axonkit/audio-codecs-js/wasm/fdk-aac.js'),
+        import('@axonkit/audio-codecs-js/wasm/fdk-aac.wasm?url'),
       ]);
-      return Faad2ModuleFactory({
+      return createFdkAacModule({
         locateFile: (path: string) => (path.endsWith('.wasm') ? wasmUrl : path),
       });
     })().catch((err) => {
-      sharedFaad2Promise = null;
+      sharedFdkPromise = null;
       throw err;
     });
   }
-  return sharedFaad2Promise;
+  return sharedFdkPromise;
 }
 
 /**
@@ -121,7 +110,8 @@ export interface DabDecodedAudioChunk {
 /**
  * Full DAB / DAB+ Audio Decoding Session running inside the Decoder Worker:
  *   MSC CIF Soft Bits -> 16-frame Time Deinterleaver -> EEP/UEP Viterbi -> PRBS ->
- *     - DAB+:  5-frame Superframe -> FireCode -> RS(120,110) -> FAAD2 960-sample HE-AACv2 WASM + DSE PAD/DLS
+ *     - DAB+:  5-frame Superframe -> RS(120,110) -> FireCode -> Fraunhofer FDK-AAC WASM
+ *              (960-sample AAC-LC / HE-AAC v1 SBR / HE-AAC v2 SBR+PS) + DSE PAD/DLS
  *     - DAB:   MPEG-1/2 Layer II (`mpg123-decoder` WASM) + MP2 trailing PAD/DLS
  *   -> Stereo 48 kHz Float32 PCM chunks + live status & DLS metadata.
  */
@@ -132,18 +122,21 @@ export class DabAudioSession {
   private padDecoder = new DabPadDlsDecoder();
   private resampler = new StereoLinearResampler();
 
-  // FAAD2 WASM state (DAB+)
-  private faadMod: Faad2WasmModule | null = null;
-  private faadHandle = 0;
-  private faadInPtr = 0;
-  private faadInCap = 0;
-  private faadAscKey = '';
-  private faadLoading = false;
+  // Fraunhofer FDK-AAC WASM state (DAB+)
+  private fdkMod: FdkAacWasmModule | null = null;
+  private fdkOpen = false;
+  private fdkInPtr = 0;
+  private fdkInCap = 0;
+  private fdkPcmPtr = 0;
+  private fdkPcmSizePtr = 0;
+  private fdkChPtr = 0;
+  private fdkSrPtr = 0;
+  private fdkAscKey = '';
+  private fdkLoading = false;
 
   // mpg123 WASM state (classic DAB MP2)
   private mpgDecoder: MPEGDecoder | null = null;
   private mpgLoading = false;
-  private mp2SyncCount = 0;
 
   // Output sample rate (always matches Web Audio AudioContext, typically 48 kHz)
   private targetSampleRateHz = 48_000;
@@ -164,12 +157,19 @@ export class DabAudioSession {
       rsCorrected: 0,
       rsUncorrected: 0,
       dlsText: null,
+      dlPlusItems: [],
+      dlPlusItemRunning: false,
+      motSlide: null,
+      motSlideCount: 0,
       error: null,
     };
   }
 
   getStatus(): DabAudioStatus {
-    return { ...this.status };
+    return {
+      ...this.status,
+      dlPlusItems: [...this.status.dlPlusItems],
+    };
   }
 
   setTargetSampleRate(sampleRateHz: number): void {
@@ -183,7 +183,6 @@ export class DabAudioSession {
     this.releaseCodecHandles();
     this.padDecoder.reset();
     this.resampler.reset();
-    this.mp2SyncCount = 0;
 
     if (!selection) {
       this.selection = null;
@@ -194,6 +193,7 @@ export class DabAudioSession {
     }
 
     this.selection = { ...selection };
+    this.padDecoder.setMotAppType(selection.motAppType || 12);
     this.mscDecoder = new DabMscSubchannelDecoder(
       selection.sizeCu,
       selection.bitrateKbps,
@@ -215,12 +215,16 @@ export class DabAudioSession {
       rsCorrected: 0,
       rsUncorrected: 0,
       dlsText: null,
+      dlPlusItems: [],
+      dlPlusItemRunning: false,
+      motSlide: null,
+      motSlideCount: 0,
       error: null,
     };
 
     try {
       if (selection.codec === 'DAB+') {
-        await this.ensureFaad2Loaded();
+        await this.ensureFdkAacLoaded();
       } else {
         await this.ensureMpg123Loaded();
       }
@@ -231,36 +235,53 @@ export class DabAudioSession {
 
   dispose(): void {
     this.releaseCodecHandles();
-    if (this.faadMod && this.faadInPtr) {
-      this.faadMod._free(this.faadInPtr);
-      this.faadInPtr = 0;
-      this.faadInCap = 0;
+    if (this.fdkMod) {
+      if (this.fdkInPtr) this.fdkMod._free(this.fdkInPtr);
+      if (this.fdkPcmPtr) this.fdkMod._free(this.fdkPcmPtr);
+      if (this.fdkPcmSizePtr) this.fdkMod._free(this.fdkPcmSizePtr);
+      if (this.fdkChPtr) this.fdkMod._free(this.fdkChPtr);
+      if (this.fdkSrPtr) this.fdkMod._free(this.fdkSrPtr);
+      this.fdkInPtr = 0;
+      this.fdkInCap = 0;
+      this.fdkPcmPtr = 0;
+      this.fdkPcmSizePtr = 0;
+      this.fdkChPtr = 0;
+      this.fdkSrPtr = 0;
     }
   }
 
   private releaseCodecHandles(): void {
-    if (this.faadMod && this.faadHandle) {
-      this.faadMod._destroy_decoder(this.faadHandle);
-      this.faadHandle = 0;
-      this.faadAscKey = '';
+    if (this.fdkMod && this.fdkOpen) {
+      try {
+        this.fdkMod._decoder_close();
+      } catch {
+        // ignore
+      }
+      this.fdkOpen = false;
+      this.fdkAscKey = '';
     }
     if (this.mpgDecoder) {
       try {
         this.mpgDecoder.free();
       } catch {
-        // ignore cleanup error
+        // ignore
       }
       this.mpgDecoder = null;
     }
   }
 
-  private async ensureFaad2Loaded(): Promise<void> {
-    if (this.faadMod || this.faadLoading) return;
-    this.faadLoading = true;
+  private async ensureFdkAacLoaded(): Promise<void> {
+    if (this.fdkMod || this.fdkLoading) return;
+    this.fdkLoading = true;
     try {
-      this.faadMod = await loadFaad2Wasm();
+      const mod = await loadFdkAacWasm();
+      this.fdkMod = mod;
+      this.fdkPcmPtr = mod._malloc(FDK_PCM_CAPACITY_SAMPLES * 2);
+      this.fdkPcmSizePtr = mod._malloc(4);
+      this.fdkChPtr = mod._malloc(4);
+      this.fdkSrPtr = mod._malloc(4);
     } finally {
-      this.faadLoading = false;
+      this.fdkLoading = false;
     }
   }
 
@@ -277,17 +298,17 @@ export class DabAudioSession {
     }
   }
 
-  private ensureFaad2InputBuf(requiredBytes: number): number {
-    if (!this.faadMod) return 0;
-    if (this.faadInPtr && requiredBytes <= this.faadInCap) {
-      return this.faadInPtr;
+  private ensureFdkInputBuf(requiredBytes: number): number {
+    if (!this.fdkMod) return 0;
+    if (this.fdkInPtr && requiredBytes <= this.fdkInCap) {
+      return this.fdkInPtr;
     }
-    const nextCap = Math.max(requiredBytes, Math.max(4096, this.faadInCap * 2));
-    const ptr = this.faadMod._malloc(nextCap);
-    if (!ptr) throw new Error('FAAD2 WASM malloc failed');
-    if (this.faadInPtr) this.faadMod._free(this.faadInPtr);
-    this.faadInPtr = ptr;
-    this.faadInCap = nextCap;
+    const nextCap = Math.max(requiredBytes, Math.max(4096, this.fdkInCap * 2));
+    const ptr = this.fdkMod._malloc(nextCap);
+    if (!ptr) throw new Error('FDK-AAC WASM malloc failed');
+    if (this.fdkInPtr) this.fdkMod._free(this.fdkInPtr);
+    this.fdkInPtr = ptr;
+    this.fdkInCap = nextCap;
     return ptr;
   }
 
@@ -303,10 +324,15 @@ export class DabAudioSession {
     const logicalFrame = this.mscDecoder.processCif(softBits);
     if (!logicalFrame) return [];
 
-    if (this.selection.codec === 'DAB+') {
-      return this.processDabPlusLogicalFrame(logicalFrame);
+    try {
+      if (this.selection.codec === 'DAB+') {
+        return this.processDabPlusLogicalFrame(logicalFrame);
+      }
+      return this.processClassicMp2LogicalFrame(logicalFrame);
+    } catch (err) {
+      this.status.error = err instanceof Error ? err.message : String(err);
+      return [];
     }
-    return this.processClassicMp2LogicalFrame(logicalFrame);
   }
 
   private processDabPlusLogicalFrame(frame: Uint8Array): DabDecodedAudioChunk[] {
@@ -320,73 +346,89 @@ export class DabAudioSession {
     this.status.sampleRateHz = sf.format.sampleRateHz;
     this.status.channels = sf.format.channels;
 
-    // Extract live DLS text from PAD chunks embedded in this superframe's AUs
+    // Extract live DLS text, DL Plus tags, and MOT Slideshow album art from PAD chunks
     for (const pad of sf.padChunks) {
-      const updated = this.padDecoder.process(pad.xpad, pad.fpad, true);
-      if (updated !== null) {
-        this.status.dlsText = updated || null;
+      const upd = this.padDecoder.process(pad.xpad, pad.fpad, true);
+      if (upd.labelUpdated) {
+        this.status.dlsText = upd.label || null;
+        this.status.dlPlusItems = upd.dlPlusItems;
+        this.status.dlPlusItemRunning = upd.dlPlusItemRunning;
+      }
+      if (upd.slide) {
+        this.status.motSlide = upd.slide;
+        this.status.motSlideCount++;
       }
     }
 
-    if (!this.faadMod) return [];
+    const mod = this.fdkMod;
+    if (!mod) return [];
 
-    // Re-initialize FAAD2 decoder handle if AudioSpecificConfig changed (or first superframe)
-    if (!this.faadHandle || this.faadAscKey !== sf.format.ascKey) {
-      if (this.faadHandle) {
-        this.faadMod._destroy_decoder(this.faadHandle);
-        this.faadHandle = 0;
+    // Re-initialize FDK-AAC decoder when AudioSpecificConfig changes (or first superframe)
+    if (!this.fdkOpen || this.fdkAscKey !== sf.format.ascKey) {
+      if (this.fdkOpen) {
+        mod._decoder_close();
+        this.fdkOpen = false;
       }
-      const asc = sf.format.audioSpecificConfig;
-      const ascPtr = this.ensureFaad2InputBuf(asc.length);
-      this.faadMod.HEAPU8.set(asc, ascPtr);
-      const handle = this.faadMod._create_decoder(ascPtr, asc.length);
-      if (!handle) {
-        this.status.error = 'FAAD2 failed to initialize DAB+ 960-sample ASC';
+      const initRc = mod._decoder_init(FDK_TT_MP4_RAW);
+      if (initRc !== 0) {
+        this.status.error = `FDK-AAC init failed (code ${initRc})`;
         return [];
       }
-      this.faadHandle = handle;
-      this.faadAscKey = sf.format.ascKey;
+      const asc = sf.format.audioSpecificConfig;
+      const ascPtr = this.ensureFdkInputBuf(asc.length);
+      mod.HEAPU8.set(asc, ascPtr);
+      const cfgRc = mod._decoder_set_config(ascPtr, asc.length);
+      if (cfgRc !== 0) {
+        mod._decoder_close();
+        this.status.error = `FDK-AAC config failed (code ${cfgRc})`;
+        return [];
+      }
+      this.fdkOpen = true;
+      this.fdkAscKey = sf.format.ascKey;
       this.status.error = null;
       this.resampler.reset();
     }
 
     const chunks: DabDecodedAudioChunk[] = [];
     for (const au of sf.accessUnits) {
-      const inPtr = this.ensureFaad2InputBuf(au.length + FAAD2_INPUT_PAD);
-      this.faadMod.HEAPU8.set(au, inPtr);
-      this.faadMod.HEAPU8.fill(0, inPtr + au.length, inPtr + au.length + FAAD2_INPUT_PAD);
+      const inPtr = this.ensureFdkInputBuf(au.length);
+      mod.HEAPU8.set(au, inPtr);
+      mod.HEAP32[this.fdkPcmSizePtr >> 2] = 0;
+      mod.HEAP32[this.fdkChPtr >> 2] = 0;
+      mod.HEAP32[this.fdkSrPtr >> 2] = 0;
 
-      const packed = this.faadMod._decode_frame_handle(
-        this.faadHandle,
+      const rc = mod._decoder_decode(
         inPtr,
         au.length,
-        0,
-        0,
+        this.fdkPcmPtr,
+        this.fdkPcmSizePtr,
+        this.fdkChPtr,
+        this.fdkSrPtr,
       );
-      if (packed <= 0) continue;
+      if (rc !== 0) continue;
 
-      const outPtr = this.faadMod._get_last_decoded_ptr();
-      if (!outPtr) continue;
+      const totalSamples = mod.HEAP32[this.fdkPcmSizePtr >> 2];
+      const numCh = mod.HEAP32[this.fdkChPtr >> 2];
+      const decodedRate = mod.HEAP32[this.fdkSrPtr >> 2] || sf.format.sampleRateHz;
+      if (totalSamples <= 0 || numCh <= 0) continue;
 
-      const srIdx = (packed >>> 28) & 0xf;
-      const numCh = (packed >>> 24) & 0xf;
-      const totalSamples = packed & 0xffffff;
-      if (numCh === 0 || totalSamples === 0) continue;
-
-      const decodedRate = FAAD2_SAMPLE_RATES[srIdx] || sf.format.sampleRateHz;
       const numFrames = Math.floor(totalSamples / numCh);
-      const raw = new Float32Array(this.faadMod.HEAPU8.buffer, outPtr, totalSamples);
+      const pcmI16 = new Int16Array(mod.HEAP16.buffer, this.fdkPcmPtr, totalSamples);
+      const scale = 1 / 32768;
 
       const left = new Float32Array(numFrames);
       const right = new Float32Array(numFrames);
       if (numCh >= 2) {
         for (let i = 0; i < numFrames; i++) {
-          left[i] = raw[i * numCh];
-          right[i] = raw[i * numCh + 1];
+          left[i] = pcmI16[i * numCh] * scale;
+          right[i] = pcmI16[i * numCh + 1] * scale;
         }
       } else {
-        left.set(raw.subarray(0, numFrames));
-        right.set(raw.subarray(0, numFrames));
+        for (let i = 0; i < numFrames; i++) {
+          const s = pcmI16[i] * scale;
+          left[i] = s;
+          right[i] = s;
+        }
       }
 
       const resampled = this.resampler.resample(left, right, decodedRate, this.targetSampleRateHz);
@@ -409,7 +451,6 @@ export class DabAudioSession {
     // Check classic DAB MPEG Layer II sync word (0xFFFx) & extract trailing PAD/DLS
     const hasSync = frame[0] === 0xff && (frame[1] & 0xf0) === 0xf0;
     if (hasSync) {
-      this.mp2SyncCount++;
       const lsf = (frame[1] & 0x08) === 0;
       const bitrateKbps = this.selection?.bitrateKbps ?? 128;
       if (!lsf) {
@@ -418,9 +459,15 @@ export class DabAudioSession {
         if (bodyEnd > 4) {
           const xpadRegion = frame.subarray(4, bodyEnd);
           const fpad = frame.subarray(frame.length - 2, frame.length);
-          const updated = this.padDecoder.process(xpadRegion, fpad, false);
-          if (updated !== null) {
-            this.status.dlsText = updated || null;
+          const upd = this.padDecoder.process(xpadRegion, fpad, false);
+          if (upd.labelUpdated) {
+            this.status.dlsText = upd.label || null;
+            this.status.dlPlusItems = upd.dlPlusItems;
+            this.status.dlPlusItemRunning = upd.dlPlusItemRunning;
+          }
+          if (upd.slide) {
+            this.status.motSlide = upd.slide;
+            this.status.motSlideCount++;
           }
         }
       }
@@ -442,7 +489,6 @@ export class DabAudioSession {
     const chLabel = numCh >= 2 ? 'Stereo' : 'Mono';
     this.status.codecDetail = `MP2 · ${sr / 1000} kHz · ${chLabel}`;
     this.status.error = null;
-    void this.mp2SyncCount;
 
     const resampled = this.resampler.resample(rawL, rawR, sr, this.targetSampleRateHz);
     if (resampled.left.length === 0) return [];

@@ -1,23 +1,25 @@
-declare module '@ecliptia/faad2-wasm' {
-  export interface Faad2WasmModule {
-    HEAPU8: Uint8Array;
+declare module '@axonkit/audio-codecs-js/wasm/fdk-aac.js' {
+  export interface FdkAacWasmModule {
+    _decoder_init(transportType: number): number;
+    _decoder_set_config(confPtr: number, confSize: number): number;
+    _decoder_decode(
+      aacPtr: number,
+      aacSize: number,
+      pcmPtr: number,
+      pcmSizePtr: number,
+      channelsPtr: number,
+      sampleRatePtr: number,
+    ): number;
+    _decoder_close(): void;
     _malloc(size: number): number;
     _free(ptr: number): void;
-    _get_faad_capabilities(): number;
-    _create_decoder(ascPtr: number, ascLen: number): number;
-    _destroy_decoder(handle: number): void;
-    _decode_frame_handle(
-      handle: number,
-      inPtr: number,
-      inLen: number,
-      arg3: number,
-      arg4: number,
-    ): number;
-    _get_last_decoded_ptr(): number;
+    HEAPU8: Uint8Array;
+    HEAP16: Int16Array;
+    HEAP32: Int32Array;
   }
 
-  export default function Faad2ModuleFactory(options?: {
+  export default function createFdkAacModule(options?: {
     locateFile?: (path: string) => string;
     wasmBinary?: Uint8Array | ArrayBuffer;
-  }): Promise<Faad2WasmModule>;
+  }): Promise<FdkAacWasmModule>;
 }

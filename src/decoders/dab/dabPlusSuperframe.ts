@@ -149,74 +149,73 @@ export class DabPlusSuperframeDecoder {
   /**
    * Feeds one 24 ms logical frame (`3 * bitrateKbps` bytes).
    * Returns a decoded superframe every 5 logical frames (120 ms) once FireCode-locked.
+   * Mirrors welle.io / DABlin `SuperframeFilter::Feed` & `CheckSync`.
    */
   pushLogicalFrame(frame: Uint8Array): DabPlusSuperframeResult | null {
     if (frame.length < this.frameLen) return null;
 
-    if (!this.synced) {
-      // Shift window by 1 logical frame to hunt for FireCode alignment on frame boundaries
-      if (this.filledFrames < 5) {
-        this.ring.set(frame.subarray(0, this.frameLen), this.filledFrames * this.frameLen);
-        this.filledFrames++;
-        if (this.filledFrames < 5) return null;
-      } else {
-        this.ring.copyWithin(0, this.frameLen, this.sfLen);
-        this.ring.set(frame.subarray(0, this.frameLen), 4 * this.frameLen);
-      }
-
-      if (!this.checkFireCodeQuick(this.ring)) {
-        // Also try RS-corrected candidate once per frame in case FireCode header had 1-5 byte errors
-        const cand = this.ring.slice();
-        const rs = rsDecodeDabPlusSuperframe(cand);
-        if (rs.uncorrectableBlocks === 0 && this.checkFireCodeQuick(cand)) {
-          this.ring.set(cand);
-          this.synced = true;
-          this.syncLossCount = 0;
-          const res = this.parseSuperframe(this.ring, rs.correctedBytes, rs.uncorrectableBlocks);
-          this.filledFrames = 0;
-          return res;
-        }
-        return null;
-      }
-
-      this.synced = true;
-      this.syncLossCount = 0;
-      const res = this.decodeSynchronizedSuperframe(this.ring);
-      this.filledFrames = 0;
-      return res;
+    if (this.filledFrames === 5) {
+      // Unsynced sliding window: shift left by 1 logical frame
+      this.ring.copyWithin(0, this.frameLen, this.sfLen);
+      this.ring.set(frame.subarray(0, this.frameLen), 4 * this.frameLen);
+    } else {
+      this.ring.set(frame.subarray(0, this.frameLen), this.filledFrames * this.frameLen);
+      this.filledFrames++;
+      if (this.filledFrames < 5) return null;
     }
 
-    // Already synchronized: accumulate 5 full logical frames
-    this.ring.set(frame.subarray(0, this.frameLen), this.filledFrames * this.frameLen);
-    this.filledFrames++;
-    if (this.filledFrames < 5) return null;
-    this.filledFrames = 0;
-
-    return this.decodeSynchronizedSuperframe(this.ring);
-  }
-
-  private checkFireCodeQuick(sf: Uint8Array): boolean {
-    const stored = (sf[0] << 8) | sf[1];
-    // Reject all-zero frame false positives and reserved rfa bit (bit 7 of sf[2] must be 0)
-    if (stored === 0 && sf[2] === 0 && sf[3] === 0) return false;
-    if ((sf[2] & 0x80) !== 0) return false;
-    return computeFireCodeCrc16(sf, 2, 9) === stored;
-  }
-
-  private decodeSynchronizedSuperframe(sfBuf: Uint8Array): DabPlusSuperframeResult | null {
-    const sf = sfBuf.slice();
+    // Always run RS(120, 110) on a working copy before checking FireCode & au_start
+    const sf = this.ring.slice();
     const rs = rsDecodeDabPlusSuperframe(sf);
 
-    if (!this.checkFireCodeQuick(sf)) {
-      this.syncLossCount++;
-      if (this.syncLossCount >= 3) {
-        this.synced = false;
-        this.syncLossCount = 0;
+    if (!this.checkSync(sf)) {
+      if (this.synced) {
+        this.syncLossCount++;
+        if (this.syncLossCount >= 3) {
+          this.synced = false;
+          this.syncLossCount = 0;
+        } else {
+          // Stay locked on 5-frame boundary during brief fades
+          this.filledFrames = 0;
+        }
       }
       return null;
     }
+
+    this.synced = true;
     this.syncLossCount = 0;
+    this.filledFrames = 0;
     return this.parseSuperframe(sf, rs.correctedBytes, rs.uncorrectableBlocks);
+  }
+
+  private checkSync(sf: Uint8Array): boolean {
+    // Reject all-zero frame false positives (matches welle.io CheckSync)
+    if (sf[3] === 0 && sf[4] === 0) return false;
+    if ((sf[2] & 0x80) !== 0) return false;
+
+    const stored = (sf[0] << 8) | sf[1];
+    if (computeFireCodeCrc16(sf, 2, 9) !== stored) return false;
+
+    // Verify au_start offsets are strictly increasing and within payload bounds
+    const fmtByte = sf[2];
+    const dacRate48k = (fmtByte & 0x40) !== 0;
+    const sbrFlag = (fmtByte & 0x20) !== 0;
+    const numAus = dacRate48k ? (sbrFlag ? 3 : 6) : sbrFlag ? 2 : 4;
+    const au0 = dacRate48k ? (sbrFlag ? 6 : 11) : sbrFlag ? 5 : 8;
+    const payloadEnd = this.subchIndex * 110;
+
+    let prev = au0;
+    for (let i = 1; i < numAus; i++) {
+      const pairIdx = Math.floor((i - 1) / 2);
+      const byteOff = 3 + pairIdx * 3;
+      const cur =
+        (i & 1) === 1
+          ? (sf[byteOff] << 4) | (sf[byteOff + 1] >> 4)
+          : ((sf[byteOff + 1] & 0x0f) << 8) | sf[byteOff + 2];
+      if (cur <= prev || cur >= payloadEnd) return false;
+      prev = cur;
+    }
+    return prev < payloadEnd;
   }
 
   private parseSuperframe(

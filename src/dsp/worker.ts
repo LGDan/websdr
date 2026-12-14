@@ -198,6 +198,7 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
             type: 'dabFic',
             blocks: dab.ficBlocks,
             mscCifs: dab.mscCifs,
+            tiiTransmitters: dab.tiiTransmitters,
             freqHz: dab.freqHz,
             synced: dab.synced,
             snrDb: dab.snrDb,

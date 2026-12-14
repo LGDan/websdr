@@ -1,4 +1,9 @@
-import type { DabEnsembleState, DabProtectionType, DabServiceInfo } from '../types';
+import type {
+  DabEnsembleState,
+  DabProtectionType,
+  DabServiceInfo,
+  DabTiiTransmitter,
+} from '../types';
 import { DAB_PTY_NAMES, UEP_TABLE } from './dabTables';
 
 interface SubchannelMeta {
@@ -17,6 +22,30 @@ interface InternalService {
   subChId: number | null;
   isDabPlus: boolean;
   pty: string | null;
+  motAppType: number;
+}
+
+/**
+ * Converts Modified Julian Date (ETSI EN 300 401 FIG 0/10) to Gregorian Y-M-D.
+ */
+function mjdToYmd(mjd: number): { year: number; month: number; day: number } {
+  const J = mjd + 2_400_001;
+  const j = J + 32_044;
+  const g = Math.floor(j / 146_097);
+  const dg = j % 146_097;
+  const c = Math.floor((Math.floor(dg / 36_524) + 1) * 3 / 4);
+  const dc = dg - c * 36_524;
+  const b = Math.floor(dc / 1_461);
+  const db = dc % 1_461;
+  const a = Math.floor((Math.floor(db / 365) + 1) * 3 / 4);
+  const da = db - a * 365;
+  const y = g * 400 + c * 100 + b * 4 + a;
+  const m = Math.floor((da * 5 + 308) / 153) - 2;
+  const d = da - Math.floor(((m + 4) * 153) / 5) + 122;
+  const year = y - 4_800 + Math.floor((m + 2) / 12);
+  const month = ((m + 2) % 12) + 1;
+  const day = d + 1;
+  return { year, month, day };
 }
 
 /**
@@ -46,6 +75,11 @@ function decodeDabLabel(bytes: Uint8Array, offset: number, length = 16): string 
 export class DabEnsembleParser {
   private ensembleId: number | null = null;
   private ensembleLabel = '';
+  private eccHex: string | null = null;
+  private ltoMinutes = 0;
+  private hasLto = false;
+  private dateTimeLabel: string | null = null;
+  private tiiTransmitters: DabTiiTransmitter[] = [];
   private subchannels = new Map<number, SubchannelMeta>();
   private services = new Map<number, InternalService>();
 
@@ -59,6 +93,11 @@ export class DabEnsembleParser {
   reset(freqHz = 0): void {
     this.ensembleId = null;
     this.ensembleLabel = '';
+    this.eccHex = null;
+    this.ltoMinutes = 0;
+    this.hasLto = false;
+    this.dateTimeLabel = null;
+    this.tiiTransmitters = [];
     this.subchannels.clear();
     this.services.clear();
     this.fibTotal = 0;
@@ -69,13 +108,22 @@ export class DabEnsembleParser {
     this.cfoHz = 0;
   }
 
-  updatePhyStatus(status: { freqHz: number; synced: boolean; snrDb: number; cfoHz: number }): void {
+  updatePhyStatus(status: {
+    freqHz: number;
+    synced: boolean;
+    snrDb: number;
+    cfoHz: number;
+    tiiTransmitters?: DabTiiTransmitter[];
+  }): void {
     if (status.freqHz !== this.freqHz) {
       this.reset(status.freqHz);
     }
     this.synced = status.synced;
     this.snrDb = status.snrDb;
     this.cfoHz = status.cfoHz;
+    if (status.tiiTransmitters) {
+      this.tiiTransmitters = status.tiiTransmitters;
+    }
   }
 
   recordFibStats(crcOkCount: number, totalCount = 3): void {
@@ -121,6 +169,7 @@ export class DabEnsembleParser {
         subChId: null,
         isDabPlus: false,
         pty: null,
+        motAppType: 12,
       };
       this.services.set(sid, svc);
     }
@@ -225,22 +274,95 @@ export class DabEnsembleParser {
       return;
     }
 
+    if (ext === 9 && end - p >= 2) {
+      // FIG 0/9: Country, Local Time Offset (LTO), and Extended Country Code (ECC)
+      const b0 = fib[p];
+      const sign = (b0 & 0x20) !== 0 ? -1 : 1;
+      const halfHours = b0 & 0x1f;
+      this.ltoMinutes = sign * halfHours * 30;
+      this.hasLto = true;
+      const ecc = fib[p + 1];
+      if (ecc !== 0) {
+        this.eccHex = ecc.toString(16).padStart(2, '0').toUpperCase();
+      }
+      return;
+    }
+
+    if (ext === 10 && end - p >= 4) {
+      // FIG 0/10: Date and Time (1b rfu, 17b MJD, 1b LSI, 1b conf, 1b UTC flag, 5b hr, 6b min, [6b sec])
+      const mjd =
+        ((fib[p] & 0x7f) << 10) | (fib[p + 1] << 2) | ((fib[p + 2] >> 6) & 0x03);
+      const utcLong = (fib[p + 2] & 0x08) !== 0;
+      const utcHour = ((fib[p + 2] & 0x07) << 2) | ((fib[p + 3] >> 6) & 0x03);
+      const utcMin = fib[p + 3] & 0x3f;
+      const utcSec = utcLong && end - p >= 5 ? (fib[p + 4] >> 2) & 0x3f : null;
+
+      if (mjd >= 40_000 && utcHour < 24 && utcMin < 60) {
+        const { year, month, day } = mjdToYmd(mjd);
+        const dt = new Date(Date.UTC(year, month - 1, day, utcHour, utcMin, utcSec ?? 0));
+        if (this.hasLto) {
+          dt.setUTCMinutes(dt.getUTCMinutes() + this.ltoMinutes);
+        }
+        const pad2 = (n: number) => String(n).padStart(2, '0');
+        const dateStr = `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+        const timeStr =
+          utcSec !== null
+            ? `${pad2(dt.getUTCHours())}:${pad2(dt.getUTCMinutes())}:${pad2(dt.getUTCSeconds())}`
+            : `${pad2(dt.getUTCHours())}:${pad2(dt.getUTCMinutes())}`;
+        const tzTag = !this.hasLto
+          ? 'UTC'
+          : this.ltoMinutes === 0
+            ? 'GMT'
+            : this.ltoMinutes === 60
+              ? 'BST'
+              : `UTC${this.ltoMinutes > 0 ? '+' : ''}${this.ltoMinutes / 60}`;
+        this.dateTimeLabel = `${dateStr} ${timeStr} ${tzTag}`;
+      }
+      return;
+    }
+
+    if (ext === 13 && pd === 0) {
+      // FIG 0/13: User Application Information (identifies X-PAD MOT Slideshow AppType)
+      while (p + 3 <= end) {
+        const sid = (fib[p] << 8) | fib[p + 1];
+        const numApps = fib[p + 2] & 0x0f;
+        p += 3;
+        for (let a = 0; a < numApps; a++) {
+          if (p + 2 > end) break;
+          const uaType = (fib[p] << 3) | ((fib[p + 1] >> 5) & 0x07);
+          const uaLen = fib[p + 1] & 0x1f;
+          p += 2;
+          if (p + uaLen > end) {
+            p = end;
+            break;
+          }
+          if (uaType === 0x002 && uaLen >= 2) {
+            // MOT Slideshow: Byte 0 lower 5 bits = X-PAD AppType (default 12)
+            const xpadAppType = fib[p] & 0x1f;
+            if (xpadAppType >= 2 && xpadAppType <= 30) {
+              const svc = this.getOrCreateService(sid);
+              svc.motAppType = xpadAppType;
+            }
+          }
+          p += uaLen;
+        }
+      }
+      return;
+    }
+
     if (ext === 17) {
-      // FIG 0/17: Programme Type (PTy)
+      // FIG 0/17: Programme Type (PTy) — ETSI EN 300 401 Section 8.1.5
+      // Byte 2: bit7=S/D, bit6=P/S, bit5=L(language), bit4=CC(complement), bits3..0=rfu
       while (p + 4 <= end) {
         const sid = (fib[p] << 8) | fib[p + 1];
-        const sFlag = (fib[p + 2] >> 5) & 1;
-        const lFlag = (fib[p + 2] >> 4) & 1;
-        const ccFlag = (fib[p + 2] >> 3) & 1;
+        const lFlag = (fib[p + 2] & 0x20) !== 0;
+        const ccFlag = (fib[p + 2] & 0x10) !== 0;
         p += 3;
         if (lFlag) p += 1;
         if (p >= end) break;
         const intCode = fib[p] & 0x1f;
         p += 1;
         if (ccFlag) p += 1;
-        if (sFlag && p < end) {
-          // Optional supplementary code already handled
-        }
         const svc = this.getOrCreateService(sid);
         if (intCode > 0 && intCode < DAB_PTY_NAMES.length) {
           svc.pty = DAB_PTY_NAMES[intCode];
@@ -288,6 +410,7 @@ export class DabEnsembleParser {
         startCu: sub?.startCu ?? null,
         sizeCu: sub?.sizeCu ?? null,
         pty: svc.pty,
+        motAppType: svc.motAppType,
       });
     }
 
@@ -301,9 +424,12 @@ export class DabEnsembleParser {
           ? this.ensembleId.toString(16).padStart(4, '0').toUpperCase()
           : null,
       ensembleLabel: this.ensembleLabel || null,
+      eccHex: this.eccHex,
+      dateTimeLabel: this.dateTimeLabel,
       snrDb: Math.round(this.snrDb * 10) / 10,
       cfoHz: Math.round(this.cfoHz),
       fibCrcRatePct: this.fibTotal > 0 ? Math.round((this.fibOk / this.fibTotal) * 100) : 0,
+      tiiTransmitters: this.tiiTransmitters,
       services,
     };
   }

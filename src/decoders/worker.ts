@@ -35,6 +35,7 @@ let lastDabPostMs = 0;
 let lastDabAudioStatusPostMs = 0;
 let lastPostedDls: string | null = null;
 let lastPostedAudioLock = false;
+let lastPostedSlideCount = 0;
 
 let loraConfig: LoraDecoderConfig = {
   enabled: false,
@@ -351,6 +352,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     await dabAudioSession.selectSubchannel(null);
     lastPostedDls = null;
     lastPostedAudioLock = false;
+    lastPostedSlideCount = 0;
     postOut({ type: 'dabEnsemble', ensemble: dabEnsembleParser.getState() });
     postOut({ type: 'dabAudioStatus', status: dabAudioSession.getStatus() });
     return;
@@ -364,6 +366,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     const st = dabAudioSession.getStatus();
     lastPostedDls = st.dlsText;
     lastPostedAudioLock = st.audioLocked;
+    lastPostedSlideCount = st.motSlideCount;
     lastDabAudioStatusPostMs = performance.now();
     postOut({ type: 'dabAudioStatus', status: st });
     return;
@@ -375,6 +378,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
       synced: msg.synced,
       snrDb: msg.snrDb,
       cfoHz: msg.cfoHz,
+      tiiTransmitters: msg.tiiTransmitters,
     });
     for (const blk of msg.blocks) {
       const { fibs, crcOkCount } = dabFicDecoder.decodeFicBlock(blk.softBits);
@@ -405,10 +409,12 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
       if (
         st.dlsText !== lastPostedDls ||
         st.audioLocked !== lastPostedAudioLock ||
+        st.motSlideCount !== lastPostedSlideCount ||
         nowAudio - lastDabAudioStatusPostMs >= 250
       ) {
         lastPostedDls = st.dlsText;
         lastPostedAudioLock = st.audioLocked;
+        lastPostedSlideCount = st.motSlideCount;
         lastDabAudioStatusPostMs = nowAudio;
         postOut({ type: 'dabAudioStatus', status: st });
       }

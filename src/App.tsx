@@ -542,6 +542,7 @@ export const App: React.FC = () => {
             type: 'dabFic',
             blocks: msg.blocks,
             mscCifs: msg.mscCifs,
+            tiiTransmitters: msg.tiiTransmitters,
             freqHz: msg.freqHz,
             synced: msg.synced,
             snrDb: msg.snrDb,
@@ -1522,6 +1523,7 @@ export const App: React.FC = () => {
         codec: svc.codec,
         protectionType: svc.protectionType,
         protectionLevel: svc.protectionLevel,
+        motAppType: svc.motAppType,
       };
 
       postToDecoder({

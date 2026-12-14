@@ -8,6 +8,7 @@ import type {
   DabFicBlock,
   DabMscCif,
   DabSelectedSubchannel,
+  DabTiiTransmitter,
   DecodedPacket,
   GeoPoint,
   IqBurstCapture,
@@ -27,6 +28,7 @@ export type DecoderWorkerInbound =
       type: 'dabFic';
       blocks: DabFicBlock[];
       mscCifs?: DabMscCif[];
+      tiiTransmitters?: DabTiiTransmitter[];
       freqHz: number;
       synced: boolean;
       snrDb: number;

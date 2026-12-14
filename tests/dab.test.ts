@@ -22,6 +22,10 @@ import {
   rs120Encode,
 } from '../src/decoders/dab/dabReedSolomon';
 import {
+  DabTiiDetector,
+  synthesizeTiiNullFft,
+} from '../src/decoders/dab/dabTiiDecoder';
+import {
   buildDabPrbs,
   buildMode1FreqDeinterleaver,
   buildMode1PrsTable,
@@ -378,7 +382,7 @@ describe('ETSI TS 102 563 DAB / DAB+ Phase 2 MSC, RS(120,110), Superframe & PAD/
       return dg;
     }
 
-    function sendVariableXpad(dg: Uint8Array): string | null {
+    function sendVariableXpad(dg: Uint8Array) {
       // Variable X-PAD CI: lenCode=4 (16 bytes), type=2 (DLS start), end marker 0x00
       const forward = new Uint8Array(18);
       forward[0] = (4 << 5) | 2; // 16-byte DLS start subfield
@@ -418,7 +422,198 @@ describe('ETSI TS 102 563 DAB / DAB+ Phase 2 MSC, RS(120,110), Superframe & PAD/
       segNum: 1,
     });
 
-    expect(sendVariableXpad(seg0)).toBeNull();
-    expect(sendVariableXpad(seg1)).toBe('Now Playing: Capital FM UK');
+    expect(sendVariableXpad(seg0).labelUpdated).toBe(false);
+    const upd1 = sendVariableXpad(seg1);
+    expect(upd1.labelUpdated).toBe(true);
+    expect(upd1.label).toBe('Now Playing: Capital FM UK');
+
+    // Now send a DL Plus command (0x12) tagging "Capital FM UK" (start=13, len=12) as STATIONNAME.LONG (32)
+    // and "Now Playing" (start=0, len=10) as PROGRAMME.NOW (33)
+    const dlpPayload = new Uint8Array([
+      0x05, // CId=0, IT=0, IR=1, NT=1 (2 tags)
+      32, 13, 12, // STATIONNAME.LONG -> "Capital FM UK"
+      33, 0, 10, // PROGRAMME.NOW -> "Now Playing"
+    ]);
+    const dlpDg = new Uint8Array(2 + dlpPayload.length + 2);
+    dlpDg[0] = 0x40 | 0x20 | 0x12; // first=1, last=1, command=1, cmd=0x02 (DL Plus)
+    dlpDg[1] = (dlpPayload.length - 1) & 0x0f; // link=0 (matches DLS toggle=false!), field_len-1
+    dlpDg.set(dlpPayload, 2);
+    const dlpCrc = computeFibCrc16(dlpDg, 2 + dlpPayload.length);
+    dlpDg[2 + dlpPayload.length] = (dlpCrc >> 8) & 0xff;
+    dlpDg[3 + dlpPayload.length] = dlpCrc & 0xff;
+
+    const updDlp = sendVariableXpad(dlpDg);
+    expect(updDlp.labelUpdated).toBe(true);
+    expect(updDlp.dlPlusItemRunning).toBe(true);
+    expect(updDlp.dlPlusItems).toEqual([
+      { contentType: 32, label: 'Station', text: 'Capital FM UK' },
+      { contentType: 33, label: 'Now', text: 'Now Playing' },
+    ]);
+  });
+
+  it('reassembles a JPEG MOT Slideshow image through X-PAD DGLI + MOT Data Groups', () => {
+    const pad = new DabPadDlsDecoder();
+    pad.setMotAppType(12);
+
+    const fakeJpeg = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xaa, 0xbb, 0xff, 0xd9,
+    ]);
+
+    // Build MOT Header: 7-byte core + CategoryTitle(0x26) "Album Art" + ClickThroughURL(0x27) "https://bbc.co.uk"
+    const catBytes = new TextEncoder().encode('Album Art');
+    const urlBytes = new TextEncoder().encode('https://bbc.co.uk');
+    const headerSize = 7 + (2 + catBytes.length) + (2 + urlBytes.length);
+    const motHeader = new Uint8Array(headerSize);
+    const bodySize = fakeJpeg.length;
+    motHeader[0] = (bodySize >> 20) & 0xff;
+    motHeader[1] = (bodySize >> 12) & 0xff;
+    motHeader[2] = (bodySize >> 4) & 0xff;
+    motHeader[3] = ((bodySize & 0x0f) << 4) | ((headerSize >> 9) & 0x0f);
+    motHeader[4] = (headerSize >> 1) & 0xff;
+    // contentType = 0x02 (Image), contentSubType = 0x001 (JFIF)
+    motHeader[5] = ((headerSize & 1) << 7) | (0x02 << 1) | 0;
+    motHeader[6] = 0x01;
+    let hOff = 7;
+    motHeader[hOff++] = (0b11 << 6) | 0x26;
+    motHeader[hOff++] = catBytes.length;
+    motHeader.set(catBytes, hOff);
+    hOff += catBytes.length;
+    motHeader[hOff++] = (0b11 << 6) | 0x27;
+    motHeader[hOff++] = urlBytes.length;
+    motHeader.set(urlBytes, hOff);
+
+    function wrapMotDataGroup(
+      dgType: 3 | 4,
+      transportId: number,
+      segNum: number,
+      lastSeg: boolean,
+      payload: Uint8Array,
+    ): Uint8Array {
+      // 2B DG hdr + 3B session + 2B transportId + 2B seg hdr + payload + 2B CRC
+      const dg = new Uint8Array(9 + payload.length + 2);
+      dg[0] = 0x40 | 0x20 | 0x10 | dgType; // crc=1, seg=1, userAccess=1
+      dg[1] = 0x00;
+      dg[2] = (lastSeg ? 0x80 : 0) | ((segNum >> 8) & 0x7f);
+      dg[3] = segNum & 0xff;
+      dg[4] = 0x10 | 0x02; // transportIdFlag=1, lenIndicator=2
+      dg[5] = (transportId >> 8) & 0xff;
+      dg[6] = transportId & 0xff;
+      dg[7] = (payload.length >> 8) & 0x1f;
+      dg[8] = payload.length & 0xff;
+      dg.set(payload, 9);
+      const crc = computeFibCrc16(dg, 9 + payload.length);
+      dg[9 + payload.length] = (crc >> 8) & 0xff;
+      dg[10 + payload.length] = crc & 0xff;
+      return dg;
+    }
+
+    function sendMotDgViaXpad(dg: Uint8Array) {
+      // Send DGLI (4B: len + CRC) + first chunk (up to 48B) in one variable X-PAD
+      const dgli = new Uint8Array(4);
+      dgli[0] = (dg.length >> 8) & 0x3f;
+      dgli[1] = dg.length & 0xff;
+      const dgliCrc = computeFibCrc16(dgli, 2);
+      dgli[2] = (dgliCrc >> 8) & 0xff;
+      dgli[3] = dgliCrc & 0xff;
+
+      // Variable X-PAD CI list: [4B DGLI (type 1), 48B MOT start (type 12), 0x00 end]
+      const forward = new Uint8Array(3 + 4 + 48);
+      forward[0] = (0 << 5) | 1; // 4B DGLI
+      forward[1] = (7 << 5) | 12; // 48B MOT start
+      forward[2] = 0x00;
+      forward.set(dgli, 3);
+      forward.set(dg.subarray(0, Math.min(48, dg.length)), 7);
+
+      const reversed = new Uint8Array(forward.length);
+      for (let i = 0; i < forward.length; i++) reversed[i] = forward[forward.length - 1 - i];
+      const fpad = new Uint8Array([0x20, 0x02]);
+      return pad.process(reversed, fpad, true);
+    }
+
+    const dgHdr = wrapMotDataGroup(3, 0x1234, 0, true, motHeader);
+    const dgBody0 = wrapMotDataGroup(4, 0x1234, 0, false, fakeJpeg.subarray(0, 8));
+    const dgBody1 = wrapMotDataGroup(4, 0x1234, 1, true, fakeJpeg.subarray(8));
+
+    expect(sendMotDgViaXpad(dgHdr).slide).toBeNull();
+    expect(sendMotDgViaXpad(dgBody0).slide).toBeNull();
+    const finalUpd = sendMotDgViaXpad(dgBody1);
+
+    expect(finalUpd.slide).not.toBeNull();
+    expect(finalUpd.slide!.mimeType).toBe('image/jpeg');
+    expect(finalUpd.slide!.categoryTitle).toBe('Album Art');
+    expect(finalUpd.slide!.clickThroughUrl).toBe('https://bbc.co.uk');
+    expect(finalUpd.slide!.dataUrl.startsWith('data:image/jpeg;base64,')).toBe(true);
+  });
+
+  it('parses FIG 0/9 ECC+LTO, FIG 0/10 broadcast clock, and FIG 0/13 MOT AppType', () => {
+    const parser = new DabEnsembleParser();
+    parser.updatePhyStatus({ freqHz: 225_648_000, synced: true, snrDb: 16, cfoHz: 0 });
+
+    // FIG 0/9: LTO = +1h (BST: sign=0, halfHours=2 -> 0x02), ECC = 0xE1 (UK)
+    const fig09 = new Uint8Array([(0 << 5) | 3, 0x09, 0x02, 0xe1]);
+    // FIG 0/10: MJD = 61388 (2026-12-14), UTC long=1, 13:45:22 UTC -> 14:45:22 BST
+    const mjd = 61388;
+    const fig010 = new Uint8Array([
+      (0 << 5) | 6,
+      10,
+      (mjd >> 10) & 0x7f,
+      (mjd >> 2) & 0xff,
+      ((mjd & 0x03) << 6) | 0x08 | ((13 >> 2) & 0x07),
+      ((13 & 0x03) << 6) | 45,
+      22 << 2,
+    ]);
+    // FIG 0/2: register service 0xC221 on SubCh 1 so it appears in getState().services
+    const fig02 = new Uint8Array([(0 << 5) | 6, 0x02, 0xc2, 0x21, 0x01, 0x00, (1 << 2) | 0x02]);
+    // FIG 0/13: SId=0xC221, 1 app -> UAtype=0x002 (MOT Slideshow), len=2, X-PAD AppType=14
+    const fig013 = new Uint8Array([
+      (0 << 5) | 8,
+      13,
+      0xc2, 0x21,
+      0x01, // SCIdS=0, NoApps=1
+      0x00, (0x02 << 5) | 2, // UAtype=0x002, len=2
+      14, 0x3c, // X-PAD AppType=14, DSCTy=60 (MOT)
+    ]);
+
+    const fib = new Uint8Array(32);
+    let pos = 0;
+    for (const f of [fig09, fig010, fig02, fig013]) {
+      fib.set(f, pos);
+      pos += f.length;
+    }
+    fib[pos] = 0xff;
+    parser.processFib(fib);
+
+    const st = parser.getState();
+    expect(st.eccHex).toBe('E1');
+    expect(st.dateTimeLabel).toBe('2026-12-14 14:45:22 BST');
+    expect(st.services.find((s) => s.sid === 'C221')?.motAppType).toBe(14);
+  });
+
+  it('detects simultaneous Mode I Null-Symbol TII transmitter masts with UK London hints', () => {
+    const tii = new DabTiiDetector();
+    const quietNull = synthesizeTiiNullFft([], 0.04);
+    const activeNull = synthesizeTiiNullFft(
+      [
+        { mainId: 2, subId: 1, amplitude: 1.0 }, // 12B Crystal Palace
+        { mainId: 2, subId: 2, amplitude: 0.55 }, // 12B Alexandra Palace
+      ],
+      0.04,
+    );
+
+    // Feed 6 alternating frames (3 active TII even frames + 3 quiet odd frames, per ETSI Mode I)
+    let detected = tii.transmitters;
+    for (let f = 0; f < 6; f++) {
+      const sym = (f & 1) === 0 ? activeNull : quietNull;
+      detected = tii.feedNullFft(sym.re, sym.im, 225_648_000);
+    }
+
+    expect(detected.length).toBe(2);
+    expect(detected[0].mainId).toBe(2);
+    expect(detected[0].subId).toBe(1);
+    expect(detected[0].siteHint).toBe('Crystal Palace');
+    expect(detected[1].mainId).toBe(2);
+    expect(detected[1].subId).toBe(2);
+    expect(detected[1].siteHint).toBe('Alexandra Palace');
+    expect(detected[0].strengthDb).toBeGreaterThan(detected[1].strengthDb);
   });
 });
