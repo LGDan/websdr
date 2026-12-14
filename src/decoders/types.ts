@@ -30,7 +30,71 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'pager' | 'sstv' | 'lrpt';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'mpt1327' | 'pager' | 'sstv' | 'lrpt';
+
+export interface Mpt1327DecoderConfig {
+  enabled: boolean;
+}
+
+export interface Mpt1327RawFrame {
+  timestampMs: number;
+  freqHz: number;
+  snrDb: number;
+  cfoHz: number;
+  isTrafficChannel: boolean;
+  sysId: number | null;
+  ccscValid: boolean;
+  /** 48-bit payloads (as 6-byte big-endian Uint8Array) of each BCH-verified codeword following sync. */
+  codewords: Uint8Array[];
+  bchCorrected: number;
+  bchFailed: number;
+}
+
+export interface Mpt1327Grant {
+  channel: number;
+  prefix: number;
+  ident1: number;
+  ident2: number | null;
+  isGroup: boolean;
+  lastSeenMs: number;
+}
+
+export interface Mpt1327AdjacentSite {
+  sysId: number;
+  channel: number;
+  adjSite: number;
+  kind: string;
+  lastSeenMs: number;
+}
+
+export interface Mpt1327SeenIdent {
+  key: string; // e.g. "020-7282"
+  prefix: number;
+  ident: number;
+  hits: number;
+  lastActivity: string;
+  lastSeenMs: number;
+}
+
+export interface Mpt1327LiveState {
+  locked: boolean;
+  freqHz: number;
+  snrDb: number;
+  cfoHz: number;
+  sysId: number | null;
+  alohaLabel: string | null;
+  alohaWaitTime: number | null;
+  alohaFrameLen: number | null;
+  ccscCount: number;
+  codewordsDecoded: number;
+  grantsCount: number;
+  bcastCount: number;
+  bchCorrected: number;
+  bchFailed: number;
+  grants: Mpt1327Grant[];
+  adjacentSites: Mpt1327AdjacentSite[];
+  seenIdents: Mpt1327SeenIdent[];
+}
 
 export type Vdl2RegionPresetId = 'europe' | 'north_america' | 'global' | 'vfo';
 
@@ -544,6 +608,7 @@ export type DecodedProtocolKind =
   | 'ism'
   | 'dmr'
   | 'tetra'
+  | 'mpt1327'
   | 'pocsag'
   | 'flex'
   | 'sstv'

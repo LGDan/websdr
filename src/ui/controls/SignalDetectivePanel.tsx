@@ -24,6 +24,7 @@ const DECODER_LABELS: Record<ActiveDecoderId, string> = {
   vdl2: 'VDL2',
   dmr: 'DMR',
   tetra: 'TETRA',
+  mpt1327: 'MPT-1327',
   pager: 'Pager (POCSAG/FLEX)',
   sstv: 'SSTV',
   lrpt: 'Meteor LRPT',

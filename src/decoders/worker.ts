@@ -49,6 +49,14 @@ import type { SstvModeId } from './sstv/sstvModes';
 import { buildTetraSyncSlotBits, TetraSessionTracker } from './tetra/tetraDissector';
 import { modulateTetraSlotsIq, TetraPhyScanner } from './tetra/tetraPhy';
 import {
+  buildMpt1327AhyCodeword,
+  buildMpt1327AlhCodeword,
+  buildMpt1327BcastAdjCodeword,
+  buildMpt1327GtcCodeword,
+  Mpt1327SessionTracker,
+} from './mpt1327/mpt1327Dissector';
+import { modulateMpt1327StreamIq, Mpt1327PhyScanner } from './mpt1327/mpt1327Phy';
+import {
   buildSyntheticVdl2AcarsAvlc,
   buildSyntheticVdl2XidAvlc,
   Vdl2SessionTracker,
@@ -70,9 +78,11 @@ const dabEnsembleParser = new DabEnsembleParser();
 const dabAudioSession = new DabAudioSession();
 const dmrTracker = new DmrSessionTracker();
 const tetraTracker = new TetraSessionTracker();
+const mpt1327Tracker = new Mpt1327SessionTracker();
 const vdl2Tracker = new Vdl2SessionTracker();
 const pagerTracker = new PagerSessionTracker();
 let lastTetraStatePostMs = 0;
+let lastMpt1327StatePostMs = 0;
 const sstvDecoder = new SstvDecoder(12_000);
 const lrptDeframer = new CcsdsCaduDeframer();
 const lrptMsu = new MeteorMsuMrAssembler();
@@ -868,6 +878,29 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'mpt1327Frames') {
+    const packets: DecodedPacket[] = [];
+    for (const f of msg.frames) {
+      const pkts = mpt1327Tracker.processFrame(f);
+      for (const p of pkts) packets.push(p);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    const now = performance.now();
+    if (packets.length > 0 || now - lastMpt1327StatePostMs >= 200) {
+      lastMpt1327StatePostMs = now;
+      postOut({ type: 'mpt1327State', state: mpt1327Tracker.getLiveState() });
+    }
+    return;
+  }
+
+  if (msg.type === 'clearMpt1327') {
+    mpt1327Tracker.reset();
+    postOut({ type: 'mpt1327State', state: mpt1327Tracker.getLiveState() });
+    return;
+  }
+
   if (msg.type === 'pagerEvents') {
     const packets: DecodedPacket[] = [];
     for (const ev of msg.events) {
@@ -1051,7 +1084,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         avlcFrames: [gsif, acarsAvlc],
         sampleRateHz: 63_000,
         freqOffsetHz: -620,
-        snrDb: 18,
+        snrDb: 21,
       });
       const demod = new Vdl2ChannelDemodulator(mod.sampleRateHz);
       const rawFrames = demod.processBasebandIq(mod.iq, mod.iq.length >>> 1, 136_975_000);
@@ -1081,6 +1114,47 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     }
     if (msg.kind === 'lrpt') {
       await runLrptLoopbackTest();
+      return;
+    }
+    if (msg.kind === 'mpt1327') {
+      const slots: Uint8Array[][] = [
+        [buildMpt1327AlhCodeword({ waitTime: 6, m: 0, n: 0 })],
+        [
+          buildMpt1327BcastAdjCodeword({
+            sysDef: 5,
+            adjSysId: 0x1c72,
+            channel: 517,
+            adjSite: 2,
+          }),
+        ],
+        [
+          buildMpt1327GtcCodeword({
+            prefix: 20,
+            ident1: 2401,
+            ident2: 1105,
+            channel: 412,
+            isGroup: true,
+          }),
+        ],
+        [buildMpt1327AhyCodeword({ prefix: 20, ident1: 3042, ident2: 1105 })],
+      ];
+      const mod = modulateMpt1327StreamIq({
+        sysId: 0x1c73,
+        slots,
+        sampleRateHz: 32_000,
+        freqOffsetHz: -740,
+        snrDb: 22,
+      });
+      const phy = new Mpt1327PhyScanner(mod.sampleRateHz);
+      const frames = phy.processBasebandIq(mod.iq, mod.iq.length >>> 1, 162_701_000);
+      const packets: DecodedPacket[] = [];
+      for (const f of frames) {
+        packets.push(...mpt1327Tracker.processFrame(f));
+      }
+      if (packets.length > 0) {
+        postOut({ type: 'packets', packets });
+      }
+      postOut({ type: 'mpt1327State', state: mpt1327Tracker.getLiveState() });
       return;
     }
     if (msg.kind === 'tetra') {

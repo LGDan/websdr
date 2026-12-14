@@ -35,6 +35,8 @@ import type {
   LoraSpreadFactor,
   LrptDecoderConfig,
   LrptLiveState,
+  Mpt1327DecoderConfig,
+  Mpt1327LiveState,
   PagerDecoderConfig,
   PagerLiveState,
   SstvDecoderConfig,
@@ -46,6 +48,7 @@ import type {
 } from '../../decoders/types';
 import type { DemodulationMode } from '../../types/sdr';
 import { LrptPanel } from './LrptPanel';
+import { Mpt1327Panel } from './Mpt1327Panel';
 import { SstvPanel, type SstvGalleryItem } from './SstvPanel';
 import { TetraPanel } from './TetraPanel';
 import { Vdl2Panel } from './Vdl2Panel';
@@ -72,6 +75,8 @@ interface DecoderPanelProps {
   dmrClips: readonly DmrVoiceClip[];
   tetraConfig: TetraDecoderConfig;
   tetraState: TetraLiveState | null;
+  mpt1327Config: Mpt1327DecoderConfig;
+  mpt1327State: Mpt1327LiveState | null;
   pagerConfig: PagerDecoderConfig;
   pagerState: PagerLiveState | null;
   sstvConfig: SstvDecoderConfig;
@@ -91,6 +96,7 @@ interface DecoderPanelProps {
   ismPacketsDecoded: number;
   dmrPacketsDecoded: number;
   tetraPacketsDecoded: number;
+  mpt1327PacketsDecoded: number;
   pagerMessagesDecoded: number;
   aircraftCount: number;
   hasLastBurst: boolean;
@@ -108,6 +114,9 @@ interface DecoderPanelProps {
   onUpdateTetraConfig: (partial: Partial<TetraDecoderConfig>) => void;
   onTuneTetraFreq: (freqHz?: number) => void;
   onClearTetra: () => void;
+  onUpdateMpt1327Config: (partial: Partial<Mpt1327DecoderConfig>) => void;
+  onTuneMpt1327Freq: (freqHz?: number) => void;
+  onClearMpt1327: () => void;
   onUpdatePagerConfig: (partial: Partial<PagerDecoderConfig>) => void;
   onClearPager: () => void;
   onTunePagerFreq: (freqHz?: number) => void;
@@ -145,6 +154,7 @@ interface DecoderPanelProps {
       | 'dab'
       | 'dmr'
       | 'tetra'
+      | 'mpt1327'
       | 'pocsag'
       | 'flex'
       | 'sstv_pd120'
@@ -180,6 +190,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   dmrClips,
   tetraConfig,
   tetraState,
+  mpt1327Config,
+  mpt1327State,
   pagerConfig,
   pagerState,
   sstvConfig,
@@ -199,6 +211,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   ismPacketsDecoded,
   dmrPacketsDecoded,
   tetraPacketsDecoded,
+  mpt1327PacketsDecoded,
   pagerMessagesDecoded,
   aircraftCount,
   hasLastBurst,
@@ -216,6 +229,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateTetraConfig,
   onTuneTetraFreq,
   onClearTetra,
+  onUpdateMpt1327Config,
+  onTuneMpt1327Freq,
+  onClearMpt1327,
   onUpdatePagerConfig,
   onClearPager,
   onTunePagerFreq,
@@ -368,6 +384,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('tetra')}
         >
           TETRA {tetraConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'mpt1327' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('mpt1327')}
+        >
+          MPT1327 {mpt1327Config.enabled ? '●' : ''}
         </button>
         <button
           className={`mode-btn ${activeDecoder === 'pager' ? 'active' : ''}`}
@@ -1307,6 +1329,17 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onTuneTetraFreq={onTuneTetraFreq}
           onClearTetra={onClearTetra}
           onRunLoopback={() => onRunLoopback('tetra')}
+        />
+      ) : activeDecoder === 'mpt1327' ? (
+        <Mpt1327Panel
+          config={mpt1327Config}
+          state={mpt1327State}
+          tunedFreqHz={centerFreqHz + vfoOffsetHz}
+          packetsDecoded={mpt1327PacketsDecoded}
+          onUpdateConfig={onUpdateMpt1327Config}
+          onTuneMpt1327Freq={onTuneMpt1327Freq}
+          onClearMpt1327={onClearMpt1327}
+          onRunLoopback={() => onRunLoopback('mpt1327')}
         />
       ) : activeDecoder === 'pager' ? (
         <>

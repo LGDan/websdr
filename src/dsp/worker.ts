@@ -220,6 +220,13 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         );
       }
 
+      if (result.mpt1327Frames.length > 0) {
+        postOutbound({
+          type: 'mpt1327Frames',
+          frames: result.mpt1327Frames,
+        });
+      }
+
       if (result.pagerEvents.length > 0) {
         postOutbound({
           type: 'pagerEvents',

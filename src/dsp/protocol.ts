@@ -7,6 +7,7 @@ import type {
   DmrRawBurst,
   IqBurstCapture,
   IsmPulseBurst,
+  Mpt1327RawFrame,
   PagerRawEvent,
   TetraRawBurst,
   Vdl2RawFrame,
@@ -35,6 +36,7 @@ export type DspWorkerOutbound =
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
+  | { type: 'mpt1327Frames'; frames: Mpt1327RawFrame[] }
   | { type: 'pagerEvents'; events: PagerRawEvent[] }
   | { type: 'sstvAudio'; samples: Float32Array; sampleRateHz: number; freqHz: number }
   | {

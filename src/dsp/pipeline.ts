@@ -14,6 +14,7 @@ import {
   type LrptPhyChunkResult,
 } from '../decoders/lrpt/lrptPhy';
 import { PagerPhyScanner } from '../decoders/pager/pagerPhy';
+import { Mpt1327PhyScanner } from '../decoders/mpt1327/mpt1327Phy';
 import { TetraPhyScanner } from '../decoders/tetra/tetraPhy';
 import { Vdl2MultiChannelScanner } from '../decoders/vdl2/vdl2Phy';
 import type {
@@ -22,6 +23,7 @@ import type {
   DmrRawBurst,
   IqBurstCapture,
   IsmPulseBurst,
+  Mpt1327RawFrame,
   PagerRawEvent,
   TetraRawBurst,
   Vdl2RawFrame,
@@ -87,6 +89,7 @@ export interface DspPipelineConfig {
   dabSelectedSubchannel?: DabMscSelection | null;
   dmrDecoderEnabled?: boolean;
   tetraDecoderEnabled?: boolean;
+  mpt1327DecoderEnabled?: boolean;
   pagerDecoderEnabled?: boolean;
   pagerPocsagEnabled?: boolean;
   pagerFlexEnabled?: boolean;
@@ -108,6 +111,7 @@ export interface DspProcessResult {
   ismBursts: IsmPulseBurst[];
   dmrBursts: DmrRawBurst[];
   tetraBursts: TetraRawBurst[];
+  mpt1327Frames: Mpt1327RawFrame[];
   pagerEvents: PagerRawEvent[];
   dabResult: DabPhyStepResult | null;
   completedRecording: IqRecordingPayload | null;
@@ -166,6 +170,9 @@ export class DspPipeline {
   private tetraNco = new ComplexNco();
   private tetraDecimator: ChannelDecimator;
   private tetraScanner = new TetraPhyScanner();
+  private mpt1327Nco = new ComplexNco();
+  private mpt1327Decimator: ChannelDecimator;
+  private mpt1327Scanner = new Mpt1327PhyScanner();
   private pagerNco = new ComplexNco();
   private pagerDecimator: ChannelDecimator;
   private pagerScanner = new PagerPhyScanner();
@@ -222,6 +229,7 @@ export class DspPipeline {
     this.ismDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 120_000);
     this.dmrDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
     this.tetraDecimator = new ChannelDecimator(this.config.sampleRateHz, 72_000, 26_000);
+    this.mpt1327Decimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 12_500);
     this.pagerDecimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 16_000);
     this.lrptDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 145_000);
 
@@ -326,6 +334,7 @@ export class DspPipeline {
       this.config.dabSelectedSubchannel !== prev.dabSelectedSubchannel ||
       this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled ||
       this.config.tetraDecoderEnabled !== prev.tetraDecoderEnabled ||
+      this.config.mpt1327DecoderEnabled !== prev.mpt1327DecoderEnabled ||
       this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled ||
       this.config.pagerPocsagEnabled !== prev.pagerPocsagEnabled ||
       this.config.pagerFlexEnabled !== prev.pagerFlexEnabled ||
@@ -347,6 +356,12 @@ export class DspPipeline {
         Math.abs(nextTunedHz - prevTunedHz) > 5_000
       ) {
         this.tetraScanner.reset();
+      }
+      if (
+        this.config.mpt1327DecoderEnabled !== prev.mpt1327DecoderEnabled ||
+        Math.abs(nextTunedHz - prevTunedHz) > 5_000
+      ) {
+        this.mpt1327Scanner.reset();
       }
       if (this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled) {
         this.pagerScanner.reset();
@@ -409,6 +424,9 @@ export class DspPipeline {
     this.tetraNco.reset();
     this.tetraDecimator.reset();
     this.tetraScanner.reset();
+    this.mpt1327Nco.reset();
+    this.mpt1327Decimator.reset();
+    this.mpt1327Scanner.reset();
     this.pagerNco.reset();
     this.pagerDecimator.reset();
     this.pagerScanner.reset();
@@ -547,6 +565,9 @@ export class DspPipeline {
     this.tetraNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const tetraRate = this.tetraDecimator.configure(this.config.sampleRateHz, 72_000, 26_000);
     this.tetraScanner.configure(tetraRate);
+    this.mpt1327Nco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const mptRate = this.mpt1327Decimator.configure(this.config.sampleRateHz, 32_000, 12_500);
+    this.mpt1327Scanner.configure(mptRate);
     this.pagerNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const pagerRate = this.pagerDecimator.configure(this.config.sampleRateHz, 32_000, 16_000);
     this.pagerScanner.configure(
@@ -580,6 +601,7 @@ export class DspPipeline {
         ismBursts: [],
         dmrBursts: [],
         tetraBursts: [],
+        mpt1327Frames: [],
         pagerEvents: [],
         dabResult: null,
         completedRecording: null,
@@ -815,6 +837,28 @@ export class DspPipeline {
       }
     }
 
+    // 8c. MPT-1327 (1200 bps FFSK analog trunking control channel) VFO scanner
+    let mpt1327Frames: Mpt1327RawFrame[] = [];
+    if (this.config.mpt1327DecoderEnabled) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      this.mpt1327Nco.mix(f32, numComplex, this.decoderShiftedIq);
+      const mptCount = this.mpt1327Decimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (mptCount > 0) {
+        mpt1327Frames = this.mpt1327Scanner.processBasebandIq(
+          this.decoderBasebandIq,
+          mptCount,
+          this.config.centerFreqHz + this.config.vfoOffsetHz,
+        );
+      }
+    }
+
     // 9. Pager (POCSAG 512/1200/2400 + Motorola FLEX 1600/3200/6400) VFO scanner
     let pagerEvents: PagerRawEvent[] = [];
     if (this.config.pagerDecoderEnabled) {
@@ -881,6 +925,7 @@ export class DspPipeline {
       ismBursts,
       dmrBursts,
       tetraBursts,
+      mpt1327Frames,
       pagerEvents,
       dabResult,
       completedRecording,

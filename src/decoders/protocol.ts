@@ -24,6 +24,8 @@ import type {
   IsmPulseBurst,
   LoraDecoderConfig,
   LrptLiveState,
+  Mpt1327LiveState,
+  Mpt1327RawFrame,
   PagerLiveState,
   PagerRawEvent,
   TetraLiveState,
@@ -42,6 +44,7 @@ export type DecoderWorkerInbound =
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
+  | { type: 'mpt1327Frames'; frames: Mpt1327RawFrame[] }
   | { type: 'pagerEvents'; events: PagerRawEvent[] }
   | { type: 'sstvAudio'; samples: Float32Array; sampleRateHz: number; freqHz: number }
   | { type: 'sstvConfig'; slantMsPerLine?: number; autoSync?: boolean }
@@ -90,6 +93,7 @@ export type DecoderWorkerInbound =
     }
   | { type: 'clearDmr' }
   | { type: 'clearTetra' }
+  | { type: 'clearMpt1327' }
   | { type: 'clearVdl2' }
   | { type: 'clearPager' }
   | { type: 'clearAdsb' }
@@ -105,6 +109,7 @@ export type DecoderWorkerInbound =
         | 'dab'
         | 'dmr'
         | 'tetra'
+        | 'mpt1327'
         | 'pocsag'
         | 'flex'
         | 'sstv_pd120'
@@ -117,6 +122,7 @@ export type DecoderWorkerOutbound =
   | { type: 'adsbAircraft'; aircraft: AdsbAircraftState[] }
   | { type: 'dmrState'; state: DmrLiveState }
   | { type: 'tetraState'; state: TetraLiveState }
+  | { type: 'mpt1327State'; state: Mpt1327LiveState }
   | { type: 'vdl2State'; state: Vdl2LiveState }
   | { type: 'pagerState'; state: PagerLiveState }
   | { type: 'sstvRows'; rows: SstvRowEvent[]; status: SstvStatusSnapshot }

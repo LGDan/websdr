@@ -29,6 +29,8 @@ import type {
   LoraSpreadFactor,
   LrptDecoderConfig,
   LrptLiveState,
+  Mpt1327DecoderConfig,
+  Mpt1327LiveState,
   PagerDecoderConfig,
   PagerLiveState,
   SstvDecoderConfig,
@@ -410,6 +412,8 @@ export const App: React.FC = () => {
   const [dmrClips, setDmrClips] = useState<DmrVoiceClip[]>([]);
   const [tetraConfig, setTetraConfig] = useState<TetraDecoderConfig>({ enabled: false });
   const [tetraState, setTetraState] = useState<TetraLiveState | null>(null);
+  const [mpt1327Config, setMpt1327Config] = useState<Mpt1327DecoderConfig>({ enabled: false });
+  const [mpt1327State, setMpt1327State] = useState<Mpt1327LiveState | null>(null);
   const [pagerConfig, setPagerConfig] = useState<PagerDecoderConfig>(INITIAL_PAGER_CONFIG);
   const [pagerState, setPagerState] = useState<PagerLiveState | null>(null);
   const [sstvConfig, setSstvConfig] = useState<SstvDecoderConfig>(INITIAL_SSTV_CONFIG);
@@ -480,6 +484,8 @@ export const App: React.FC = () => {
   dmrConfigRef.current = dmrConfig;
   const tetraConfigRef = useRef(tetraConfig);
   tetraConfigRef.current = tetraConfig;
+  const mpt1327ConfigRef = useRef(mpt1327Config);
+  mpt1327ConfigRef.current = mpt1327Config;
   const pagerConfigRef = useRef(pagerConfig);
   pagerConfigRef.current = pagerConfig;
   const sstvConfigRef = useRef(sstvConfig);
@@ -865,6 +871,8 @@ export const App: React.FC = () => {
         setDetectiveError(null);
       } else if (msg.type === 'tetraState') {
         setTetraState(msg.state);
+      } else if (msg.type === 'mpt1327State') {
+        setMpt1327State(msg.state);
       } else if (msg.type === 'vdl2State') {
         setVdl2State(msg.state);
       }
@@ -1022,6 +1030,11 @@ export const App: React.FC = () => {
           } satisfies DecoderWorkerInbound,
           msg.bursts.map((b) => b.softBits.buffer),
         );
+      } else if (msg.type === 'mpt1327Frames' && msg.frames.length > 0) {
+        decoderWorker.postMessage({
+          type: 'mpt1327Frames',
+          frames: msg.frames,
+        } satisfies DecoderWorkerInbound);
       } else if (msg.type === 'pagerEvents' && msg.events.length > 0) {
         decoderWorker.postMessage({
           type: 'pagerEvents',
@@ -1158,6 +1171,7 @@ export const App: React.FC = () => {
         dabDecoderEnabled: dab.enabled,
         dmrDecoderEnabled: dmrConfigRef.current.enabled,
         tetraDecoderEnabled: tetraConfigRef.current.enabled,
+        mpt1327DecoderEnabled: mpt1327ConfigRef.current.enabled,
         pagerDecoderEnabled: pagerConfigRef.current.enabled,
         pagerPocsagEnabled: pagerConfigRef.current.pocsagEnabled,
         pagerFlexEnabled: pagerConfigRef.current.flexEnabled,
@@ -2310,6 +2324,7 @@ export const App: React.FC = () => {
         | 'dab'
         | 'dmr'
         | 'tetra'
+        | 'mpt1327'
         | 'pocsag'
         | 'flex'
         | 'sstv_pd120'
@@ -2738,6 +2753,26 @@ export const App: React.FC = () => {
     postToDecoder({ type: 'clearTetra' });
   }, [postToDecoder]);
 
+  const handleUpdateMpt1327Config = useCallback(
+    (partial: Partial<Mpt1327DecoderConfig>) => {
+      setMpt1327Config((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: { mpt1327DecoderEnabled: next.enabled },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleClearMpt1327 = useCallback(() => {
+    setMpt1327State(null);
+    postToDecoder({ type: 'clearMpt1327' });
+  }, [postToDecoder]);
+
   const handleUpdateVdl2Config = useCallback(
     (partial: Partial<Vdl2DecoderConfig>) => {
       setVdl2Config((prev) => {
@@ -2856,6 +2891,49 @@ export const App: React.FC = () => {
         },
       });
       postToDecoder({ type: 'clearTetra' });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleTuneMpt1327Freq = useCallback(
+    async (freqHz?: number) => {
+      const targetFreq = freqHz ?? radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
+      setMpt1327Config({ enabled: true });
+      setMpt1327State(null);
+      setConsoleOpen(true);
+
+      const r = radioRef.current;
+      let nextCenter = r.centerFreqHz;
+      let nextVfo = Math.round(targetFreq - r.centerFreqHz);
+
+      const halfSpan = r.sampleRateHz * 0.42;
+      if (Math.abs(nextVfo) > halfSpan || Math.abs(nextVfo) < 20_000) {
+        nextCenter = Math.round(targetFreq - 150_000);
+        nextVfo = 150_000;
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(nextCenter);
+        }
+        setClearSignal((n) => n + 1);
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: nextCenter,
+        vfoOffsetHz: nextVfo,
+        mode: 'NFM',
+        bandwidthHz: 12_500,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          centerFreqHz: nextCenter,
+          vfoOffsetHz: nextVfo,
+          mode: 'NFM',
+          bandwidthHz: 12_500,
+          mpt1327DecoderEnabled: true,
+        },
+      });
+      postToDecoder({ type: 'clearMpt1327' });
     },
     [postToDecoder, postToWorker],
   );
@@ -3459,6 +3537,7 @@ export const App: React.FC = () => {
               ismEnabled={ismConfig.enabled}
               dmrEnabled={dmrConfig.enabled}
               tetraEnabled={tetraConfig.enabled}
+              mpt1327Enabled={mpt1327Config.enabled}
               pagerEnabled={pagerConfig.enabled}
               sstvEnabled={sstvConfig.enabled}
               lrptEnabled={lrptConfig.enabled}
@@ -3469,11 +3548,13 @@ export const App: React.FC = () => {
                 setBurstsDetected(0);
                 setDmrState(null);
                 setTetraState(null);
+                setMpt1327State(null);
                 setVdl2State(null);
                 setPagerState(null);
                 postToDecoder({ type: 'clearAdsb' });
                 postToDecoder({ type: 'clearDmr' });
                 postToDecoder({ type: 'clearTetra' });
+                postToDecoder({ type: 'clearMpt1327' });
                 postToDecoder({ type: 'clearVdl2' });
                 postToDecoder({ type: 'clearPager' });
               }}
@@ -3577,6 +3658,7 @@ export const App: React.FC = () => {
                 dabConfig.enabled ||
                 dmrConfig.enabled ||
                 tetraConfig.enabled ||
+                mpt1327Config.enabled ||
                 pagerConfig.enabled ||
                 sstvConfig.enabled ||
                 lrptConfig.enabled) && <span className="tab-dot live" />}
@@ -3749,6 +3831,8 @@ export const App: React.FC = () => {
                 dmrClips={dmrClips}
                 tetraConfig={tetraConfig}
                 tetraState={tetraState}
+                mpt1327Config={mpt1327Config}
+                mpt1327State={mpt1327State}
                 pagerConfig={pagerConfig}
                 pagerState={pagerState}
                 sstvConfig={sstvConfig}
@@ -3770,6 +3854,7 @@ export const App: React.FC = () => {
                       p.protocol !== 'ism' &&
                       p.protocol !== 'dmr' &&
                       p.protocol !== 'tetra' &&
+                      p.protocol !== 'mpt1327' &&
                       p.protocol !== 'pocsag' &&
                       p.protocol !== 'flex' &&
                       p.protocol !== 'sstv' &&
@@ -3794,6 +3879,9 @@ export const App: React.FC = () => {
                 tetraPacketsDecoded={
                   decodedPackets.filter((p) => p.protocol === 'tetra').length
                 }
+                mpt1327PacketsDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'mpt1327').length
+                }
                 pagerMessagesDecoded={
                   decodedPackets.filter(
                     (p) => p.protocol === 'pocsag' || p.protocol === 'flex',
@@ -3815,6 +3903,9 @@ export const App: React.FC = () => {
                 onUpdateTetraConfig={handleUpdateTetraConfig}
                 onTuneTetraFreq={(f) => void handleTuneTetraFreq(f)}
                 onClearTetra={handleClearTetra}
+                onUpdateMpt1327Config={handleUpdateMpt1327Config}
+                onTuneMpt1327Freq={(f) => void handleTuneMpt1327Freq(f)}
+                onClearMpt1327={handleClearMpt1327}
                 onUpdatePagerConfig={handleUpdatePagerConfig}
                 onClearPager={handleClearPager}
                 onTunePagerFreq={(f) => void handleTunePagerFreq(f)}
@@ -3885,6 +3976,7 @@ export const App: React.FC = () => {
                       setActiveDecoder(dec);
                       if (dec === 'dmr') void handleTuneDmrBand();
                       else if (dec === 'tetra') void handleTuneTetraFreq();
+                      else if (dec === 'mpt1327') void handleTuneMpt1327Freq();
                       else if (dec === 'pager') void handleTunePagerFreq();
                       else if (dec === 'ism') handleUpdateIsmConfig({ enabled: true });
                       else if (dec === 'sstv') handleUpdateSstvConfig({ enabled: true });
