@@ -1,4 +1,4 @@
-import type { DabEnsembleState, DabServiceInfo } from '../types';
+import type { DabEnsembleState, DabProtectionType, DabServiceInfo } from '../types';
 import { DAB_PTY_NAMES, UEP_TABLE } from './dabTables';
 
 interface SubchannelMeta {
@@ -7,6 +7,8 @@ interface SubchannelMeta {
   sizeCu: number;
   bitrateKbps: number;
   protectionLabel: string;
+  protectionType: DabProtectionType;
+  protectionLevel: number;
 }
 
 interface InternalService {
@@ -156,6 +158,8 @@ export class DabEnsembleParser {
               startCu,
               sizeCu: entry[0],
               protectionLabel: `UEP-${entry[1]}`,
+              protectionType: 'UEP',
+              protectionLevel: entry[1],
               bitrateKbps: entry[2],
             });
           }
@@ -184,6 +188,8 @@ export class DabEnsembleParser {
             sizeCu,
             bitrateKbps,
             protectionLabel: `EEP-${protLevel}${option === 0 ? 'A' : 'B'}`,
+            protectionType: option === 0 ? 'EEP-A' : 'EEP-B',
+            protectionLevel: protLevel,
           });
           p += 4;
         }
@@ -277,6 +283,8 @@ export class DabEnsembleParser {
         codec: svc.isDabPlus ? 'DAB+' : 'DAB',
         bitrateKbps: sub?.bitrateKbps ?? null,
         protection: sub?.protectionLabel ?? null,
+        protectionType: sub?.protectionType ?? null,
+        protectionLevel: sub?.protectionLevel ?? null,
         startCu: sub?.startCu ?? null,
         sizeCu: sub?.sizeCu ?? null,
         pty: svc.pty,

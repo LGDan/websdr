@@ -183,15 +183,21 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
 
       if (
         result.dabResult &&
-        (result.dabResult.ficBlocks.length > 0 || now - lastDabStatusPostMs >= 300)
+        (result.dabResult.ficBlocks.length > 0 ||
+          result.dabResult.mscCifs.length > 0 ||
+          now - lastDabStatusPostMs >= 300)
       ) {
         lastDabStatusPostMs = now;
         const dab = result.dabResult;
-        const transfers = dab.ficBlocks.map((b) => b.softBits.buffer);
+        const transfers: Transferable[] = [
+          ...dab.ficBlocks.map((b) => b.softBits.buffer),
+          ...dab.mscCifs.map((c) => c.softBits.buffer),
+        ];
         postOutbound(
           {
             type: 'dabFic',
             blocks: dab.ficBlocks,
+            mscCifs: dab.mscCifs,
             freqHz: dab.freqHz,
             synced: dab.synced,
             snrDb: dab.snrDb,

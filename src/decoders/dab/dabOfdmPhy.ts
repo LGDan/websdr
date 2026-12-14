@@ -1,5 +1,5 @@
 import { ComplexFft } from '../../dsp/fft';
-import type { DabFicBlock } from '../types';
+import type { DabFicBlock, DabMscCif } from '../types';
 import {
   buildDabPrbs,
   buildMode1FreqDeinterleaver,
@@ -77,9 +77,16 @@ function complexRadix2(re: Float32Array, im: Float32Array, inverse: boolean): vo
   }
 }
 
+export interface DabMscSelection {
+  subChId: number;
+  startCu: number;
+  sizeCu: number;
+}
+
 export interface DabPhyStepResult {
   freqHz: number;
   ficBlocks: DabFicBlock[];
+  mscCifs: DabMscCif[];
   synced: boolean;
   snrDb: number;
   cfoHz: number;
@@ -131,6 +138,7 @@ export class DabMode1OfdmPhy {
   private missCount = 0;
   private dcI = 0;
   private dcQ = 0;
+  private selectedSubchannel: DabMscSelection | null = null;
 
   constructor() {
     const { refRe, refIm } = buildMode1PrsTable();
@@ -165,13 +173,24 @@ export class DabMode1OfdmPhy {
     this.dcQ = 0;
   }
 
+  setSelectedSubchannel(selection: DabMscSelection | null): void {
+    this.selectedSubchannel = selection ? { ...selection } : null;
+  }
+
   /**
-   * Feeds raw RTL-SDR uint8 I/Q chunk (at 2.048 MSPS) and returns decoded FIC soft-bit blocks.
+   * Feeds raw RTL-SDR uint8 I/Q chunk (at 2.048 MSPS) and returns decoded FIC & optional MSC soft bits.
    */
   processU8Iq(rawU8Iq: Uint8Array, freqHz: number, timestampMs = Date.now()): DabPhyStepResult {
     const numComplex = rawU8Iq.byteLength >> 1;
     if (numComplex === 0) {
-      return { freqHz, ficBlocks: [], synced: this.synced, snrDb: this.snrDb, cfoHz: this.totalCfoHz };
+      return {
+        freqHz,
+        ficBlocks: [],
+        mscCifs: [],
+        synced: this.synced,
+        snrDb: this.snrDb,
+        cfoHz: this.totalCfoHz,
+      };
     }
 
     // Ensure room in linear FIFO buffer
@@ -212,7 +231,14 @@ export class DabMode1OfdmPhy {
    */
   processF32Iq(iq: Float32Array, numComplex: number, freqHz: number, timestampMs = Date.now()): DabPhyStepResult {
     if (numComplex === 0) {
-      return { freqHz, ficBlocks: [], synced: this.synced, snrDb: this.snrDb, cfoHz: this.totalCfoHz };
+      return {
+        freqHz,
+        ficBlocks: [],
+        mscCifs: [],
+        synced: this.synced,
+        snrDb: this.snrDb,
+        cfoHz: this.totalCfoHz,
+      };
     }
     if (this.writeLen + numComplex > this.ringCap) {
       const drop = this.writeLen + numComplex - this.ringCap;
@@ -236,6 +262,7 @@ export class DabMode1OfdmPhy {
 
   private drainFrames(freqHz: number, timestampMs: number): DabPhyStepResult {
     const ficBlocks: DabFicBlock[] = [];
+    const mscCifs: DabMscCif[] = [];
     // Minimum buffered samples required to inspect a full frame + timing margin
     const minNeeded = DAB_MODE1_TF + DAB_MODE1_TS * 2;
 
@@ -311,6 +338,16 @@ export class DabMode1OfdmPhy {
       // Demodulate PRS (Sym 0) + 3 FIC Symbols (Syms 1, 2, 3) -> 4 × 2,304 soft-bit FIC blocks
       this.demodulateFicSymbols(prsUsefulStart, this.totalCfoHz, freqHz, timestampMs, ficBlocks);
 
+      // If an audio station is selected, also demodulate its MSC subchannel slice across all 4 CIFs
+      if (this.selectedSubchannel) {
+        this.demodulateSelectedMscCifs(
+          prsUsefulStart,
+          this.totalCfoHz,
+          this.selectedSubchannel,
+          mscCifs,
+        );
+      }
+
       // Advance exactly 1 Mode I frame (adjusted by fine timing delta so clock drift stays locked!)
       const frameStep = Math.max(
         DAB_MODE1_TF - 128,
@@ -322,6 +359,7 @@ export class DabMode1OfdmPhy {
     return {
       freqHz,
       ficBlocks,
+      mscCifs,
       synced: this.synced,
       snrDb: this.snrDb,
       cfoHz: this.totalCfoHz,
@@ -667,6 +705,124 @@ export class DabMode1OfdmPhy {
         snrDb: this.snrDb,
         cfoHz: this.totalCfoHz,
         softBits: this.ficAccum.slice(f * 2304, (f + 1) * 2304),
+      });
+    }
+  }
+
+  /**
+   * Computes a CFO-corrected 2048-point FFT of OFDM symbol `sym` (0..75) into `(outRe, outIm)`.
+   */
+  private computeSymbolFft(
+    prsUsefulStart: number,
+    sym: number,
+    cfoStep: number,
+    outRe: Float32Array,
+    outIm: Float32Array,
+  ): boolean {
+    const start = prsUsefulStart + sym * DAB_MODE1_TS;
+    if (start < 0 || start + DAB_MODE1_TU > this.writeLen) return false;
+
+    for (let i = 0; i < DAB_MODE1_TU; i++) {
+      const idx = start + i;
+      const ang = cfoStep * (idx - prsUsefulStart);
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      const x = this.bufRe[idx];
+      const y = this.bufIm[idx];
+      outRe[i] = x * c - y * s;
+      outIm[i] = x * s + y * c;
+    }
+    complexRadix2(outRe, outIm, false);
+    return true;
+  }
+
+  /**
+   * Demodulates ONLY the OFDM symbols overlapping the selected MSC subchannel `[startCu .. startCu + sizeCu)`
+   * across all 4 Mode I CIFs (Symbols 4..75, 18 symbols/CIF, 64 soft bits/CU), cutting FFT CPU by ~5x.
+   */
+  private demodulateSelectedMscCifs(
+    prsUsefulStart: number,
+    cfoHz: number,
+    sel: DabMscSelection,
+    outCifs: DabMscCif[],
+  ): void {
+    const bitStart = sel.startCu * 64;
+    const totalBits = sel.sizeCu * 64;
+    const bitEnd = bitStart + totalBits;
+    if (totalBits <= 0 || bitEnd > 18 * DAB_MODE1_K * 2) return;
+
+    const bitsPerSym = DAB_MODE1_K * 2; // 3,072 soft bits per OFDM symbol
+    const sFirst = Math.floor(bitStart / bitsPerSym);
+    const sLast = Math.floor((bitEnd - 1) / bitsPerSym);
+    const cfoStep = (-2 * Math.PI * cfoHz) / DAB_SAMPLE_RATE_HZ;
+
+    // After demodulateFicSymbols, prevSymRe/prevSymIm already hold Symbol 3
+    let prevSymIdx = 3;
+
+    for (let cif = 0; cif < 4; cif++) {
+      const symBase = 4 + cif * 18;
+      const symFirst = symBase + sFirst;
+
+      // Ensure prevSym holds (symFirst - 1) for differential QPSK
+      if (prevSymIdx !== symFirst - 1) {
+        if (!this.computeSymbolFft(prsUsefulStart, symFirst - 1, cfoStep, this.prevSymRe, this.prevSymIm)) {
+          return;
+        }
+        prevSymIdx = symFirst - 1;
+      }
+
+      const cifSlice = new Int16Array(totalBits);
+
+      for (let s = sFirst; s <= sLast; s++) {
+        const sym = symBase + s;
+        if (!this.computeSymbolFft(prsUsefulStart, sym, cfoStep, this.fftRe, this.fftIm)) {
+          return;
+        }
+
+        let sumNorm = 0;
+        for (let i = 0; i < DAB_MODE1_K; i++) {
+          const bin = this.freqDeinterleaver[i];
+          const cRe = this.fftRe[bin];
+          const cIm = this.fftIm[bin];
+          const pRe = this.prevSymRe[bin];
+          const pIm = this.prevSymIm[bin];
+
+          const rRe = cRe * pRe + cIm * pIm;
+          const rIm = cIm * pRe - cRe * pIm;
+          this.diffRxRe[i] = rRe;
+          this.diffRxIm[i] = rIm;
+          this.prevSymRe[bin] = cRe;
+          this.prevSymIm[bin] = cIm;
+          sumNorm += Math.abs(rRe) + Math.abs(rIm);
+        }
+        prevSymIdx = sym;
+
+        const meanNorm = sumNorm / DAB_MODE1_K;
+        for (let i = 0; i < DAB_MODE1_K; i++) {
+          const rRe = this.diffRxRe[i];
+          const rIm = this.diffRxIm[i];
+          const l1 = Math.abs(rRe) + Math.abs(rIm);
+          const norm = l1 * meanNorm;
+          const scale = norm > 0 ? 127 / Math.sqrt(norm) : 0;
+          this.softBits[i] = Math.max(-127, Math.min(127, Math.round(-rRe * scale)));
+          this.softBits[DAB_MODE1_K + i] = Math.max(-127, Math.min(127, Math.round(-rIm * scale)));
+        }
+
+        const symBitStart = s * bitsPerSym;
+        const symBitEnd = symBitStart + bitsPerSym;
+        const copyFrom = Math.max(bitStart, symBitStart);
+        const copyTo = Math.min(bitEnd, symBitEnd);
+        if (copyTo > copyFrom) {
+          cifSlice.set(
+            this.softBits.subarray(copyFrom - symBitStart, copyTo - symBitStart),
+            copyFrom - bitStart,
+          );
+        }
+      }
+
+      outCifs.push({
+        subChId: sel.subChId,
+        softBits: cifSlice,
       });
     }
   }

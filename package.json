@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@ecliptia/faad2-wasm": "^2.11.2-ecliptia.4",
     "@shiguredo/rnnoise-wasm": "^2025.1.5",
+    "mpg123-decoder": "^1.0.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

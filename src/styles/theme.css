@@ -1136,6 +1136,49 @@ input[type='number'] {
   font-size: 10px;
 }
 
+.dab-player-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 6px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
+.dab-player-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dab-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
+  flex-shrink: 0;
+}
+
+.dab-dls-banner {
+  padding: 5px 7px;
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.35;
+  color: #e2e8f0;
+  word-break: break-word;
+}
+
+.dab-dls-placeholder {
+  font-size: 10px;
+  font-style: italic;
+  color: var(--text-muted);
+}
+
 .dab-ensemble-card {
   display: flex;
   flex-direction: column;
@@ -1159,7 +1202,7 @@ input[type='number'] {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 220px;
+  max-height: 240px;
   overflow-y: auto;
 }
 
@@ -1168,16 +1211,53 @@ input[type='number'] {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  width: 100%;
+  text-align: left;
   padding: 5px 7px;
   border-radius: 5px;
   background: var(--bg-card);
   border: 1px solid var(--border);
+  color: inherit;
+  font-family: inherit;
+  cursor: default;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.dab-station-row.playable {
+  cursor: pointer;
+}
+
+.dab-station-row.playable:hover {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.dab-station-row.playing {
+  border-color: #34d399;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.dab-play-glyph {
+  font-size: 10px;
+  width: 12px;
+  text-align: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.dab-station-row.playable:hover .dab-play-glyph {
+  color: var(--accent);
+}
+
+.dab-station-row.playing .dab-play-glyph {
+  color: #34d399;
 }
 
 .dab-station-main {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  flex: 1;
 }
 
 .dab-station-name {

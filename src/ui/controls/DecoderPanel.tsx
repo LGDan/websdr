@@ -8,8 +8,10 @@ import type {
   AcarsRegionPresetId,
   ActiveDecoderId,
   AdsbDecoderConfig,
+  DabAudioStatus,
   DabDecoderConfig,
   DabEnsembleState,
+  DabServiceInfo,
   IsmDecoderConfig,
   LoraDecoderConfig,
   LoraProfileId,
@@ -48,6 +50,7 @@ interface DecoderPanelProps {
   ismConfig: IsmDecoderConfig;
   dabConfig: DabDecoderConfig;
   dabEnsemble: DabEnsembleState | null;
+  dabAudioStatus: DabAudioStatus | null;
   burstsDetected: number;
   loraPacketsDecoded: number;
   adsbFramesDecoded: number;
@@ -63,6 +66,7 @@ interface DecoderPanelProps {
   onUpdateIsmConfig: (partial: Partial<IsmDecoderConfig>) => void;
   onUpdateDabConfig: (partial: Partial<DabDecoderConfig>) => void;
   onTuneDabChannel: (block: string, freqHz: number) => void;
+  onSelectDabService: (service: DabServiceInfo | null) => void;
   onTuneAcarsPreset: (region: Exclude<AcarsRegionPresetId, 'vfo'>) => void;
   onTuneIsmPreset: (freqHz: number) => void;
   onJumpToFreq: (freqHz: number) => void;
@@ -136,6 +140,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   ismConfig,
   dabConfig,
   dabEnsemble,
+  dabAudioStatus,
   burstsDetected,
   loraPacketsDecoded,
   adsbFramesDecoded,
@@ -151,6 +156,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateIsmConfig,
   onUpdateDabConfig,
   onTuneDabChannel,
+  onSelectDabService,
   onTuneAcarsPreset,
   onTuneIsmPreset,
   onJumpToFreq,
@@ -299,6 +305,51 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             </select>
           </label>
 
+          {/* Live Now Playing DAB / DAB+ Audio Bar */}
+          {dabAudioStatus && dabAudioStatus.playingSid && (
+            <div className="dab-player-card">
+              <div className="card-header">
+                <div className="dab-player-title">
+                  <span className="dab-live-dot" />
+                  <strong className="dab-station-name">{dabAudioStatus.label}</strong>
+                </div>
+                <button
+                  className="btn-tiny btn-danger"
+                  onClick={() => onSelectDabService(null)}
+                  title="Stop DAB audio playback"
+                >
+                  ■ Stop
+                </button>
+              </div>
+
+              <div className="dab-metrics-row mono">
+                <span>{dabAudioStatus.codecDetail ?? dabAudioStatus.codec}</span>
+                <span>
+                  {dabAudioStatus.bitrateKbps ? `${dabAudioStatus.bitrateKbps} kbps` : ''}
+                  {dabAudioStatus.codec === 'DAB+' && dabAudioStatus.rsCorrected > 0
+                    ? ` · RS ${dabAudioStatus.rsCorrected}`
+                    : ''}
+                </span>
+              </div>
+
+              {dabAudioStatus.dlsText ? (
+                <div className="dab-dls-banner" title={dabAudioStatus.dlsText}>
+                  {dabAudioStatus.dlsText}
+                </div>
+              ) : (
+                <div className="dab-dls-placeholder">
+                  {dabAudioStatus.audioLocked
+                    ? 'Waiting for station DLS text…'
+                    : 'Locking MSC audio superframe…'}
+                </div>
+              )}
+
+              {dabAudioStatus.error && (
+                <div className="error-strip">{dabAudioStatus.error}</div>
+              )}
+            </div>
+          )}
+
           {/* Live Ensemble Lock & Station List */}
           <div className="dab-ensemble-card">
             <div className="card-header">
@@ -328,27 +379,52 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
 
             {dabEnsemble && dabEnsemble.services.length > 0 ? (
               <div className="dab-station-list">
-                {dabEnsemble.services.map((svc) => (
-                  <div key={svc.sid} className="dab-station-row">
-                    <div className="dab-station-main">
-                      <span className="dab-station-name">{svc.label}</span>
-                      <span className="dab-station-sub mono">
-                        {svc.pty ?? `SId ${svc.sid}`}
-                        {svc.subChId !== null ? ` · Ch ${svc.subChId}` : ''}
-                      </span>
-                    </div>
-                    <div className="dab-station-badges">
-                      <span
-                        className={`proto-pill ${svc.codec === 'DAB+' ? 'proto-meshtastic' : 'proto-lorawan'}`}
-                      >
-                        {svc.codec}
-                      </span>
-                      {svc.bitrateKbps !== null && (
-                        <span className="mono dab-bitrate">{svc.bitrateKbps}k</span>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                {dabEnsemble.services.map((svc) => {
+                  const playable =
+                    svc.subChId !== null &&
+                    svc.startCu !== null &&
+                    svc.sizeCu !== null &&
+                    svc.bitrateKbps !== null &&
+                    svc.protectionType !== null;
+                  const isPlaying = dabAudioStatus?.playingSid === svc.sid;
+                  return (
+                    <button
+                      key={svc.sid}
+                      type="button"
+                      disabled={!playable}
+                      className={`dab-station-row ${playable ? 'playable' : ''} ${
+                        isPlaying ? 'playing' : ''
+                      }`}
+                      onClick={() => onSelectDabService(isPlaying ? null : svc)}
+                      title={
+                        playable
+                          ? isPlaying
+                            ? `Stop ${svc.label}`
+                            : `Play ${svc.label} (${svc.codec} ${svc.bitrateKbps} kbps ${svc.protection ?? ''})`
+                          : 'Waiting for subchannel metadata…'
+                      }
+                    >
+                      <span className="dab-play-glyph">{isPlaying ? '■' : '▶'}</span>
+                      <div className="dab-station-main">
+                        <span className="dab-station-name">{svc.label}</span>
+                        <span className="dab-station-sub mono">
+                          {svc.pty ?? `SId ${svc.sid}`}
+                          {svc.protection ? ` · ${svc.protection}` : ''}
+                        </span>
+                      </div>
+                      <div className="dab-station-badges">
+                        <span
+                          className={`proto-pill ${svc.codec === 'DAB+' ? 'proto-meshtastic' : 'proto-lorawan'}`}
+                        >
+                          {svc.codec}
+                        </span>
+                        {svc.bitrateKbps !== null && (
+                          <span className="mono dab-bitrate">{svc.bitrateKbps}k</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             ) : (
               <div className="monitor-empty">
@@ -360,7 +436,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           </div>
 
           <div className="toggle-row">
-            <span className="device-meta">Phase 1: OFDM Sync + FIC/FIG Scanner</span>
+            <span className="device-meta">DAB+ HE-AACv2 &amp; DAB MP2 Audio</span>
             <button
               className="btn-tiny"
               onClick={() => onRunLoopback('dab')}

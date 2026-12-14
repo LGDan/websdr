@@ -1,7 +1,11 @@
 import { AcarsMultiChannelScanner } from '../decoders/acars/acarsPhy';
 import { AdsbPhyScanner } from '../decoders/adsb/adsbPhy';
 import { IqBurstDetector } from '../decoders/burstDetector';
-import { DabMode1OfdmPhy, type DabPhyStepResult } from '../decoders/dab/dabOfdmPhy';
+import {
+  DabMode1OfdmPhy,
+  type DabMscSelection,
+  type DabPhyStepResult,
+} from '../decoders/dab/dabOfdmPhy';
 import { IsmOokSlicer } from '../decoders/ism/ismPhy';
 import type {
   AcarsRawFrame,
@@ -64,6 +68,7 @@ export interface DspPipelineConfig {
   ismBandwidthHz?: number;
   ismThresholdDb?: number;
   dabDecoderEnabled?: boolean;
+  dabSelectedSubchannel?: DabMscSelection | null;
 }
 
 export interface DspProcessResult {
@@ -257,7 +262,8 @@ export class DspPipeline {
       this.config.ismDecoderEnabled !== prev.ismDecoderEnabled ||
       this.config.ismBandwidthHz !== prev.ismBandwidthHz ||
       this.config.ismThresholdDb !== prev.ismThresholdDb ||
-      this.config.dabDecoderEnabled !== prev.dabDecoderEnabled
+      this.config.dabDecoderEnabled !== prev.dabDecoderEnabled ||
+      this.config.dabSelectedSubchannel !== prev.dabSelectedSubchannel
     ) {
       if (
         this.config.centerFreqHz !== prev.centerFreqHz ||
@@ -266,6 +272,7 @@ export class DspPipeline {
       ) {
         this.dabPhy.reset();
       }
+      this.dabPhy.setSelectedSubchannel(this.config.dabSelectedSubchannel ?? null);
       this.reconfigureDecoderTap();
     }
   }

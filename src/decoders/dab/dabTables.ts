@@ -205,6 +205,133 @@ export const PI_X = new Uint8Array([
 ]);
 
 /**
+ * ETSI EN 300 401 Table 29: All 24 puncturing vectors PI_1..PI_24 (0-indexed: DAB_P_CODES[pi - 1]).
+ */
+export const DAB_P_CODES: readonly Uint8Array[] = [
+  new Uint8Array([1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]), // PI_1
+  new Uint8Array([1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]), // PI_2
+  new Uint8Array([1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]), // PI_3
+  new Uint8Array([1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0]), // PI_4
+  new Uint8Array([1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0]), // PI_5
+  new Uint8Array([1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0]), // PI_6
+  new Uint8Array([1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0]), // PI_7
+  new Uint8Array([1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0]), // PI_8
+  new Uint8Array([1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0]), // PI_9
+  new Uint8Array([1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0]), // PI_10
+  new Uint8Array([1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0]), // PI_11
+  new Uint8Array([1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0]), // PI_12
+  new Uint8Array([1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0]), // PI_13
+  new Uint8Array([1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 0]), // PI_14
+  PI_15, // PI_15
+  PI_16, // PI_16
+  new Uint8Array([1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0]), // PI_17
+  new Uint8Array([1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0]), // PI_18
+  new Uint8Array([1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0]), // PI_19
+  new Uint8Array([1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0]), // PI_20
+  new Uint8Array([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0]), // PI_21
+  new Uint8Array([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]), // PI_22
+  new Uint8Array([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]), // PI_23
+  new Uint8Array([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]), // PI_24
+];
+
+export interface UepProfileEntry {
+  bitRate: number;
+  protLevel: number;
+  L1: number;
+  L2: number;
+  L3: number;
+  L4: number;
+  PI1: number;
+  PI2: number;
+  PI3: number;
+  PI4: number; // -1 if L4 === 0
+}
+
+/**
+ * ETSI EN 300 401 Chapter 11: UEP (Unequal Error Protection) puncturing profiles
+ * for classic DAB MP2 audio subchannels.
+ */
+export const UEP_PROFILE_TABLE: readonly UepProfileEntry[] = [
+  { bitRate: 32, protLevel: 5, L1: 3, L2: 4, L3: 17, L4: 0, PI1: 5, PI2: 3, PI3: 2, PI4: -1 },
+  { bitRate: 32, protLevel: 4, L1: 3, L2: 3, L3: 18, L4: 0, PI1: 11, PI2: 6, PI3: 5, PI4: -1 },
+  { bitRate: 32, protLevel: 3, L1: 3, L2: 4, L3: 14, L4: 3, PI1: 15, PI2: 9, PI3: 6, PI4: 8 },
+  { bitRate: 32, protLevel: 2, L1: 3, L2: 4, L3: 14, L4: 3, PI1: 22, PI2: 13, PI3: 8, PI4: 13 },
+  { bitRate: 32, protLevel: 1, L1: 3, L2: 5, L3: 13, L4: 3, PI1: 24, PI2: 17, PI3: 12, PI4: 17 },
+
+  { bitRate: 48, protLevel: 5, L1: 4, L2: 3, L3: 26, L4: 3, PI1: 5, PI2: 4, PI3: 2, PI4: 3 },
+  { bitRate: 48, protLevel: 4, L1: 3, L2: 4, L3: 26, L4: 3, PI1: 9, PI2: 6, PI3: 4, PI4: 6 },
+  { bitRate: 48, protLevel: 3, L1: 3, L2: 4, L3: 26, L4: 3, PI1: 15, PI2: 10, PI3: 6, PI4: 9 },
+  { bitRate: 48, protLevel: 2, L1: 3, L2: 4, L3: 26, L4: 3, PI1: 24, PI2: 14, PI3: 8, PI4: 15 },
+  { bitRate: 48, protLevel: 1, L1: 3, L2: 5, L3: 25, L4: 3, PI1: 24, PI2: 18, PI3: 13, PI4: 18 },
+
+  { bitRate: 56, protLevel: 5, L1: 6, L2: 10, L3: 23, L4: 3, PI1: 5, PI2: 4, PI3: 2, PI4: 3 },
+  { bitRate: 56, protLevel: 4, L1: 6, L2: 10, L3: 23, L4: 3, PI1: 9, PI2: 6, PI3: 4, PI4: 5 },
+  { bitRate: 56, protLevel: 3, L1: 6, L2: 12, L3: 21, L4: 3, PI1: 16, PI2: 7, PI3: 6, PI4: 9 },
+  { bitRate: 56, protLevel: 2, L1: 6, L2: 10, L3: 23, L4: 3, PI1: 23, PI2: 13, PI3: 8, PI4: 13 },
+
+  { bitRate: 64, protLevel: 5, L1: 6, L2: 9, L3: 31, L4: 2, PI1: 5, PI2: 3, PI3: 2, PI4: 3 },
+  { bitRate: 64, protLevel: 4, L1: 6, L2: 9, L3: 33, L4: 0, PI1: 11, PI2: 6, PI3: 5, PI4: -1 },
+  { bitRate: 64, protLevel: 3, L1: 6, L2: 12, L3: 27, L4: 3, PI1: 16, PI2: 8, PI3: 6, PI4: 9 },
+  { bitRate: 64, protLevel: 2, L1: 6, L2: 10, L3: 29, L4: 3, PI1: 23, PI2: 13, PI3: 8, PI4: 13 },
+  { bitRate: 64, protLevel: 1, L1: 6, L2: 11, L3: 28, L4: 3, PI1: 24, PI2: 18, PI3: 12, PI4: 18 },
+
+  { bitRate: 80, protLevel: 5, L1: 6, L2: 10, L3: 41, L4: 3, PI1: 6, PI2: 3, PI3: 2, PI4: 3 },
+  { bitRate: 80, protLevel: 4, L1: 6, L2: 10, L3: 41, L4: 3, PI1: 11, PI2: 6, PI3: 5, PI4: 6 },
+  { bitRate: 80, protLevel: 3, L1: 6, L2: 11, L3: 40, L4: 3, PI1: 16, PI2: 8, PI3: 6, PI4: 7 },
+  { bitRate: 80, protLevel: 2, L1: 6, L2: 10, L3: 41, L4: 3, PI1: 23, PI2: 13, PI3: 8, PI4: 13 },
+  { bitRate: 80, protLevel: 1, L1: 6, L2: 10, L3: 41, L4: 3, PI1: 24, PI2: 7, PI3: 12, PI4: 18 },
+
+  { bitRate: 96, protLevel: 5, L1: 7, L2: 9, L3: 53, L4: 3, PI1: 5, PI2: 4, PI3: 2, PI4: 4 },
+  { bitRate: 96, protLevel: 4, L1: 7, L2: 10, L3: 52, L4: 3, PI1: 9, PI2: 6, PI3: 4, PI4: 6 },
+  { bitRate: 96, protLevel: 3, L1: 6, L2: 12, L3: 51, L4: 3, PI1: 16, PI2: 9, PI3: 6, PI4: 10 },
+  { bitRate: 96, protLevel: 2, L1: 6, L2: 10, L3: 53, L4: 3, PI1: 22, PI2: 12, PI3: 9, PI4: 12 },
+  { bitRate: 96, protLevel: 1, L1: 6, L2: 13, L3: 50, L4: 3, PI1: 24, PI2: 18, PI3: 13, PI4: 19 },
+
+  { bitRate: 112, protLevel: 5, L1: 14, L2: 17, L3: 50, L4: 3, PI1: 5, PI2: 4, PI3: 2, PI4: 5 },
+  { bitRate: 112, protLevel: 4, L1: 11, L2: 21, L3: 49, L4: 3, PI1: 9, PI2: 6, PI3: 4, PI4: 8 },
+  { bitRate: 112, protLevel: 3, L1: 11, L2: 23, L3: 47, L4: 3, PI1: 16, PI2: 8, PI3: 6, PI4: 9 },
+  { bitRate: 112, protLevel: 2, L1: 11, L2: 21, L3: 49, L4: 3, PI1: 23, PI2: 12, PI3: 9, PI4: 14 },
+
+  { bitRate: 128, protLevel: 5, L1: 12, L2: 19, L3: 62, L4: 3, PI1: 5, PI2: 3, PI3: 2, PI4: 4 },
+  { bitRate: 128, protLevel: 4, L1: 11, L2: 21, L3: 61, L4: 3, PI1: 11, PI2: 6, PI3: 5, PI4: 7 },
+  { bitRate: 128, protLevel: 3, L1: 11, L2: 22, L3: 60, L4: 3, PI1: 16, PI2: 9, PI3: 6, PI4: 10 },
+  { bitRate: 128, protLevel: 2, L1: 11, L2: 21, L3: 61, L4: 3, PI1: 22, PI2: 12, PI3: 9, PI4: 14 },
+  { bitRate: 128, protLevel: 1, L1: 11, L2: 20, L3: 62, L4: 3, PI1: 24, PI2: 17, PI3: 13, PI4: 19 },
+
+  { bitRate: 160, protLevel: 5, L1: 11, L2: 19, L3: 87, L4: 3, PI1: 5, PI2: 4, PI3: 2, PI4: 4 },
+  { bitRate: 160, protLevel: 4, L1: 11, L2: 23, L3: 83, L4: 3, PI1: 11, PI2: 6, PI3: 5, PI4: 9 },
+  { bitRate: 160, protLevel: 3, L1: 11, L2: 24, L3: 82, L4: 3, PI1: 16, PI2: 8, PI3: 6, PI4: 11 },
+  { bitRate: 160, protLevel: 2, L1: 11, L2: 21, L3: 85, L4: 3, PI1: 22, PI2: 11, PI3: 9, PI4: 13 },
+  { bitRate: 160, protLevel: 1, L1: 11, L2: 22, L3: 84, L4: 3, PI1: 24, PI2: 18, PI3: 12, PI4: 19 },
+
+  { bitRate: 192, protLevel: 5, L1: 11, L2: 20, L3: 110, L4: 3, PI1: 6, PI2: 4, PI3: 2, PI4: 5 },
+  { bitRate: 192, protLevel: 4, L1: 11, L2: 22, L3: 108, L4: 3, PI1: 10, PI2: 6, PI3: 4, PI4: 9 },
+  { bitRate: 192, protLevel: 3, L1: 11, L2: 24, L3: 106, L4: 3, PI1: 16, PI2: 10, PI3: 6, PI4: 11 },
+  { bitRate: 192, protLevel: 2, L1: 11, L2: 20, L3: 110, L4: 3, PI1: 22, PI2: 13, PI3: 9, PI4: 13 },
+  { bitRate: 192, protLevel: 1, L1: 11, L2: 21, L3: 109, L4: 3, PI1: 24, PI2: 20, PI3: 13, PI4: 24 },
+
+  { bitRate: 224, protLevel: 5, L1: 12, L2: 22, L3: 131, L4: 3, PI1: 8, PI2: 6, PI3: 2, PI4: 6 },
+  { bitRate: 224, protLevel: 4, L1: 12, L2: 26, L3: 127, L4: 3, PI1: 12, PI2: 8, PI3: 4, PI4: 11 },
+  { bitRate: 224, protLevel: 3, L1: 11, L2: 20, L3: 134, L4: 3, PI1: 16, PI2: 10, PI3: 7, PI4: 9 },
+  { bitRate: 224, protLevel: 2, L1: 11, L2: 22, L3: 132, L4: 3, PI1: 24, PI2: 16, PI3: 10, PI4: 15 },
+  { bitRate: 224, protLevel: 1, L1: 11, L2: 24, L3: 130, L4: 3, PI1: 24, PI2: 20, PI3: 12, PI4: 20 },
+
+  { bitRate: 256, protLevel: 5, L1: 11, L2: 24, L3: 154, L4: 3, PI1: 6, PI2: 5, PI3: 2, PI4: 5 },
+  { bitRate: 256, protLevel: 4, L1: 11, L2: 24, L3: 154, L4: 3, PI1: 12, PI2: 9, PI3: 5, PI4: 10 },
+  { bitRate: 256, protLevel: 3, L1: 11, L2: 27, L3: 151, L4: 3, PI1: 16, PI2: 10, PI3: 7, PI4: 10 },
+  { bitRate: 256, protLevel: 2, L1: 11, L2: 22, L3: 156, L4: 3, PI1: 24, PI2: 14, PI3: 10, PI4: 13 },
+  { bitRate: 256, protLevel: 1, L1: 11, L2: 26, L3: 152, L4: 3, PI1: 24, PI2: 19, PI3: 14, PI4: 18 },
+
+  { bitRate: 320, protLevel: 5, L1: 11, L2: 26, L3: 200, L4: 3, PI1: 8, PI2: 5, PI3: 2, PI4: 6 },
+  { bitRate: 320, protLevel: 4, L1: 11, L2: 25, L3: 201, L4: 3, PI1: 13, PI2: 9, PI3: 5, PI4: 10 },
+  { bitRate: 320, protLevel: 2, L1: 11, L2: 26, L3: 200, L4: 3, PI1: 24, PI2: 17, PI3: 9, PI4: 17 },
+
+  { bitRate: 384, protLevel: 5, L1: 11, L2: 27, L3: 247, L4: 3, PI1: 8, PI2: 6, PI3: 2, PI4: 7 },
+  { bitRate: 384, protLevel: 3, L1: 11, L2: 24, L3: 250, L4: 3, PI1: 16, PI2: 9, PI3: 7, PI4: 10 },
+  { bitRate: 384, protLevel: 1, L1: 12, L2: 28, L3: 245, L4: 3, PI1: 24, PI2: 20, PI3: 14, PI4: 23 },
+];
+
+/**
  * ETSI EN 300 401 Section 10 Energy Dispersal PRBS (x^9 + x^5 + 1, init all 1s).
  */
 export function buildDabPrbs(numBits: number): Uint8Array {

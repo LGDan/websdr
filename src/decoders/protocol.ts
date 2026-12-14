@@ -3,8 +3,11 @@ import type {
   AdsbAircraftState,
   AdsbRawFrame,
   BurstDiagnostic,
+  DabAudioStatus,
   DabEnsembleState,
   DabFicBlock,
+  DabMscCif,
+  DabSelectedSubchannel,
   DecodedPacket,
   GeoPoint,
   IqBurstCapture,
@@ -23,10 +26,16 @@ export type DecoderWorkerInbound =
   | {
       type: 'dabFic';
       blocks: DabFicBlock[];
+      mscCifs?: DabMscCif[];
       freqHz: number;
       synced: boolean;
       snrDb: number;
       cfoHz: number;
+    }
+  | {
+      type: 'selectDabService';
+      service: DabSelectedSubchannel | null;
+      audioSampleRateHz?: number;
     }
   | { type: 'clearDab'; freqHz?: number }
   | { type: 'clearAdsb' }
@@ -36,6 +45,8 @@ export type DecoderWorkerOutbound =
   | { type: 'packets'; packets: DecodedPacket[]; burstId?: string; durationMs?: number }
   | { type: 'adsbAircraft'; aircraft: AdsbAircraftState[] }
   | { type: 'dabEnsemble'; ensemble: DabEnsembleState }
+  | { type: 'dabAudio'; left: Float32Array; right: Float32Array; sampleRateHz: number }
+  | { type: 'dabAudioStatus'; status: DabAudioStatus }
   | {
       type: 'burstEvaluated';
       burstId: string;

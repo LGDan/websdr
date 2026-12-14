@@ -60,6 +60,11 @@ export class SdrAudioEngine {
     this.workletNode.port.postMessage(samples, [samples.buffer]);
   }
 
+  pushStereoSamples(left: Float32Array, right: Float32Array): void {
+    if (!this.workletNode || !this.ctx || this.ctx.state !== 'running') return;
+    this.workletNode.port.postMessage({ stereo: true, left, right }, [left.buffer, right.buffer]);
+  }
+
   setVolume(volume: number): void {
     this.volume = Math.max(0, Math.min(1, volume));
     this.applyGain();

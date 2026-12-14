@@ -46,6 +46,8 @@ export interface DabFicBlock {
   softBits: Int16Array;
 }
 
+export type DabProtectionType = 'UEP' | 'EEP-A' | 'EEP-B';
+
 export interface DabServiceInfo {
   sid: string;
   label: string;
@@ -53,9 +55,44 @@ export interface DabServiceInfo {
   codec: 'DAB' | 'DAB+';
   bitrateKbps: number | null;
   protection: string | null;
+  protectionType: DabProtectionType | null;
+  protectionLevel: number | null;
   startCu: number | null;
   sizeCu: number | null;
   pty: string | null;
+}
+
+export interface DabSelectedSubchannel {
+  sid: string;
+  label: string;
+  subChId: number;
+  startCu: number;
+  sizeCu: number;
+  bitrateKbps: number;
+  codec: 'DAB' | 'DAB+';
+  protectionType: DabProtectionType;
+  protectionLevel: number;
+}
+
+export interface DabMscCif {
+  subChId: number;
+  /** `sizeCu * 64` signed soft bits (-127..+127) extracted from one 24 ms Mode I CIF. */
+  softBits: Int16Array;
+}
+
+export interface DabAudioStatus {
+  playingSid: string | null;
+  label: string | null;
+  codec: 'DAB' | 'DAB+' | null;
+  codecDetail: string | null; // e.g., "HE-AAC v2 · 48 kHz · Stereo" or "MP2 · 48 kHz · Stereo"
+  bitrateKbps: number | null;
+  sampleRateHz: number | null;
+  channels: number | null;
+  audioLocked: boolean;
+  rsCorrected: number;
+  rsUncorrected: number;
+  dlsText: string | null;
+  error: string | null;
 }
 
 export interface DabEnsembleState {

@@ -12,8 +12,11 @@ import type {
   AdsbAircraftState,
   AdsbDecoderConfig,
   BurstDiagnostic,
+  DabAudioStatus,
   DabDecoderConfig,
   DabEnsembleState,
+  DabSelectedSubchannel,
+  DabServiceInfo,
   DecodedPacket,
   GeoPoint,
   IqBurstCapture,
@@ -271,6 +274,7 @@ export const App: React.FC = () => {
   const [ismConfig, setIsmConfig] = useState<IsmDecoderConfig>(INITIAL_ISM_CONFIG);
   const [dabConfig, setDabConfig] = useState<DabDecoderConfig>(INITIAL_DAB_CONFIG);
   const [dabEnsemble, setDabEnsemble] = useState<DabEnsembleState | null>(null);
+  const [dabAudioStatus, setDabAudioStatus] = useState<DabAudioStatus | null>(null);
   const [decodedPackets, setDecodedPackets] = useState<DecodedPacket[]>([]);
   const [adsbAircraft, setAdsbAircraft] = useState<AdsbAircraftState[]>([]);
   const [burstLogs, setBurstLogs] = useState<BurstDiagnostic[]>([]);
@@ -418,6 +422,10 @@ export const App: React.FC = () => {
         setAdsbAircraft(msg.aircraft);
       } else if (msg.type === 'dabEnsemble') {
         setDabEnsemble(msg.ensemble);
+      } else if (msg.type === 'dabAudioStatus') {
+        setDabAudioStatus(msg.status.playingSid ? msg.status : null);
+      } else if (msg.type === 'dabAudio') {
+        audio.pushStereoSamples(msg.left, msg.right);
       } else if (msg.type === 'burstEvaluated') {
         setBurstLogs((prev) => [msg.diagnostic, ...prev].slice(0, 50));
       }
@@ -525,11 +533,15 @@ export const App: React.FC = () => {
           bursts: msg.bursts,
         } satisfies DecoderWorkerInbound);
       } else if (msg.type === 'dabFic') {
-        const transfers = msg.blocks.map((b) => b.softBits.buffer);
+        const transfers: Transferable[] = [
+          ...msg.blocks.map((b) => b.softBits.buffer),
+          ...msg.mscCifs.map((c) => c.softBits.buffer),
+        ];
         decoderWorker.postMessage(
           {
             type: 'dabFic',
             blocks: msg.blocks,
+            mscCifs: msg.mscCifs,
             freqHz: msg.freqHz,
             synced: msg.synced,
             snrDb: msg.snrDb,
@@ -1070,6 +1082,11 @@ export const App: React.FC = () => {
     setRadio((prev) => ({ ...prev, demodPlaying: nextPlaying }));
 
     if (nextPlaying) {
+      // Stop any active DAB audio session before starting analog VFO demod
+      setDabAudioStatus(null);
+      postToDecoder({ type: 'selectDabService', service: null });
+      audioRef.current?.clearBuffer();
+
       let audioRate = 48_000;
       if (audioRef.current) {
         audioRate = await audioRef.current.ensureStarted();
@@ -1078,13 +1095,17 @@ export const App: React.FC = () => {
       }
       postToWorker({
         type: 'config',
-        partial: { demodPlaying: true, audioSampleRateHz: audioRate },
+        partial: {
+          demodPlaying: true,
+          audioSampleRateHz: audioRate,
+          dabSelectedSubchannel: null,
+        },
       });
     } else {
       postToWorker({ type: 'config', partial: { demodPlaying: false } });
       await audioRef.current?.suspend();
     }
-  }, [postToWorker]);
+  }, [postToDecoder, postToWorker]);
 
   const handleChangeVolume = useCallback((volume: number) => {
     setRadio((prev) => ({ ...prev, volume, muted: false }));
@@ -1457,21 +1478,93 @@ export const App: React.FC = () => {
     [postToDecoder],
   );
 
+  const handleSelectDabService = useCallback(
+    async (svc: DabServiceInfo | null) => {
+      if (
+        !svc ||
+        svc.subChId === null ||
+        svc.startCu === null ||
+        svc.sizeCu === null ||
+        svc.bitrateKbps === null ||
+        svc.protectionType === null ||
+        svc.protectionLevel === null
+      ) {
+        setDabAudioStatus(null);
+        postToWorker({ type: 'config', partial: { dabSelectedSubchannel: null } });
+        postToDecoder({ type: 'selectDabService', service: null });
+        audioRef.current?.clearBuffer();
+        if (!radioRef.current.demodPlaying) {
+          await audioRef.current?.suspend();
+        }
+        return;
+      }
+
+      // Stop analog VFO demodulation so FM/AM static never mixes with stereo DAB audio
+      if (radioRef.current.demodPlaying) {
+        setRadio((prev) => ({ ...prev, demodPlaying: false }));
+      }
+
+      audioRef.current?.clearBuffer();
+      let audioRate = 48_000;
+      if (audioRef.current) {
+        audioRate = await audioRef.current.ensureStarted();
+        audioRef.current.setVolume(radioRef.current.volume);
+        audioRef.current.setMuted(radioRef.current.muted);
+      }
+
+      const selected: DabSelectedSubchannel = {
+        sid: svc.sid,
+        label: svc.label,
+        subChId: svc.subChId,
+        startCu: svc.startCu,
+        sizeCu: svc.sizeCu,
+        bitrateKbps: svc.bitrateKbps,
+        codec: svc.codec,
+        protectionType: svc.protectionType,
+        protectionLevel: svc.protectionLevel,
+      };
+
+      postToDecoder({
+        type: 'selectDabService',
+        service: selected,
+        audioSampleRateHz: audioRate,
+      });
+      postToWorker({
+        type: 'config',
+        partial: {
+          demodPlaying: false,
+          dabSelectedSubchannel: {
+            subChId: selected.subChId,
+            startCu: selected.startCu,
+            sizeCu: selected.sizeCu,
+          },
+        },
+      });
+    },
+    [postToDecoder, postToWorker],
+  );
+
   const handleUpdateDabConfig = useCallback(
     (partial: Partial<DabDecoderConfig>) => {
       setDabConfig((prev) => {
         const next = { ...prev, ...partial };
         postToWorker({
           type: 'config',
-          partial: { dabDecoderEnabled: next.enabled },
+          partial: {
+            dabDecoderEnabled: next.enabled,
+            ...(next.enabled ? {} : { dabSelectedSubchannel: null }),
+          },
         });
         if (!next.enabled) {
           setDabEnsemble(null);
+          setDabAudioStatus(null);
+          postToDecoder({ type: 'selectDabService', service: null });
+          audioRef.current?.clearBuffer();
         }
         return next;
       });
     },
-    [postToWorker],
+    [postToDecoder, postToWorker],
   );
 
   const handleTuneDabChannel = useCallback(
@@ -1489,6 +1582,7 @@ export const App: React.FC = () => {
         if (radioRef.current.demodPlaying) {
           await audioRef.current?.suspend();
         }
+        audioRef.current?.clearBuffer();
 
         setRadio((prev) => ({
           ...prev,
@@ -1503,6 +1597,7 @@ export const App: React.FC = () => {
         setIsmConfig((prev) => ({ ...prev, enabled: false }));
         setDabConfig({ enabled: true, channelBlock: block });
         setDabEnsemble(null);
+        setDabAudioStatus(null);
         setClearSignal((n) => n + 1);
 
         postToDecoder({ type: 'clearDab', freqHz });
@@ -1518,6 +1613,7 @@ export const App: React.FC = () => {
             acarsDecoderEnabled: false,
             ismDecoderEnabled: false,
             dabDecoderEnabled: true,
+            dabSelectedSubchannel: null,
           },
         });
       } catch (err) {
@@ -2116,6 +2212,7 @@ export const App: React.FC = () => {
                 ismConfig={ismConfig}
                 dabConfig={dabConfig}
                 dabEnsemble={dabEnsemble}
+                dabAudioStatus={dabAudioStatus}
                 burstsDetected={burstsDetected}
                 loraPacketsDecoded={
                   decodedPackets.filter(
@@ -2142,6 +2239,7 @@ export const App: React.FC = () => {
                 onUpdateIsmConfig={handleUpdateIsmConfig}
                 onUpdateDabConfig={handleUpdateDabConfig}
                 onTuneDabChannel={(blk, f) => void handleTuneDabChannel(blk, f)}
+                onSelectDabService={(svc) => void handleSelectDabService(svc)}
                 onTuneAcarsPreset={(r) => void handleTuneAcarsPreset(r)}
                 onTuneIsmPreset={(f) => void handleTuneIsmPreset(f)}
                 onJumpToFreq={(f) => void handleSetTunedFrequency(f)}

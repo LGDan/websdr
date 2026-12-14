@@ -6,6 +6,7 @@ import {
   computeModeSCrc24,
   modulateAdsbFrameU8,
 } from './adsb/adsbPhy';
+import { DabAudioSession } from './dab/dabAudioSession';
 import { DabEnsembleParser } from './dab/dabFigParser';
 import { DabMode1OfdmPhy, modulateSyntheticDabMode1Frame } from './dab/dabOfdmPhy';
 import { DabFicDecoder } from './dab/dabViterbi';
@@ -28,8 +29,12 @@ const loraDecoder = new LoraProtocolDecoder();
 const adsbDissector = new AdsbDissector();
 const dabFicDecoder = new DabFicDecoder();
 const dabEnsembleParser = new DabEnsembleParser();
+const dabAudioSession = new DabAudioSession();
 let lastAircraftPostMs = 0;
 let lastDabPostMs = 0;
+let lastDabAudioStatusPostMs = 0;
+let lastPostedDls: string | null = null;
+let lastPostedAudioLock = false;
 
 let loraConfig: LoraDecoderConfig = {
   enabled: false,
@@ -47,8 +52,12 @@ let ismConfig: IsmDecoderConfig = {
   includeUnknown: true,
 };
 
-function postOut(msg: DecoderWorkerOutbound): void {
-  workerSelf.postMessage(msg);
+function postOut(msg: DecoderWorkerOutbound, transfer?: Transferable[]): void {
+  if (transfer && transfer.length > 0) {
+    workerSelf.postMessage(msg, transfer);
+  } else {
+    workerSelf.postMessage(msg);
+  }
 }
 
 async function buildLoopbackBurst(kind: 'meshtastic' | 'lorawan'): Promise<{
@@ -339,7 +348,24 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
 
   if (msg.type === 'clearDab') {
     dabEnsembleParser.reset(msg.freqHz ?? 0);
+    await dabAudioSession.selectSubchannel(null);
+    lastPostedDls = null;
+    lastPostedAudioLock = false;
     postOut({ type: 'dabEnsemble', ensemble: dabEnsembleParser.getState() });
+    postOut({ type: 'dabAudioStatus', status: dabAudioSession.getStatus() });
+    return;
+  }
+
+  if (msg.type === 'selectDabService') {
+    if (msg.audioSampleRateHz) {
+      dabAudioSession.setTargetSampleRate(msg.audioSampleRateHz);
+    }
+    await dabAudioSession.selectSubchannel(msg.service);
+    const st = dabAudioSession.getStatus();
+    lastPostedDls = st.dlsText;
+    lastPostedAudioLock = st.audioLocked;
+    lastDabAudioStatusPostMs = performance.now();
+    postOut({ type: 'dabAudioStatus', status: st });
     return;
   }
 
@@ -357,6 +383,37 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         dabEnsembleParser.processFib(fib);
       }
     }
+
+    if (msg.mscCifs && msg.mscCifs.length > 0) {
+      for (const cif of msg.mscCifs) {
+        const audioChunks = dabAudioSession.processMscCif(cif.subChId, cif.softBits);
+        for (const chunk of audioChunks) {
+          postOut(
+            {
+              type: 'dabAudio',
+              left: chunk.left,
+              right: chunk.right,
+              sampleRateHz: chunk.sampleRateHz,
+            },
+            [chunk.left.buffer, chunk.right.buffer],
+          );
+        }
+      }
+
+      const st = dabAudioSession.getStatus();
+      const nowAudio = performance.now();
+      if (
+        st.dlsText !== lastPostedDls ||
+        st.audioLocked !== lastPostedAudioLock ||
+        nowAudio - lastDabAudioStatusPostMs >= 250
+      ) {
+        lastPostedDls = st.dlsText;
+        lastPostedAudioLock = st.audioLocked;
+        lastDabAudioStatusPostMs = nowAudio;
+        postOut({ type: 'dabAudioStatus', status: st });
+      }
+    }
+
     const now = performance.now();
     if (msg.blocks.length > 0 || now - lastDabPostMs >= 250) {
       lastDabPostMs = now;

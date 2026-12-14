@@ -2,6 +2,7 @@ import type {
   AcarsRawFrame,
   AdsbRawFrame,
   DabFicBlock,
+  DabMscCif,
   IqBurstCapture,
   IsmPulseBurst,
 } from '../decoders/types';
@@ -28,6 +29,7 @@ export type DspWorkerOutbound =
   | {
       type: 'dabFic';
       blocks: DabFicBlock[];
+      mscCifs: DabMscCif[];
       freqHz: number;
       synced: boolean;
       snrDb: number;
