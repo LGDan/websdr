@@ -1,6 +1,13 @@
 import { computeRangeBearingNm } from '../decoders/adsb/adsbDissector';
 import type { GeoPoint } from '../decoders/types';
 
+export interface AirportRunway {
+  /** True runway orientation in degrees [0, 179] (reciprocal is +180). */
+  headingDeg: number;
+  /** Runway length in feet (rounded to nearest 100 ft, 0 if unknown). */
+  lengthFt: number;
+}
+
 export interface AirportEntry {
   icao: string;
   iata: string;
@@ -8,6 +15,7 @@ export interface AirportEntry {
   lat: number;
   lon: number;
   size: 1 | 2; // 2 = large_airport, 1 = medium_airport
+  runways: AirportRunway[];
 }
 
 export interface NearbyAirport extends AirportEntry {
@@ -15,27 +23,34 @@ export interface NearbyAirport extends AirportEntry {
   bearingDeg: number;
 }
 
-type AirportTuple = [string, string, string, number, number, 1 | 2];
+type RunwayTuple = [number, number]; // [headingDeg, lengthHundredsFt]
+type AirportTuple = [string, string, string, number, number, 1 | 2, RunwayTuple[]?];
 
 let cachedAirports: AirportEntry[] | null = null;
 let loadPromise: Promise<AirportEntry[]> | null = null;
 
 /**
- * Lazily loads the local offline OurAirports dataset (5,282 large + medium airports worldwide,
- * public domain). Code-split so it only loads when the Radar view is opened.
+ * Lazily loads the local offline OurAirports dataset (5,282 large + medium airports worldwide
+ * with true runway headings & lengths, public domain). Code-split so it only loads when Radar opens.
  */
 export async function loadAirports(): Promise<AirportEntry[]> {
   if (cachedAirports) return cachedAirports;
   if (!loadPromise) {
     loadPromise = import('./airports.json').then((mod) => {
       const tuples = (mod.default ?? mod) as AirportTuple[];
-      cachedAirports = tuples.map(([icao, iata, name, lat, lon, size]) => ({
+      cachedAirports = tuples.map(([icao, iata, name, lat, lon, size, rwys]) => ({
         icao,
         iata,
         name,
         lat,
         lon,
         size,
+        runways: rwys
+          ? rwys.map(([headingDeg, lenHft]) => ({
+              headingDeg,
+              lengthFt: lenHft * 100,
+            }))
+          : [],
       }));
       return cachedAirports;
     });

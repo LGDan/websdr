@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { findNearbyAirports, loadAirports } from '../src/data/airports';
+import { computeGeoBounds, filterVisiblePolylines, loadWorldGeo } from '../src/data/worldGeo';
 import {
   AdsbDissector,
   computeRangeBearingNm,
@@ -128,7 +129,7 @@ describe('ADS-B 1090 MHz Mode S CRC-24, PHY Scanner, and ICAO Reference Vectors'
     expect(east.bearingDeg).toBeLessThan(92);
   });
 
-  it('loads the local OurAirports dataset and finds London airports around SW London', async () => {
+  it('loads the local OurAirports dataset with runway headings around SW London', async () => {
     const airports = await loadAirports();
     expect(airports.length).toBeGreaterThan(5000);
 
@@ -138,5 +139,26 @@ describe('ADS-B 1090 MHz Mode S CRC-24, PHY Scanner, and ICAO Reference Vectors'
     expect(icaos).toContain('EGKK'); // Gatwick
     expect(icaos).toContain('EGLC'); // London City
     expect(icaos).toContain('EGLF'); // Farnborough
+
+    const egll = nearby.find((a) => a.icao === 'EGLL');
+    expect(egll?.runways.length).toBeGreaterThan(0);
+    expect(egll?.runways[0].headingDeg).toBe(90); // 09/27 east-west
+    expect(egll?.runways[0].lengthFt).toBeGreaterThanOrEqual(12_000);
+  });
+
+  it('loads Natural Earth 50m coastlines and country borders and filters to radar bounds', async () => {
+    const geo = await loadWorldGeo();
+    expect(geo.coastlines.length).toBeGreaterThan(1000);
+    expect(geo.borders.length).toBeGreaterThan(300);
+
+    // 100 nm around SW London includes Great Britain & French coastlines
+    const london100 = computeGeoBounds({ lat: 51.45, lon: -0.21 }, 100);
+    const visCoast = filterVisiblePolylines(geo.coastlines, london100);
+    expect(visCoast.length).toBeGreaterThan(0);
+
+    // 250 nm around SW London also reaches continental European country land borders (FR/BE/NL)
+    const london250 = computeGeoBounds({ lat: 51.45, lon: -0.21 }, 250);
+    const visBorders = filterVisiblePolylines(geo.borders, london250);
+    expect(visBorders.length).toBeGreaterThan(0);
   });
 });

@@ -5,6 +5,13 @@ import {
   type AirportEntry,
   type NearbyAirport,
 } from '../../data/airports';
+import {
+  computeGeoBounds,
+  filterVisiblePolylines,
+  loadWorldGeo,
+  type GeoPolyline,
+  type WorldGeoData,
+} from '../../data/worldGeo';
 import { computeRangeBearingNm } from '../../decoders/adsb/adsbDissector';
 import type { AdsbAircraftState, GeoPoint } from '../../decoders/types';
 
@@ -76,7 +83,9 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
   const [rangeNm, setRangeNm] = useState<number>(50);
   const [unit, setUnit] = useState<'nm' | 'km'>('nm');
   const [showAirports, setShowAirports] = useState<boolean>(true);
+  const [showBorders, setShowBorders] = useState<boolean>(true);
   const [allAirports, setAllAirports] = useState<AirportEntry[]>([]);
+  const [worldGeo, setWorldGeo] = useState<WorldGeoData | null>(null);
   const [selectedIcao, setSelectedIcao] = useState<string | null>(null);
   const [hoveredIcao, setHoveredIcao] = useState<string | null>(null);
   const [hoveredAirport, setHoveredAirport] = useState<NearbyAirport | null>(null);
@@ -84,11 +93,14 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
   const [latInput, setLatInput] = useState('');
   const [lonInput, setLonInput] = useState('');
 
-  // Lazily load local offline OurAirports database when Radar mounts
+  // Lazily load local offline OurAirports & Natural Earth datasets when Radar mounts
   useEffect(() => {
     let alive = true;
     void loadAirports().then((list) => {
       if (alive) setAllAirports(list);
+    });
+    void loadWorldGeo().then((geo) => {
+      if (alive) setWorldGeo(geo);
     });
     return () => {
       alive = false;
@@ -100,6 +112,16 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
     // Show medium + large up to 150 nm; at 250 nm show large airports only to keep scope crisp
     return findNearbyAirports(allAirports, rxPos, rangeNm, rangeNm <= 150);
   }, [showAirports, rxPos, allAirports, rangeNm]);
+
+  const visibleGeo = useMemo(() => {
+    if (!showBorders || !rxPos || !worldGeo) return null;
+    const bounds = computeGeoBounds(rxPos, rangeNm);
+    return {
+      bounds,
+      coastlines: filterVisiblePolylines(worldGeo.coastlines, bounds),
+      borders: filterVisiblePolylines(worldGeo.borders, bounds),
+    };
+  }, [showBorders, rxPos, worldGeo, rangeNm]);
 
   // Auto-request browser geolocation once when Radar opens and no receiver position is set yet
   const autoRequestedRef = useRef(false);
@@ -162,11 +184,104 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
       ctx.fillStyle = scopeGrad;
       ctx.fill();
 
-      // 2. Azimuth spokes (every 30 deg)
+      // 2. Azimuth spokes (every 30 deg) & clipped scope layers
       ctx.save();
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.clip();
+
+      const project = rxPos
+        ? (lat: number, lon: number) => {
+            const { rangeNm: dist, bearingDeg } = computeRangeBearingNm(
+              rxPos.lat,
+              rxPos.lon,
+              lat,
+              lon,
+            );
+            const normR = dist / rangeNm;
+            const brgRad = (bearingDeg * Math.PI) / 180;
+            return {
+              x: cx + normR * radius * Math.sin(brgRad),
+              y: cy - normR * radius * Math.cos(brgRad),
+              rangeNm: dist,
+              bearingDeg,
+            };
+          }
+        : null;
+
+      // 2a. Coastlines & Country Land Borders (Natural Earth 1:50m)
+      if (project && visibleGeo) {
+        const { minLat, maxLat, minLon, maxLon } = visibleGeo.bounds;
+
+        const segmentOverlapsBounds = (
+          lon1: number,
+          lat1: number,
+          lon2: number,
+          lat2: number,
+        ): boolean => {
+          const sMaxLat = lat1 > lat2 ? lat1 : lat2;
+          const sMinLat = lat1 < lat2 ? lat1 : lat2;
+          if (sMaxLat < minLat || sMinLat > maxLat) return false;
+          const sMaxLon = lon1 > lon2 ? lon1 : lon2;
+          const sMinLon = lon1 < lon2 ? lon1 : lon2;
+          if (sMaxLon >= minLon && sMinLon <= maxLon) return true;
+          if (minLon < -180 && sMaxLon >= minLon + 360 && sMinLon <= maxLon + 360) return true;
+          if (maxLon > 180 && sMaxLon >= minLon - 360 && sMinLon <= maxLon - 360) return true;
+          return false;
+        };
+
+        const strokeGeoPolylines = (polylines: readonly GeoPolyline[]) => {
+          ctx.beginPath();
+          for (let i = 0; i < polylines.length; i++) {
+            const coords = polylines[i].coords;
+            let penDown = false;
+            for (let p = 0; p < coords.length - 2; p += 2) {
+              const lon1 = coords[p];
+              const lat1 = coords[p + 1];
+              const lon2 = coords[p + 2];
+              const lat2 = coords[p + 3];
+              // Avoid wrapping lines across the antimeridian
+              if (Math.abs(lon2 - lon1) > 180) {
+                penDown = false;
+                continue;
+              }
+              if (!segmentOverlapsBounds(lon1, lat1, lon2, lat2)) {
+                penDown = false;
+                continue;
+              }
+              if (!penDown) {
+                const p1 = project(lat1, lon1);
+                ctx.moveTo(p1.x, p1.y);
+                penDown = true;
+              }
+              const p2 = project(lat2, lon2);
+              ctx.lineTo(p2.x, p2.y);
+            }
+          }
+          ctx.stroke();
+        };
+
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+
+        if (visibleGeo.coastlines.length > 0) {
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
+          ctx.lineWidth = Math.max(1, 1.15 * dpr);
+          ctx.setLineDash([]);
+          strokeGeoPolylines(visibleGeo.coastlines);
+        }
+
+        if (visibleGeo.borders.length > 0) {
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.36)';
+          ctx.lineWidth = Math.max(0.9, 1.05 * dpr);
+          ctx.setLineDash([4 * dpr, 4 * dpr]);
+          strokeGeoPolylines(visibleGeo.borders);
+          ctx.setLineDash([]);
+        }
+
+        ctx.restore();
+      }
 
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.10)';
       ctx.lineWidth = Math.max(1, 0.8 * dpr);
@@ -231,7 +346,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
       ctx.textAlign = 'left';
       ctx.fillText('RX', cx + 9 * dpr, cy + 4 * dpr);
 
-      // 4b. Plot Nearby Airports (underneath aircraft layer so targets stay prominent)
+      // 4b. Plot Nearby Airports with True Runway Heading Bars (underneath aircraft layer)
       const screenAirports: ScreenAirport[] = [];
       if (rxPos && nearbyAirports.length > 0) {
         ctx.textAlign = 'center';
@@ -245,38 +360,95 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
 
           const isLarge = ap.size === 2;
           const isHov = hoveredAirport?.icao === ap.icao;
-          const symR = (isLarge ? 5.2 : 3.6) * dpr;
+          const symR = (isLarge ? 5.0 : 3.5) * dpr;
 
           ctx.save();
-          // Aerodrome symbol: circle + subtle runway ticks
-          ctx.strokeStyle = isHov
-            ? '#e2e8f0'
-            : isLarge
-              ? 'rgba(148, 163, 184, 0.78)'
-              : 'rgba(100, 116, 139, 0.58)';
-          ctx.lineWidth = Math.max(1, (isLarge ? 1.3 : 1.0) * dpr);
+          const hasRunways = ap.runways.length > 0;
 
+          // Subtle aerodrome center ring
+          ctx.strokeStyle = isHov
+            ? 'rgba(248, 250, 252, 0.85)'
+            : isLarge
+              ? hasRunways
+                ? 'rgba(148, 163, 184, 0.36)'
+                : 'rgba(148, 163, 184, 0.78)'
+              : hasRunways
+                ? 'rgba(100, 116, 139, 0.30)'
+                : 'rgba(100, 116, 139, 0.58)';
+          ctx.lineWidth = Math.max(0.9, (isLarge ? 1.1 : 0.9) * dpr);
           ctx.beginPath();
           ctx.arc(ax, ay, symR, 0, Math.PI * 2);
           ctx.stroke();
 
-          if (isLarge) {
-            // Crossed runway ticks inside/outside large airport circle
-            const tick = symR + 2.5 * dpr;
-            ctx.beginPath();
-            ctx.moveTo(ax - tick, ay);
-            ctx.lineTo(ax - symR + 1.5 * dpr, ay);
-            ctx.moveTo(ax + symR - 1.5 * dpr, ay);
-            ctx.lineTo(ax + tick, ay);
-            ctx.moveTo(ax, ay - tick);
-            ctx.lineTo(ax, ay - symR + 1.5 * dpr);
-            ctx.moveTo(ax, ay + symR - 1.5 * dpr);
-            ctx.lineTo(ax, ay + tick);
-            ctx.stroke();
+          if (hasRunways) {
+            // Draw extended approach centerline feathers on primary runway at close zoom
+            const showFeathers = (isLarge && rangeNm <= 50) || (!isLarge && rangeNm <= 25);
+            const minBarPx = (isLarge ? 14 : 9) * dpr;
+
+            for (let ri = 0; ri < ap.runways.length; ri++) {
+              const rwy = ap.runways[ri];
+              const hRad = (rwy.headingDeg * Math.PI) / 180;
+              const dx = Math.sin(hRad);
+              const dy = -Math.cos(hRad);
+              const trueLenPx =
+                rwy.lengthFt > 0 ? ((rwy.lengthFt / 6076.12) / rangeNm) * radius : 0;
+              const halfBar = Math.max(minBarPx, trueLenPx) * 0.5;
+
+              if (showFeathers && ri === 0) {
+                const featherNm = isLarge ? 7 : 3.5;
+                const extPx = Math.min(radius * 0.28, (featherNm / rangeNm) * radius);
+                if (extPx > halfBar + 3 * dpr) {
+                  ctx.save();
+                  ctx.strokeStyle = isHov
+                    ? 'rgba(226, 232, 240, 0.50)'
+                    : isLarge
+                      ? 'rgba(148, 163, 184, 0.26)'
+                      : 'rgba(100, 116, 139, 0.20)';
+                  ctx.lineWidth = Math.max(0.8, 0.9 * dpr);
+                  ctx.setLineDash([3 * dpr, 4 * dpr]);
+                  ctx.beginPath();
+                  ctx.moveTo(ax - dx * extPx, ay - dy * extPx);
+                  ctx.lineTo(ax - dx * (halfBar + 2 * dpr), ay - dy * (halfBar + 2 * dpr));
+                  ctx.moveTo(ax + dx * (halfBar + 2 * dpr), ay + dy * (halfBar + 2 * dpr));
+                  ctx.lineTo(ax + dx * extPx, ay + dy * extPx);
+                  ctx.stroke();
+                  ctx.restore();
+                }
+              }
+
+              // Solid runway heading bar
+              ctx.strokeStyle = isHov
+                ? '#f8fafc'
+                : isLarge
+                  ? ri === 0
+                    ? 'rgba(203, 213, 225, 0.88)'
+                    : 'rgba(148, 163, 184, 0.68)'
+                  : 'rgba(148, 163, 184, 0.66)';
+              ctx.lineWidth = Math.max(1.1, (isLarge ? (ri === 0 ? 2.2 : 1.6) : 1.5) * dpr);
+              ctx.lineCap = 'butt';
+              ctx.beginPath();
+              ctx.moveTo(ax - dx * halfBar, ay - dy * halfBar);
+              ctx.lineTo(ax + dx * halfBar, ay + dy * halfBar);
+              ctx.stroke();
+
+              // Crisp threshold end-caps on large airport primary runway
+              if (isLarge && ri === 0) {
+                const cap = 2.2 * dpr;
+                const px = -dy * cap;
+                const py = dx * cap;
+                ctx.lineWidth = Math.max(0.9, 1.1 * dpr);
+                ctx.beginPath();
+                ctx.moveTo(ax - dx * halfBar - px, ay - dy * halfBar - py);
+                ctx.lineTo(ax - dx * halfBar + px, ay - dy * halfBar + py);
+                ctx.moveTo(ax + dx * halfBar - px, ay + dy * halfBar - py);
+                ctx.lineTo(ax + dx * halfBar + px, ay + dy * halfBar + py);
+                ctx.stroke();
+              }
+            }
           } else {
             ctx.fillStyle = isHov ? '#e2e8f0' : 'rgba(100, 116, 139, 0.65)';
             ctx.beginPath();
-            ctx.arc(ax, ay, 1.3 * dpr, 0, Math.PI * 2);
+            ctx.arc(ax, ay, 1.4 * dpr, 0, Math.PI * 2);
             ctx.fill();
           }
 
@@ -290,9 +462,9 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
           ctx.fillStyle = isHov
             ? '#f8fafc'
             : isLarge
-              ? 'rgba(148, 163, 184, 0.85)'
-              : 'rgba(100, 116, 139, 0.72)';
-          ctx.fillText(codeLabel, ax, ay + symR + 11 * dpr);
+              ? 'rgba(148, 163, 184, 0.88)'
+              : 'rgba(100, 116, 139, 0.74)';
+          ctx.fillText(codeLabel, ax, ay + symR + 12 * dpr);
           ctx.restore();
         }
         ctx.textAlign = 'left';
@@ -303,23 +475,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
       const screenBlips: ScreenBlip[] = [];
       const nowMs = Date.now();
 
-      if (rxPos) {
-        const project = (lat: number, lon: number) => {
-          const { rangeNm: dist, bearingDeg } = computeRangeBearingNm(
-            rxPos.lat,
-            rxPos.lon,
-            lat,
-            lon,
-          );
-          const normR = dist / rangeNm;
-          const brgRad = (bearingDeg * Math.PI) / 180;
-          return {
-            x: cx + normR * radius * Math.sin(brgRad),
-            y: cy - normR * radius * Math.cos(brgRad),
-            rangeNm: dist,
-            bearingDeg,
-          };
-        };
+      if (project) {
 
         for (const ac of aircraft) {
           if (ac.lat === null || ac.lon === null) continue;
@@ -510,7 +666,17 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
       clearInterval(interval);
       window.removeEventListener('resize', render);
     };
-  }, [aircraft, rxPos, rangeNm, unit, selectedIcao, hoveredIcao, nearbyAirports, hoveredAirport]);
+  }, [
+    aircraft,
+    rxPos,
+    rangeNm,
+    unit,
+    selectedIcao,
+    hoveredIcao,
+    nearbyAirports,
+    hoveredAirport,
+    visibleGeo,
+  ]);
 
   const findNearestBlip = (clientX: number, clientY: number): ScreenBlip | null => {
     const canvas = canvasRef.current;
@@ -675,9 +841,16 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
           <button
             className={`btn-tiny ${showAirports ? 'btn-play' : ''}`}
             onClick={() => setShowAirports((s) => !s)}
-            title="Show or hide nearby airports from the local OurAirports database"
+            title="Show or hide nearby airports and runway heading bars"
           >
             Airports
+          </button>
+          <button
+            className={`btn-tiny ${showBorders ? 'btn-play' : ''}`}
+            onClick={() => setShowBorders((s) => !s)}
+            title="Show or hide Natural Earth coastlines and country border outlines"
+          >
+            Borders
           </button>
         </div>
       </div>
@@ -783,8 +956,17 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
               {unit === 'nm'
                 ? `${hoveredAirport.rangeNm.toFixed(1)} nm`
                 : `${(hoveredAirport.rangeNm * NM_TO_KM).toFixed(1)} km`}{' '}
-              @ {Math.round(hoveredAirport.bearingDeg).toString().padStart(3, '0')}° ·{' '}
-              {formatCoord(hoveredAirport.lat, 'N', 'S')}{' '}
+              @ {Math.round(hoveredAirport.bearingDeg).toString().padStart(3, '0')}°
+              {hoveredAirport.runways.length > 0
+                ? ` · RWY ${hoveredAirport.runways
+                    .map((r) => `${r.headingDeg.toString().padStart(3, '0')}°`)
+                    .join('/')}${
+                    hoveredAirport.runways[0].lengthFt > 0
+                      ? ` (${hoveredAirport.runways[0].lengthFt.toLocaleString()}ft)`
+                      : ''
+                  }`
+                : ''}{' '}
+              · {formatCoord(hoveredAirport.lat, 'N', 'S')}{' '}
               {formatCoord(hoveredAirport.lon, 'E', 'W')}
             </span>
           </>
