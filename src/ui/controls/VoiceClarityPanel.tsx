@@ -97,7 +97,7 @@ export const VoiceClarityPanel: React.FC<VoiceClarityPanelProps> = ({
         </div>
       </div>
 
-      <div className={bypass ? 'clarity-bypassed' : ''}>
+      <div className={bypass ? 'clarity-stack clarity-bypassed' : 'clarity-stack'}>
         {/* 1. Noise Reduction Engine Selector: Off / MMSE-LSA / RNNoise AI */}
         <div className="field-label-row">
           <span>Noise Reduction Engine</span>
