@@ -16,10 +16,9 @@ export const DAB_MODE1_K = 1_536; // Active subcarriers (-768..-1, +1..+768)
 export interface DabChannelEntry {
   block: string;
   freqHz: number;
-  ukHint?: string;
 }
 
-/** Standard European / UK Band III DAB frequency blocks (5A–13F). */
+/** Standard ETSI Band III DAB / DAB+ frequency blocks (5A–13F). */
 export const DAB_BAND3_CHANNELS: readonly DabChannelEntry[] = [
   { block: '5A', freqHz: 174_928_000 },
   { block: '5B', freqHz: 176_640_000 },
@@ -45,23 +44,20 @@ export const DAB_BAND3_CHANNELS: readonly DabChannelEntry[] = [
   { block: '10B', freqHz: 211_648_000 },
   { block: '10C', freqHz: 213_360_000 },
   { block: '10D', freqHz: 215_072_000 },
-  { block: '11A', freqHz: 216_928_000, ukHint: 'SDL National' },
-  { block: '11B', freqHz: 218_640_000, ukHint: 'London 3' },
+  { block: '11A', freqHz: 216_928_000 },
+  { block: '11B', freqHz: 218_640_000 },
   { block: '11C', freqHz: 220_352_000 },
-  { block: '11D', freqHz: 222_064_000, ukHint: 'D1 National' },
-  { block: '12A', freqHz: 223_936_000, ukHint: 'London 2' },
-  { block: '12B', freqHz: 225_648_000, ukHint: 'BBC National' },
-  { block: '12C', freqHz: 227_360_000, ukHint: 'London 1' },
+  { block: '11D', freqHz: 222_064_000 },
+  { block: '12A', freqHz: 223_936_000 },
+  { block: '12B', freqHz: 225_648_000 },
+  { block: '12C', freqHz: 227_360_000 },
   { block: '12D', freqHz: 229_072_000 },
-];
-
-export const UK_LONDON_DAB_PRESETS: readonly DabChannelEntry[] = [
-  { block: '12B', freqHz: 225_648_000, ukHint: 'BBC National' },
-  { block: '11D', freqHz: 222_064_000, ukHint: 'D1 National' },
-  { block: '11A', freqHz: 216_928_000, ukHint: 'SDL National' },
-  { block: '12C', freqHz: 227_360_000, ukHint: 'London 1' },
-  { block: '12A', freqHz: 223_936_000, ukHint: 'London 2' },
-  { block: '11B', freqHz: 218_640_000, ukHint: 'London 3' },
+  { block: '13A', freqHz: 230_784_000 },
+  { block: '13B', freqHz: 232_496_000 },
+  { block: '13C', freqHz: 234_208_000 },
+  { block: '13D', freqHz: 235_776_000 },
+  { block: '13E', freqHz: 237_488_000 },
+  { block: '13F', freqHz: 239_200_000 },
 ];
 
 // ETSI EN 300 401 Table 22: h_i(j) phase reference base sequences

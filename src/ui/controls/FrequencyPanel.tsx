@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import type { QuickBandPreset } from '../../data/regionProfiles';
 import type { DemodulationMode, DemodulatorMetadata } from '../../types/sdr';
 
 interface FrequencyPanelProps {
@@ -7,6 +8,7 @@ interface FrequencyPanelProps {
   mode: DemodulationMode;
   modes: DemodulatorMetadata[];
   activeModeMeta: DemodulatorMetadata;
+  quickBands: readonly QuickBandPreset[];
   bandwidthHz: number;
   bandwidthLabel?: string;
   demodPlaying: boolean;
@@ -20,14 +22,6 @@ interface FrequencyPanelProps {
   onChangeVolume: (vol: number) => void;
   onToggleMute: () => void;
 }
-
-const BAND_PRESETS: readonly { label: string; freqHz: number; mode: DemodulationMode }[] = [
-  { label: '95.8 FM', freqHz: 95_800_000, mode: 'WFM' },
-  { label: 'Air 118.5', freqHz: 118_500_000, mode: 'AM' },
-  { label: '2m 145.5', freqHz: 145_500_000, mode: 'NFM' },
-  { label: 'LoRa 868.1', freqHz: 868_100_000, mode: 'NFM' },
-  { label: 'Mesh 869.5', freqHz: 869_525_000, mode: 'NFM' },
-];
 
 function formatMhzInput(hz: number): string {
   return (hz / 1_000_000).toFixed(6);
@@ -44,6 +38,7 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
   mode,
   modes,
   activeModeMeta,
+  quickBands,
   bandwidthHz,
   bandwidthLabel = 'BW',
   demodPlaying,
@@ -123,10 +118,15 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
       </div>
 
       <div className="preset-row">
-        {BAND_PRESETS.map((p) => (
+        {quickBands.map((p) => (
           <button
             key={p.label}
             className="btn-chip"
+            title={
+              p.title
+                ? `${p.title} (${(p.freqHz / 1_000_000).toFixed(3)} MHz ${p.mode})`
+                : `${(p.freqHz / 1_000_000).toFixed(3)} MHz (${p.mode})`
+            }
             onClick={() => {
               onSelectMode(p.mode);
               onSetTunedFrequency(p.freqHz);

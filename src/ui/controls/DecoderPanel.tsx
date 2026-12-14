@@ -1,8 +1,10 @@
 import React, { useRef } from 'react';
 import {
-  DAB_BAND3_CHANNELS,
-  UK_LONDON_DAB_PRESETS,
-} from '../../decoders/dab/dabTables';
+  ACARS_REGION_PRESETS,
+  type LoraRegionalPreset,
+  type RegionProfile,
+} from '../../data/regionProfiles';
+import { DAB_BAND3_CHANNELS } from '../../decoders/dab/dabTables';
 import type {
   AcarsDecoderConfig,
   AcarsRegionPresetId,
@@ -18,28 +20,8 @@ import type {
   LoraSpreadFactor,
 } from '../../decoders/types';
 
-export const ACARS_REGION_PRESETS: Record<
-  Exclude<AcarsRegionPresetId, 'vfo'>,
-  { label: string; centerFreqHz: number; channelsHz: number[] }
-> = {
-  europe_uk: {
-    label: 'Europe / UK',
-    centerFreqHz: 131_650_000,
-    channelsHz: [131_450_000, 131_525_000, 131_725_000, 131_825_000, 131_850_000],
-  },
-  north_america: {
-    label: 'North America',
-    centerFreqHz: 131_450_000,
-    channelsHz: [131_125_000, 131_450_000, 131_475_000, 131_550_000, 131_725_000],
-  },
-  global: {
-    label: 'Global Mix',
-    centerFreqHz: 131_600_000,
-    channelsHz: [131_450_000, 131_525_000, 131_550_000, 131_725_000, 131_825_000],
-  },
-};
-
 interface DecoderPanelProps {
+  regionProfile: RegionProfile;
   activeDecoder: ActiveDecoderId;
   centerFreqHz: number;
   vfoOffsetHz: number;
@@ -70,14 +52,7 @@ interface DecoderPanelProps {
   onTuneAcarsPreset: (region: Exclude<AcarsRegionPresetId, 'vfo'>) => void;
   onTuneIsmPreset: (freqHz: number) => void;
   onJumpToFreq: (freqHz: number) => void;
-  onApplyEu868Preset: (preset: {
-    label: string;
-    freqHz: number;
-    centerFreqHz: number;
-    profile: LoraProfileId;
-    bandwidthHz: 125_000 | 250_000;
-    spreadingFactors: LoraSpreadFactor[];
-  }) => void;
+  onApplyLoraPreset: (preset: LoraRegionalPreset) => void;
   onTuneAdsb1090: () => void;
   onRunLoopback: (kind: 'meshtastic' | 'lorawan' | 'adsb' | 'acars' | 'ism' | 'dab') => void;
   onExportLastBurst: () => void;
@@ -87,49 +62,8 @@ interface DecoderPanelProps {
 
 const ALL_SFS: readonly LoraSpreadFactor[] = [7, 8, 9, 10, 11, 12];
 
-const EU868_PRESETS: readonly {
-  label: string;
-  freqHz: number;
-  centerFreqHz: number;
-  profile: LoraProfileId;
-  bandwidthHz: 125_000 | 250_000;
-  spreadingFactors: LoraSpreadFactor[];
-}[] = [
-  {
-    label: 'Meshtastic UK 869.525',
-    freqHz: 869_525_000,
-    centerFreqHz: 868_600_000,
-    profile: 'meshtastic_eu868',
-    bandwidthHz: 250_000,
-    spreadingFactors: [11],
-  },
-  {
-    label: 'LoRaWAN 868.1',
-    freqHz: 868_100_000,
-    centerFreqHz: 868_300_000,
-    profile: 'lorawan_eu868_auto',
-    bandwidthHz: 125_000,
-    spreadingFactors: [7, 8, 9, 10, 11, 12],
-  },
-  {
-    label: 'LoRaWAN 868.3',
-    freqHz: 868_300_000,
-    centerFreqHz: 868_300_000,
-    profile: 'lorawan_eu868_auto',
-    bandwidthHz: 125_000,
-    spreadingFactors: [7, 8, 9, 10, 11, 12],
-  },
-  {
-    label: 'LoRaWAN 868.5',
-    freqHz: 868_500_000,
-    centerFreqHz: 868_300_000,
-    profile: 'lorawan_eu868_auto',
-    bandwidthHz: 125_000,
-    spreadingFactors: [7, 8, 9, 10, 11, 12],
-  },
-];
-
 export const DecoderPanel: React.FC<DecoderPanelProps> = ({
+  regionProfile,
   activeDecoder,
   centerFreqHz,
   vfoOffsetHz,
@@ -160,7 +94,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onTuneAcarsPreset,
   onTuneIsmPreset,
   onJumpToFreq,
-  onApplyEu868Preset,
+  onApplyLoraPreset,
   onTuneAdsb1090,
   onRunLoopback,
   onExportLastBurst,
@@ -256,13 +190,26 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             </button>
           </div>
 
-          <button
-            className="btn btn-primary"
-            onClick={() => onTuneDabChannel('12B', 225_648_000)}
-            title="Tunes to 12B BBC National DAB (225.648 MHz) at 2.048 MSPS and locks OFDM Mode I FIC"
-          >
-            Tune 12B BBC National &amp; Start (2.048 MSPS)
-          </button>
+          {(() => {
+            const primaryMux = regionProfile.dab.primaryMux;
+            const selectedEntry =
+              DAB_BAND3_CHANNELS.find((c) => c.block === dabConfig.channelBlock) ??
+              DAB_BAND3_CHANNELS[0];
+            const btnBlock = primaryMux ? primaryMux.block : selectedEntry.block;
+            const btnFreq = primaryMux ? primaryMux.freqHz : selectedEntry.freqHz;
+            const btnLabel = primaryMux
+              ? `Tune ${primaryMux.block} ${primaryMux.name} & Start (2.048 MSPS)`
+              : `Tune ${selectedEntry.block} (${(selectedEntry.freqHz / 1_000_000).toFixed(3)} MHz) & Start DAB`;
+            return (
+              <button
+                className="btn btn-primary"
+                onClick={() => onTuneDabChannel(btnBlock, btnFreq)}
+                title={`Tunes to Band III block ${btnBlock} (${(btnFreq / 1_000_000).toFixed(3)} MHz) at 2.048 MSPS and locks OFDM Mode I`}
+              >
+                {btnLabel}
+              </button>
+            );
+          })()}
 
           {Math.abs(sampleRateHz - 2_048_000) > 50_000 && (
             <div className="error-strip">
@@ -271,24 +218,32 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             </div>
           )}
 
-          <div className="field-label-row">
-            <span>UK / London Multiplexes</span>
-          </div>
-          <div className="preset-row">
-            {UK_LONDON_DAB_PRESETS.map((ch) => (
-              <button
-                key={ch.block}
-                className={`btn-chip ${dabConfig.channelBlock === ch.block && dabConfig.enabled ? 'active' : ''}`}
-                onClick={() => onTuneDabChannel(ch.block, ch.freqHz)}
-                title={`${ch.block} ${ch.ukHint ?? ''} (${(ch.freqHz / 1_000_000).toFixed(3)} MHz)`}
-              >
-                {ch.block} {ch.ukHint?.replace(' National', '')}
-              </button>
-            ))}
-          </div>
+          {regionProfile.dab.note && (
+            <div className="monitor-empty">{regionProfile.dab.note}</div>
+          )}
+
+          {regionProfile.dab.multiplexes.length > 0 && (
+            <>
+              <div className="field-label-row">
+                <span>{regionProfile.name} Multiplexes</span>
+              </div>
+              <div className="preset-row">
+                {regionProfile.dab.multiplexes.map((ch) => (
+                  <button
+                    key={ch.block}
+                    className={`btn-chip ${dabConfig.channelBlock === ch.block && dabConfig.enabled ? 'active' : ''}`}
+                    onClick={() => onTuneDabChannel(ch.block, ch.freqHz)}
+                    title={`${ch.block} ${ch.name} (${(ch.freqHz / 1_000_000).toFixed(3)} MHz)`}
+                  >
+                    {ch.block} {ch.name.replace(' National', '')}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
 
           <label className="stack-field">
-            <span>Band III Channel (5A–12D)</span>
+            <span>Band III Channel (5A–13F)</span>
             <select
               value={dabConfig.channelBlock}
               onChange={(e) => {
@@ -296,12 +251,15 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                 if (entry) onTuneDabChannel(entry.block, entry.freqHz);
               }}
             >
-              {DAB_BAND3_CHANNELS.map((c) => (
-                <option key={c.block} value={c.block}>
-                  {c.block} — {(c.freqHz / 1_000_000).toFixed(3)} MHz
-                  {c.ukHint ? ` (${c.ukHint})` : ''}
-                </option>
-              ))}
+              {DAB_BAND3_CHANNELS.map((c) => {
+                const hint = regionProfile.dab.blockHints[c.block];
+                return (
+                  <option key={c.block} value={c.block}>
+                    {c.block} — {(c.freqHz / 1_000_000).toFixed(3)} MHz
+                    {hint ? ` (${hint})` : ''}
+                  </option>
+                );
+              })}
             </select>
           </label>
 
@@ -515,9 +473,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
               </div>
             ) : (
               <div className="monitor-empty">
-                Tune to a UK Band III multiplex (e.g. <strong>12B BBC</strong> or{' '}
-                <strong>11D D1</strong>) or click <strong>Test DAB</strong> below to inspect live
-                stations.
+                Select a Band III channel above (or choose a <strong>Region</strong> in the top bar
+                for local multiplex presets), or click <strong>Test DAB</strong> below.
               </div>
             )}
           </div>
@@ -527,7 +484,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             <button
               className="btn-tiny"
               onClick={() => onRunLoopback('dab')}
-              title="Synthesize a noisy, +2.35 kHz CFO-shifted ETSI Mode I BBC National DAB frame and decode it"
+              title="Synthesize a noisy, +2.35 kHz CFO-shifted ETSI Mode I DAB frame and decode it"
             >
               Test DAB
             </button>
@@ -598,7 +555,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             <button
               className="btn-tiny"
               onClick={() => onRunLoopback('adsb')}
-              title="Modulate and decode synthetic Heathrow DF17 callsign, CPR position, and velocity frames"
+              title="Modulate and decode synthetic DF17 callsign, CPR position, and velocity frames"
             >
               Test ADS-B
             </button>
@@ -606,8 +563,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
 
           <p className="monitor-empty">
             Tip: At 1090 MHz, a short vertical dipole (~6.5–7 cm per element) with gain around 38–48
-            dB picks up Heathrow &amp; London traffic easily. Open the <strong>Aircraft</strong>{' '}
-            tab in the Packet Console for live per-ICAO telemetry.
+            dB picks up nearby aircraft transponders cleanly. Open the <strong>Aircraft</strong>{' '}
+            tab or switch to <strong>Radar</strong> view for live per-ICAO telemetry.
           </p>
         </>
       ) : activeDecoder === 'acars' ? (
@@ -624,18 +581,10 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
 
           <button
             className="btn btn-primary"
-            onClick={() =>
-              onTuneAcarsPreset(
-                acarsConfig.region === 'vfo' ? 'europe_uk' : acarsConfig.region,
-              )
-            }
-            title="Tunes center to 131.650 MHz at 1.024 MSPS and decodes all active ACARS channels simultaneously"
+            onClick={() => onTuneAcarsPreset(regionProfile.acarsRegion)}
+            title={`Tunes center to ${(ACARS_REGION_PRESETS[regionProfile.acarsRegion].centerFreqHz / 1_000_000).toFixed(3)} MHz at 1.024 MSPS and decodes all active ${ACARS_REGION_PRESETS[regionProfile.acarsRegion].label} ACARS channels simultaneously`}
           >
-            Tune{' '}
-            {acarsConfig.region === 'vfo'
-              ? 'Europe / UK'
-              : ACARS_REGION_PRESETS[acarsConfig.region].label}{' '}
-            ACARS &amp; Start
+            Tune {ACARS_REGION_PRESETS[regionProfile.acarsRegion].label} ACARS &amp; Start
           </button>
 
           <div className="kv-row">
@@ -649,7 +598,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             <span>Region Channel Bank</span>
           </div>
           <div className="preset-row">
-            {(['europe_uk', 'north_america', 'global'] as const).map((key) => (
+            {(['europe', 'north_america', 'asia_pacific', 'global'] as const).map((key) => (
               <button
                 key={key}
                 className={`btn-chip ${acarsConfig.region === key ? 'active' : ''}`}
@@ -700,22 +649,18 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             <button
               className="btn-tiny"
               onClick={() => onRunLoopback('acars')}
-              title="Synthesize simultaneous 131.725 & 131.525 MHz Heathrow ACARS bursts and decode through the multi-channel scanner"
+              title="Synthesize simultaneous multi-channel VHF ACARS bursts and decode through the scanner"
             >
               Test ACARS
             </button>
           </div>
 
-          <p className="monitor-empty">
-            Tip: Around London, <strong>131.725</strong> and <strong>131.525 MHz</strong> carry
-            constant Heathrow/Gatwick traffic. All green channels above are decoded simultaneously
-            even if audio is paused.
-          </p>
+          <p className="monitor-empty">{regionProfile.acarsTip}</p>
         </>
       ) : activeDecoder === 'ism' ? (
         <>
           <div className="card-header">
-            <span className="device-meta">ISM OOK Sensors &amp; Remotes (433 / 868 MHz)</span>
+            <span className="device-meta">ISM OOK Sensors &amp; Remotes</span>
             <button
               className={`btn-tiny ${ismConfig.enabled ? 'btn-play' : ''}`}
               onClick={() => onUpdateIsmConfig({ enabled: !ismConfig.enabled })}
@@ -726,10 +671,10 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
 
           <button
             className="btn btn-primary"
-            onClick={() => onTuneIsmPreset(433_920_000)}
-            title="Tunes VFO to 433.920 MHz (offset from DC spike) at 1.024 MSPS and starts OOK sensor decoding"
+            onClick={() => onTuneIsmPreset(regionProfile.ism.primaryFreqHz)}
+            title={`Tunes VFO to ${regionProfile.ism.primaryLabel} (offset from DC spike) at 1.024 MSPS and starts OOK sensor decoding`}
           >
-            Tune 433.92 MHz &amp; Start ISM
+            Tune {regionProfile.ism.primaryLabel} &amp; Start ISM
           </button>
 
           <div className="kv-row">
@@ -743,15 +688,11 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             <span>ISM Quick Tune</span>
           </div>
           <div className="preset-row">
-            <button className="btn-chip" onClick={() => onTuneIsmPreset(433_920_000)}>
-              433.920 MHz (UK/EU)
-            </button>
-            <button className="btn-chip" onClick={() => onTuneIsmPreset(868_350_000)}>
-              868.350 MHz (EU SRD)
-            </button>
-            <button className="btn-chip" onClick={() => onTuneIsmPreset(315_000_000)}>
-              315.000 MHz (US)
-            </button>
+            {regionProfile.ism.presets.map((p) => (
+              <button key={p.freqHz} className="btn-chip" onClick={() => onTuneIsmPreset(p.freqHz)}>
+                {p.label}
+              </button>
+            ))}
           </div>
 
           <div className="slider-field">
@@ -801,7 +742,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
       ) : (
         <>
           <div className="card-header">
-            <span className="device-meta">LoRa CSS (EU868 LoRaWAN / Meshtastic)</span>
+            <span className="device-meta">
+              LoRa CSS ({regionProfile.lora.bandLabel} · LoRaWAN / Meshtastic)
+            </span>
             <button
               className={`btn-tiny ${loraConfig.enabled ? 'btn-play' : ''}`}
               onClick={() => onUpdateLoraConfig({ enabled: !loraConfig.enabled })}
@@ -819,14 +762,14 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           </div>
 
           <div className="field-label-row">
-            <span>EU868 Quick Tune</span>
+            <span>{regionProfile.lora.bandLabel} Quick Tune</span>
           </div>
           <div className="preset-row">
-            {EU868_PRESETS.map((p) => (
+            {regionProfile.lora.presets.map((p) => (
               <button
                 key={p.label}
                 className="btn-chip"
-                onClick={() => onApplyEu868Preset(p)}
+                onClick={() => onApplyLoraPreset(p)}
               >
                 {p.label}
               </button>
@@ -842,7 +785,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                 value={loraConfig.profile}
                 onChange={(e) => handleProfileChange(e.target.value as LoraProfileId)}
               >
-                <option value="meshtastic_eu868">Meshtastic EU868</option>
+                <option value="meshtastic_eu868">Meshtastic LongFast</option>
                 <option value="lorawan_eu868_auto">LoRaWAN Auto (SF7–12)</option>
                 <option value="custom">Custom</option>
               </select>

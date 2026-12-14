@@ -156,7 +156,7 @@ export interface IsmPulseBurst {
   gapsUs: Uint16Array;
 }
 
-export type AcarsRegionPresetId = 'europe_uk' | 'north_america' | 'global' | 'vfo';
+export type AcarsRegionPresetId = 'europe' | 'north_america' | 'asia_pacific' | 'global' | 'vfo';
 
 export interface AcarsDecoderConfig {
   enabled: boolean;

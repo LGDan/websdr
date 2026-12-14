@@ -1,4 +1,5 @@
 import React from 'react';
+import { REGION_PROFILES, type RegionId } from '../../data/regionProfiles';
 import { STANDARD_SAMPLE_RATES, type DeviceInfo, type DspTelemetry } from '../../types/sdr';
 
 export type MainViewMode = 'spectrum' | 'radar';
@@ -11,6 +12,7 @@ interface DeviceBarProps {
   viewMode: MainViewMode;
   aircraftCount: number;
   sampleRateHz: number;
+  regionId: RegionId;
   telemetry: DspTelemetry;
   iqRecording: boolean;
   iqRecordElapsedSec: number;
@@ -22,6 +24,7 @@ interface DeviceBarProps {
   onToggleIqRecord: () => void;
   onChangeViewMode: (mode: MainViewMode) => void;
   onChangeSampleRate: (rateHz: number) => void;
+  onChangeRegion: (regionId: RegionId) => void;
 }
 
 function formatSampleRate(hz: number): string {
@@ -37,6 +40,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   viewMode,
   aircraftCount,
   sampleRateHz,
+  regionId,
   telemetry,
   iqRecording,
   iqRecordElapsedSec,
@@ -48,6 +52,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   onToggleIqRecord,
   onChangeViewMode,
   onChangeSampleRate,
+  onChangeRegion,
 }) => {
   const isConnected = deviceInfo !== null;
 
@@ -116,6 +121,24 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
             {STANDARD_SAMPLE_RATES.map((rate) => (
               <option key={rate} value={rate}>
                 {formatSampleRate(rate)}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label
+          className="inline-control"
+          title="Adapts quick-tune bands, multiplex presets, and frequency hints to your region without restricting any frequencies"
+        >
+          <span>Region</span>
+          <select
+            value={regionId}
+            onChange={(e) => onChangeRegion(e.target.value as RegionId)}
+            aria-label="Region preset hints"
+          >
+            {REGION_PROFILES.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
               </option>
             ))}
           </select>

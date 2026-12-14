@@ -429,7 +429,11 @@ export class DabEnsembleParser {
       snrDb: Math.round(this.snrDb * 10) / 10,
       cfoHz: Math.round(this.cfoHz),
       fibCrcRatePct: this.fibTotal > 0 ? Math.round((this.fibOk / this.fibTotal) * 100) : 0,
-      tiiTransmitters: this.tiiTransmitters,
+      // Only attach UK transmitter site names when ensemble ECC is E1 (United Kingdom)
+      tiiTransmitters: this.tiiTransmitters.map((tx) => ({
+        ...tx,
+        siteHint: this.eccHex === 'E1' ? tx.siteHint : null,
+      })),
       services,
     };
   }

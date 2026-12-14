@@ -67,7 +67,7 @@ async function buildLoopbackBurst(kind: 'meshtastic' | 'lorawan'): Promise<{
 }> {
   if (kind === 'meshtastic') {
     // Build a genuine encrypted Meshtastic EU868 LongFast TEXT_MESSAGE packet
-    const textBytes = new TextEncoder().encode('Hello London EU868 Mesh from WebSDR!');
+    const textBytes = new TextEncoder().encode('Hello LoRa Mesh from WebSDR!');
     // Protobuf Data { field 1 (portnum=1 TEXT_MESSAGE_APP), field 2 (payload=textBytes) }
     const protoData = new Uint8Array(2 + 2 + textBytes.length);
     protoData[0] = 0x08; // field 1 varint
@@ -295,11 +295,11 @@ function runIsmLoopbackTest(): void {
 
 function runDabLoopbackTest(): void {
   // Synthesize a complete ETSI Mode I 96 ms DAB OFDM frame (+2,350 Hz CFO, 16 dB SNR)
-  // encoding BBC National DAB (12B) and decode through OFDM PHY -> Viterbi -> FIG parser
+  // and decode through OFDM PHY -> Viterbi -> FIG parser
   const iq = modulateSyntheticDabMode1Frame({
     cfoHz: 2_350,
     snrDb: 16,
-    ensembleLabel: 'BBC National DAB',
+    ensembleLabel: 'WebSDR Demo DAB',
     ensembleId: 0xce15,
   });
 

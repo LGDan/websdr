@@ -59,7 +59,13 @@ import {
   type AntennaTunerState,
 } from './ui/controls/AntennaTunerPanel';
 import { AudioPanel } from './ui/controls/AudioPanel';
-import { ACARS_REGION_PRESETS, DecoderPanel } from './ui/controls/DecoderPanel';
+import {
+  ACARS_REGION_PRESETS,
+  getRegionProfile,
+  isValidRegionId,
+  type RegionId,
+} from './data/regionProfiles';
+import { DecoderPanel } from './ui/controls/DecoderPanel';
 import { DeviceBar, type MainViewMode } from './ui/controls/DeviceBar';
 import { DisplayPanel } from './ui/controls/DisplayPanel';
 import { FrequencyPanel } from './ui/controls/FrequencyPanel';
@@ -151,8 +157,8 @@ const INITIAL_ADSB_CONFIG: AdsbDecoderConfig = {
 
 const INITIAL_ACARS_CONFIG: AcarsDecoderConfig = {
   enabled: false,
-  region: 'europe_uk',
-  channelsHz: ACARS_REGION_PRESETS.europe_uk.channelsHz,
+  region: 'global',
+  channelsHz: ACARS_REGION_PRESETS.global.channelsHz,
 };
 
 const INITIAL_ISM_CONFIG: IsmDecoderConfig = {
@@ -164,7 +170,7 @@ const INITIAL_ISM_CONFIG: IsmDecoderConfig = {
 
 const INITIAL_DAB_CONFIG: DabDecoderConfig = {
   enabled: false,
-  channelBlock: '12B',
+  channelBlock: '5A',
 };
 
 const INITIAL_ANTENNA_TUNER: AntennaTunerState = {
@@ -178,7 +184,35 @@ const INITIAL_ANTENNA_TUNER: AntennaTunerState = {
 
 const MONITOR_STORAGE_KEY = 'websdr.monitor.v1';
 const RX_LOCATION_STORAGE_KEY = 'websdr.rxLocation.v1';
+const REGION_STORAGE_KEY = 'websdr.region.v1';
+const AUDIO_STORAGE_KEY = 'websdr.audio.v1';
 const MAX_SAVED_BURSTS = 12;
+
+function loadSavedRegion(): RegionId {
+  try {
+    const raw = localStorage.getItem(REGION_STORAGE_KEY);
+    if (isValidRegionId(raw)) return raw;
+    return 'global';
+  } catch {
+    return 'global';
+  }
+}
+
+function loadSavedAudioPrefs(): { volume: number; muted: boolean } {
+  try {
+    const raw = localStorage.getItem(AUDIO_STORAGE_KEY);
+    if (!raw) return { volume: INITIAL_RADIO.volume, muted: INITIAL_RADIO.muted };
+    const parsed = JSON.parse(raw) as { volume?: unknown; muted?: unknown };
+    const volume =
+      typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+        ? Math.max(0, Math.min(1, parsed.volume))
+        : INITIAL_RADIO.volume;
+    const muted = typeof parsed.muted === 'boolean' ? parsed.muted : INITIAL_RADIO.muted;
+    return { volume, muted };
+  } catch {
+    return { volume: INITIAL_RADIO.volume, muted: INITIAL_RADIO.muted };
+  }
+}
 
 function loadSavedRxLocation(): GeoPoint | null {
   try {
@@ -242,12 +276,17 @@ export const App: React.FC = () => {
 
   const [viewMode, setViewMode] = useState<MainViewMode>('spectrum');
   const [activeTab, setActiveTab] = useState<SidebarTab>('audio');
+  const [regionId, setRegionId] = useState<RegionId>(() => loadSavedRegion());
+  const regionProfile = useMemo(() => getRegionProfile(regionId), [regionId]);
   const [rxPos, setRxPos] = useState<GeoPoint | null>(() => loadSavedRxLocation());
   const [geoStatus, setGeoStatus] = useState<'idle' | 'locating' | 'ready' | 'error'>(() =>
     loadSavedRxLocation() ? 'ready' : 'idle',
   );
   const [geoError, setGeoError] = useState<string | null>(null);
-  const [radio, setRadio] = useState<RadioConfig>(INITIAL_RADIO);
+  const [radio, setRadio] = useState<RadioConfig>(() => ({
+    ...INITIAL_RADIO,
+    ...loadSavedAudioPrefs(),
+  }));
   const [display, setDisplay] = useState<DisplayConfig>(INITIAL_DISPLAY);
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
@@ -335,6 +374,27 @@ export const App: React.FC = () => {
     }
   }, [monitorChannels, monitorConfig]);
 
+  // Persist selected Region UI preference
+  useEffect(() => {
+    try {
+      localStorage.setItem(REGION_STORAGE_KEY, regionId);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [regionId]);
+
+  // Persist speaker volume & mute state
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        AUDIO_STORAGE_KEY,
+        JSON.stringify({ volume: radio.volume, muted: radio.muted }),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [radio.volume, radio.muted]);
+
   const activeModeMeta = useMemo(
     () => defaultDemodulatorRegistry.getMetadata(radio.mode),
     [radio.mode],
@@ -406,6 +466,8 @@ export const App: React.FC = () => {
   // Initialize DSP Worker, Decoder Worker, and Audio Engine once
   useEffect(() => {
     const audio = new SdrAudioEngine();
+    audio.setVolume(radioRef.current.volume);
+    audio.setMuted(radioRef.current.muted);
     audioRef.current = audio;
 
     const decoderWorker = new Worker(new URL('./decoders/worker.ts', import.meta.url), {
@@ -1376,7 +1438,7 @@ export const App: React.FC = () => {
     [postToDecoder, postToWorker],
   );
 
-  const handleApplyEu868Preset = useCallback(
+  const handleApplyLoraPreset = useCallback(
     async (preset: {
       label: string;
       freqHz: number;
@@ -1740,13 +1802,7 @@ export const App: React.FC = () => {
       setErrorMessage(null);
       const preset = ACARS_REGION_PRESETS[region];
       const targetCenter = preset.centerFreqHz;
-      // Primary channel for VFO if user wants to monitor audio too
-      const primaryFreq =
-        region === 'europe_uk'
-          ? 131_725_000
-          : region === 'north_america'
-            ? 131_550_000
-            : 131_725_000;
+      const primaryFreq = preset.primaryFreqHz;
       const vfoOffsetHz = primaryFreq - targetCenter;
       const targetRate = 1_024_000;
 
@@ -1938,6 +1994,7 @@ export const App: React.FC = () => {
         viewMode={viewMode}
         aircraftCount={adsbAircraft.length}
         sampleRateHz={radio.sampleRateHz}
+        regionId={regionId}
         telemetry={telemetry}
         iqRecording={iqRecording}
         iqRecordElapsedSec={iqRecordElapsedSec}
@@ -1949,6 +2006,7 @@ export const App: React.FC = () => {
         onToggleIqRecord={handleToggleIqRecord}
         onChangeViewMode={setViewMode}
         onChangeSampleRate={(rate) => void handleChangeSampleRate(rate)}
+        onChangeRegion={setRegionId}
       />
 
       <main className="workspace-grid">
@@ -2033,6 +2091,7 @@ export const App: React.FC = () => {
             mode={radio.mode}
             modes={allModes}
             activeModeMeta={effectiveModeMeta}
+            quickBands={regionProfile.quickBands}
             bandwidthHz={effectiveBandwidthHz}
             bandwidthLabel={bandwidthLabel}
             demodPlaying={radio.demodPlaying}
@@ -2204,6 +2263,7 @@ export const App: React.FC = () => {
 
             {activeTab === 'decoders' && (
               <DecoderPanel
+                regionProfile={regionProfile}
                 activeDecoder={activeDecoder}
                 centerFreqHz={radio.centerFreqHz}
                 vfoOffsetHz={radio.vfoOffsetHz}
@@ -2245,7 +2305,7 @@ export const App: React.FC = () => {
                 onTuneAcarsPreset={(r) => void handleTuneAcarsPreset(r)}
                 onTuneIsmPreset={(f) => void handleTuneIsmPreset(f)}
                 onJumpToFreq={(f) => void handleSetTunedFrequency(f)}
-                onApplyEu868Preset={(p) => void handleApplyEu868Preset(p)}
+                onApplyLoraPreset={(p) => void handleApplyLoraPreset(p)}
                 onTuneAdsb1090={() => void handleTuneAdsb1090()}
                 onRunLoopback={handleRunLoopback}
                 onExportLastBurst={() => {
