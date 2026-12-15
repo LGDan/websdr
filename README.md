@@ -4,6 +4,8 @@
 
 A modular, browser-native Software Defined Radio (SDR) web application powered by **WebUSB**, **Dedicated Web Workers**, **WebGL2**, **WebAssembly**, and **Web Audio (`AudioWorklet`)**. Plug an **RTL-SDR Blog V3** (or compatible `RTL2832U` + `R820T/R820T2` dongle) straight into your browser with zero backend servers and zero host drivers required on macOS.
 
+Run it now, needs a chrome-based browser: [Access it here!](https://lgdan.github.io/websdr/)
+
 ## Beware!
 
 > [!WARNING]
