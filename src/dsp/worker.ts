@@ -7,6 +7,7 @@ let rnnoiseLoaded = false;
 
 let lastSpectrumPostMs = 0;
 let lastTelemetryPostMs = 0;
+let lastMonitorPostMs = 0;
 let lastRecStatusPostMs = 0;
 let currentRecPurpose: 'download' | 'analyze' = 'download';
 let lastDabStatusPostMs = 0;
@@ -90,6 +91,16 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
       break;
     }
 
+    case 'setMonitor': {
+      pipeline?.setMonitorState(msg.channels, msg.config, msg.viewStartNorm, msg.viewEndNorm);
+      break;
+    }
+
+    case 'resetMonitor': {
+      pipeline?.resetMonitor();
+      break;
+    }
+
     case 'startIqRecord': {
       if (!pipeline) return;
       currentRecPurpose = msg.purpose ?? 'download';
@@ -136,7 +147,19 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         rateWindowStartMs = now;
       }
 
-      const result = pipeline.processU8Chunk(u8, measuredSps);
+      const result = pipeline.processU8Chunk(u8, measuredSps, now);
+
+      if (result.monitorUpdate) {
+        const { evaluation, jumped } = result.monitorUpdate;
+        if (jumped || now - lastMonitorPostMs >= 100) {
+          lastMonitorPostMs = now;
+          postOutbound({
+            type: 'monitorUpdate',
+            evaluation,
+            jumped,
+          });
+        }
+      }
 
       if (result.spectrumDb && now - lastSpectrumPostMs >= SPECTRUM_MIN_INTERVAL_MS) {
         lastSpectrumPostMs = now;

@@ -37,7 +37,13 @@ import type {
   DemodulationMode,
   DenoiseEngine,
   DspTelemetry,
+  MonitorChannel,
+  MonitorConfig,
 } from '../types/sdr';
+import {
+  MonitorScannerEngine,
+  type MonitorEvaluation,
+} from '../sdr/monitorScanner';
 import { AudioAgc, SpectralDenoiser, SquelchGate } from './audioPost';
 import { ChannelDecimator } from './decimator';
 import { defaultDemodulatorRegistry, type DemodulatorRegistry } from './demodulators/registry';
@@ -45,7 +51,9 @@ import type { Demodulator } from './demodulators/types';
 import { WfmDemodulator } from './demodulators/wfm';
 import { ComplexFft } from './fft';
 import { BasebandIqRecorder, type IqRecordingPayload } from './iqRecorder';
+import { PreTriggerIqRingBuffer } from './iqRingBuffer';
 import { ComplexNco } from './nco';
+import type { WorkerMonitorJump } from './protocol';
 import { RnnoiseDenoiser, type RnnoiseStateLike } from './rnnoiseDenoiser';
 import {
   AdaptiveNotchFilter,
@@ -123,7 +131,20 @@ export interface DspProcessResult {
   pagerEvents: PagerRawEvent[];
   dabResult: DabPhyStepResult | null;
   completedRecording: IqRecordingPayload | null;
+  monitorUpdate: { evaluation: MonitorEvaluation; jumped?: WorkerMonitorJump } | null;
   telemetry: DspTelemetry;
+}
+
+interface VfoDecoderAccumulator {
+  burstCapture: IqBurstCapture | null;
+  ismBursts: IsmPulseBurst[];
+  tpmsBursts: TpmsRawBurst[];
+  aprsFrames: AprsRawFrame[];
+  dmrBursts: DmrRawBurst[];
+  tetraBursts: TetraRawBurst[];
+  mpt1327Frames: Mpt1327RawFrame[];
+  pagerEvents: PagerRawEvent[];
+  lrptPhy: (LrptPhyChunkResult & { freqHz: number }) | null;
 }
 
 /** Precomputed uint8 [0..255] -> float32 [-1..+1] lookup table. */
@@ -196,6 +217,25 @@ export class DspPipeline {
   private dabPhy = new DabMode1OfdmPhy();
   private iqRecorder = new BasebandIqRecorder();
 
+  // In-worker Auto-Monitor + 160 ms Pre-Trigger Raw IQ Ring Buffer ("time-machine" rewind)
+  private monitorEngine = new MonitorScannerEngine();
+  private monitorChannels: MonitorChannel[] = [];
+  private monitorConfig: MonitorConfig = {
+    enabled: false,
+    mode: 'channels',
+    thresholdDb: -55,
+    hangTimeMs: 1200,
+    syncModeAndBandwidth: true,
+    peakExcludeDc: true,
+    peakIgnoredFreqsHz: [],
+  };
+  private monitorViewStartNorm = 0;
+  private monitorViewEndNorm = 1;
+  private monitorSliceDb: Float32Array;
+  private monitorMaxDb: Float32Array;
+  private preTriggerRing: PreTriggerIqRingBuffer;
+  private replayF32 = new Float32Array(0);
+
   // Reusable scratch buffers to keep GC pressure near zero
   private f32Iq = new Float32Array(0);
   private shiftedIq = new Float32Array(0);
@@ -222,7 +262,10 @@ export class DspPipeline {
     this.fft = new ComplexFft(this.config.fftSize);
     this.rawSpectrumDb = new Float32Array(this.config.fftSize);
     this.smoothedSpectrumDb = new Float32Array(this.config.fftSize);
+    this.monitorSliceDb = new Float32Array(this.config.fftSize);
+    this.monitorMaxDb = new Float32Array(this.config.fftSize);
     this.fftRing = new Float32Array(this.config.fftSize * 2);
+    this.preTriggerRing = new PreTriggerIqRingBuffer(this.config.sampleRateHz, 160);
 
     this.demodulator = this.registry.create(this.config.mode);
     const targetDemodRate = this.demodulator.getPreferredInputRateHz(this.config.audioSampleRateHz);
@@ -262,9 +305,19 @@ export class DspPipeline {
       this.fft = new ComplexFft(this.config.fftSize);
       this.rawSpectrumDb = new Float32Array(this.config.fftSize);
       this.smoothedSpectrumDb = new Float32Array(this.config.fftSize);
+      this.monitorSliceDb = new Float32Array(this.config.fftSize);
+      this.monitorMaxDb = new Float32Array(this.config.fftSize);
       this.fftRing = new Float32Array(this.config.fftSize * 2);
       this.fftRingCount = 0;
       this.hasSmoothedSpectrum = false;
+    }
+
+    if (
+      this.config.sampleRateHz !== prev.sampleRateHz ||
+      this.config.centerFreqHz !== prev.centerFreqHz
+    ) {
+      this.preTriggerRing.configure(this.config.sampleRateHz);
+      this.preTriggerRing.clear();
     }
 
     const modeChanged = this.config.mode !== prev.mode;
@@ -468,6 +521,259 @@ export class DspPipeline {
     this.lrptDemod.reset();
     this.dabPhy.reset();
     this.iqRecorder.reset();
+    this.monitorEngine.reset();
+    this.preTriggerRing.clear();
+  }
+
+  public setMonitorState(
+    channels: MonitorChannel[],
+    config: MonitorConfig,
+    viewStartNorm: number,
+    viewEndNorm: number,
+  ): void {
+    this.monitorChannels = channels;
+    this.monitorConfig = config;
+    this.monitorViewStartNorm = viewStartNorm;
+    this.monitorViewEndNorm = viewEndNorm;
+    if (!config.enabled) {
+      this.preTriggerRing.clear();
+    }
+  }
+
+  public resetMonitor(): void {
+    this.monitorEngine.reset();
+  }
+
+  private hasAnyVfoProtocolDecoderEnabled(): boolean {
+    const c = this.config;
+    return Boolean(
+      c.loraDecoderEnabled ||
+        c.ismDecoderEnabled ||
+        c.tpmsDecoderEnabled ||
+        c.aprsDecoderEnabled ||
+        c.dmrDecoderEnabled ||
+        c.tetraDecoderEnabled ||
+        c.mpt1327DecoderEnabled ||
+        c.pagerDecoderEnabled ||
+        c.lrptDecoderEnabled,
+    );
+  }
+
+  private resetVfoProtocolDecoders(): void {
+    this.decoderNco.reset();
+    this.decoderDecimator.reset();
+    this.burstDetector.reset();
+    this.ismNco.reset();
+    this.ismDecimator.reset();
+    this.ismSlicer.reset();
+    this.tpmsNco.reset();
+    this.tpmsDecimator.reset();
+    this.tpmsScanner.reset();
+    this.aprsNco.reset();
+    this.aprsDecimator.reset();
+    this.aprsScanner.reset();
+    this.dmrNco.reset();
+    this.dmrDecimator.reset();
+    this.dmrScanner.reset();
+    this.tetraNco.reset();
+    this.tetraDecimator.reset();
+    this.tetraScanner.reset();
+    this.mpt1327Nco.reset();
+    this.mpt1327Decimator.reset();
+    this.mpt1327Scanner.reset();
+    this.pagerNco.reset();
+    this.pagerDecimator.reset();
+    this.pagerScanner.reset();
+    this.lrptNco.reset();
+    this.lrptDecimator.reset();
+    this.lrptDemod.reset();
+  }
+
+  /**
+   * Computes an unsmoothed max-hold FFT across up to 4 slices inside the current IQ chunk
+   * so short 2–15 ms digital bursts anywhere inside the chunk are caught immediately.
+   */
+  private computeMonitorMaxSpectrum(f32: Float32Array, numComplex: number): Float32Array {
+    const fftSize = this.fft.size;
+    if (numComplex < fftSize * 2) {
+      return this.rawSpectrumDb;
+    }
+    const numSlices = Math.min(4, Math.floor(numComplex / fftSize));
+    const stride = Math.floor((numComplex - fftSize) / Math.max(1, numSlices - 1));
+    const maxDb = this.monitorMaxDb;
+    const sliceDb = this.monitorSliceDb;
+    maxDb.fill(-Infinity);
+    for (let s = 0; s < numSlices; s++) {
+      const start = s * stride;
+      this.fft.computePowerSpectrumDb(f32, start, sliceDb);
+      for (let i = 0; i < fftSize; i++) {
+        if (sliceDb[i] > maxDb[i]) maxDb[i] = sliceDb[i];
+      }
+    }
+    return maxDb;
+  }
+
+  /** Runs all VFO-centered protocol decoders on `f32` (used for both pre-trigger rewind and live chunks). */
+  private runVfoProtocolDecoders(
+    f32: Float32Array,
+    numComplex: number,
+    acc: VfoDecoderAccumulator,
+  ): void {
+    const tunedHz = this.config.centerFreqHz + this.config.vfoOffsetHz;
+    if (this.decoderShiftedIq.length < numComplex * 2) {
+      this.decoderShiftedIq = new Float32Array(numComplex * 2);
+      this.decoderBasebandIq = new Float32Array(numComplex * 2);
+    }
+
+    if (this.config.loraDecoderEnabled) {
+      this.decoderNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const decCount = this.decoderDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (decCount > 0) {
+        const cap = this.burstDetector.feed(
+          this.decoderBasebandIq,
+          decCount,
+          this.config.centerFreqHz,
+          tunedHz,
+        );
+        if (cap) acc.burstCapture = cap;
+      }
+    }
+
+    if (this.config.ismDecoderEnabled) {
+      this.ismNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const ismCount = this.ismDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (ismCount > 0) {
+        const rx = this.ismSlicer.processBasebandIq(this.decoderBasebandIq, ismCount, tunedHz);
+        for (const b of rx) acc.ismBursts.push(b);
+      }
+    }
+
+    if (this.config.dmrDecoderEnabled) {
+      this.dmrNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const dmrCount = this.dmrDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (dmrCount > 0) {
+        const rx = this.dmrScanner.processBasebandIq(this.decoderBasebandIq, dmrCount, tunedHz);
+        for (const b of rx) acc.dmrBursts.push(b);
+      }
+    }
+
+    if (this.config.tetraDecoderEnabled) {
+      this.tetraNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const tetraCount = this.tetraDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (tetraCount > 0) {
+        const rx = this.tetraScanner.processBasebandIq(this.decoderBasebandIq, tetraCount, tunedHz);
+        for (const b of rx) acc.tetraBursts.push(b);
+      }
+    }
+
+    if (this.config.mpt1327DecoderEnabled) {
+      this.mpt1327Nco.mix(f32, numComplex, this.decoderShiftedIq);
+      const mptCount = this.mpt1327Decimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (mptCount > 0) {
+        const rx = this.mpt1327Scanner.processBasebandIq(this.decoderBasebandIq, mptCount, tunedHz);
+        for (const f of rx) acc.mpt1327Frames.push(f);
+      }
+    }
+
+    if (this.config.aprsDecoderEnabled) {
+      this.aprsNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const aprsCount = this.aprsDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (aprsCount > 0) {
+        const rx = this.aprsScanner.processBasebandIq(this.decoderBasebandIq, aprsCount, tunedHz);
+        for (const f of rx) acc.aprsFrames.push(f);
+      }
+    }
+
+    if (this.config.tpmsDecoderEnabled) {
+      this.tpmsNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const tpmsCount = this.tpmsDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (tpmsCount > 0) {
+        const rx = this.tpmsScanner.processBasebandIq(this.decoderBasebandIq, tpmsCount, tunedHz);
+        for (const b of rx) acc.tpmsBursts.push(b);
+      }
+    }
+
+    if (this.config.pagerDecoderEnabled) {
+      this.pagerNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const pagerCount = this.pagerDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (pagerCount > 0) {
+        const rx = this.pagerScanner.processBasebandIq(this.decoderBasebandIq, pagerCount, tunedHz);
+        for (const e of rx) acc.pagerEvents.push(e);
+      }
+    }
+
+    if (this.config.lrptDecoderEnabled) {
+      this.lrptNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const lrptCount = this.lrptDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (lrptCount > 0) {
+        const res = this.lrptDemod.processBasebandIq(this.decoderBasebandIq, lrptCount);
+        acc.lrptPhy = { ...res, freqHz: tunedHz };
+      }
+    }
+  }
+
+  /** Replays up to 150 ms of buffered pre-trigger raw IQ through VFO decoders after a monitor jump. */
+  private replayPreTriggerIq(acc: VfoDecoderAccumulator): number {
+    const raw = this.preTriggerRing.extractLatest(150);
+    const totalComplex = raw.byteLength >>> 1;
+    if (totalComplex === 0) return 0;
+
+    const sliceComplex = 16_384;
+    if (this.replayF32.length < sliceComplex * 2) {
+      this.replayF32 = new Float32Array(sliceComplex * 2);
+    }
+    const dcI = this.config.dcRemoval ? this.dcI : 0;
+    const dcQ = this.config.dcRemoval ? this.dcQ : 0;
+
+    for (let off = 0; off < totalComplex; off += sliceComplex) {
+      const cnt = Math.min(sliceComplex, totalComplex - off);
+      const f32 = this.replayF32;
+      const byteBase = off * 2;
+      for (let n = 0; n < cnt; n++) {
+        const idx = n * 2;
+        f32[idx] = U8_TO_F32_LUT[raw[byteBase + idx]] - dcI;
+        f32[idx + 1] = U8_TO_F32_LUT[raw[byteBase + idx + 1]] - dcQ;
+      }
+      this.runVfoProtocolDecoders(f32, cnt, acc);
+    }
+
+    return Number(((totalComplex / this.config.sampleRateHz) * 1000).toFixed(1));
   }
 
   startIqRecording(maxDurationSec = 5): void {
@@ -624,7 +930,7 @@ export class DspPipeline {
   /**
    * Processes one chunk of raw interleaved uint8 I/Q bytes from an IQSource.
    */
-  processU8Chunk(rawU8Iq: Uint8Array, samplesPerSecond = 0): DspProcessResult {
+  processU8Chunk(rawU8Iq: Uint8Array, samplesPerSecond = 0, nowMs = Date.now()): DspProcessResult {
     const numComplex = rawU8Iq.byteLength >> 1;
     if (numComplex === 0) {
       return {
@@ -646,6 +952,7 @@ export class DspPipeline {
         pagerEvents: [],
         dabResult: null,
         completedRecording: null,
+        monitorUpdate: null,
         telemetry: this.buildTelemetry(samplesPerSecond),
       };
     }
@@ -682,6 +989,93 @@ export class DspPipeline {
 
     // 2. Spectrum / Waterfall FFT Branch (always active while streaming)
     const spectrumDb = this.computeSpectrum(f32, numComplex);
+
+    // 2b. In-Worker Auto-Monitor (runs BEFORE VFO Audio & Decoders -> zero Main Thread round-trip!)
+    //     When a new channel or peak triggers, re-tune synchronously and replay up to 150 ms of
+    //     buffered pre-trigger raw IQ into active VFO decoders so bursts are caught from sample 0!
+    const vfoAcc: VfoDecoderAccumulator = {
+      burstCapture: null,
+      ismBursts: [],
+      tpmsBursts: [],
+      aprsFrames: [],
+      dmrBursts: [],
+      tetraBursts: [],
+      mpt1327Frames: [],
+      pagerEvents: [],
+      lrptPhy: null,
+    };
+    let monitorUpdate: { evaluation: MonitorEvaluation; jumped?: WorkerMonitorJump } | null = null;
+    const monitorActive =
+      this.monitorChannels.length > 0 || this.monitorConfig.mode === 'peak';
+    if (spectrumDb && monitorActive) {
+      const monitorBins = this.monitorConfig.enabled
+        ? this.computeMonitorMaxSpectrum(f32, numComplex)
+        : this.rawSpectrumDb;
+      const evalRes = this.monitorEngine.evaluate(
+        monitorBins,
+        this.config.centerFreqHz,
+        this.config.sampleRateHz,
+        nowMs,
+        this.monitorChannels,
+        this.monitorConfig,
+        {
+          viewStartNorm: this.monitorViewStartNorm,
+          viewEndNorm: this.monitorViewEndNorm,
+          vfoBandwidthHz: this.config.bandwidthHz,
+        },
+      );
+
+      let jumped: WorkerMonitorJump | undefined;
+      if (evalRes.jumpToChannel) {
+        const target = evalRes.jumpToChannel;
+        const maxOff = Math.round(this.config.sampleRateHz * 0.48);
+        const nextOffset = Math.max(
+          -maxOff,
+          Math.min(maxOff, Math.round(target.freqHz - this.config.centerFreqHz)),
+        );
+        const nextMode = this.monitorConfig.syncModeAndBandwidth ? target.mode : this.config.mode;
+        const nextBw = this.monitorConfig.syncModeAndBandwidth
+          ? target.bandwidthHz
+          : this.config.bandwidthHz;
+        const modeChanged = nextMode !== this.config.mode;
+        this.config.vfoOffsetHz = nextOffset;
+        this.config.mode = nextMode;
+        this.config.bandwidthHz = nextBw;
+        if (modeChanged) {
+          this.demodulator = this.registry.create(nextMode);
+          this.audioAgc.reset();
+          this.denoiser.resetNoiseProfile();
+        }
+        this.reconfigureChannelizer();
+        this.reconfigureDecoderTap();
+        this.resetVfoProtocolDecoders();
+        const replayedMs = this.hasAnyVfoProtocolDecoderEnabled()
+          ? this.replayPreTriggerIq(vfoAcc)
+          : 0;
+        jumped = { vfoOffsetHz: nextOffset, mode: nextMode, bandwidthHz: nextBw, replayedMs };
+      } else if (evalRes.jumpToFreqHz !== null) {
+        const maxOff = Math.round(this.config.sampleRateHz * 0.48);
+        const nextOffset = Math.max(
+          -maxOff,
+          Math.min(maxOff, Math.round(evalRes.jumpToFreqHz - this.config.centerFreqHz)),
+        );
+        this.config.vfoOffsetHz = nextOffset;
+        this.reconfigureChannelizer();
+        this.reconfigureDecoderTap();
+        this.resetVfoProtocolDecoders();
+        const replayedMs = this.hasAnyVfoProtocolDecoderEnabled()
+          ? this.replayPreTriggerIq(vfoAcc)
+          : 0;
+        jumped = {
+          vfoOffsetHz: nextOffset,
+          mode: this.config.mode,
+          bandwidthHz: this.config.bandwidthHz,
+          replayedMs,
+        };
+      }
+
+      monitorUpdate = { evaluation: evalRes, jumped };
+    }
 
     // 3. VFO Channelizer + Demodulator + Voice Clarity + Audio Post-Processing Branch
     let audioSamples: Float32Array | null = null;
@@ -771,251 +1165,58 @@ export class DspPipeline {
       this.squelchOpen = false;
     }
 
-    // 4. Dedicated Digital Protocol Burst Tap (LoRa 868 MHz — independent of audio playback)
-    let burstCapture: IqBurstCapture | null = null;
-    if (this.config.loraDecoderEnabled) {
-      if (this.decoderShiftedIq.length < numComplex * 2) {
-        this.decoderShiftedIq = new Float32Array(numComplex * 2);
-        this.decoderBasebandIq = new Float32Array(numComplex * 2);
-      }
-      this.decoderNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const decCount = this.decoderDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (decCount > 0) {
-        burstCapture = this.burstDetector.feed(
-          this.decoderBasebandIq,
-          decCount,
-          this.config.centerFreqHz,
-          this.config.centerFreqHz + this.config.vfoOffsetHz,
-        );
-      }
+    // 4. VFO-Centered Protocol Decoders (LoRa, ISM, DMR, TETRA, MPT-1327, APRS, TPMS, Pager, LRPT)
+    //    Runs on the live chunk (already tuned to any Monitor jump, after any pre-trigger rewind!)
+    if (this.hasAnyVfoProtocolDecoderEnabled()) {
+      this.runVfoProtocolDecoders(f32, numComplex, vfoAcc);
     }
 
-    // 5. Real-time 1090 MHz ADS-B / Mode S PPM Scanner (runs directly on raw uint8 IQ LUT)
+    // 5. Wideband / Multi-Channel PHYs (independent of single VFO position)
     const adsbFrames = this.config.adsbDecoderEnabled
       ? this.adsbScanner.processU8Iq(rawU8Iq)
       : [];
-
-    // 6. Multi-channel VHF ACARS 2400 bps AM-MSK Scanner
     const acarsFrames = this.config.acarsDecoderEnabled
       ? this.acarsScanner.processF32Iq(f32, numComplex)
       : [];
-
-    // 6b. Multi-channel VHF VDL Mode 2 31.5 kbps D8PSK Scanner
     const vdl2Frames = this.config.vdl2DecoderEnabled
       ? this.vdl2Scanner.processIq(f32, numComplex)
       : [];
     const vdl2ActiveChannelsHz = this.config.vdl2DecoderEnabled
       ? this.vdl2Scanner.getActiveChannelsHz()
       : [];
-
-    // 7. 433/868 MHz ISM OOK Pulse Slicer (~256 kSPS, 120 kHz passband)
-    let ismBursts: IsmPulseBurst[] = [];
-    if (this.config.ismDecoderEnabled) {
-      if (this.decoderShiftedIq.length < numComplex * 2) {
-        this.decoderShiftedIq = new Float32Array(numComplex * 2);
-        this.decoderBasebandIq = new Float32Array(numComplex * 2);
-      }
-      this.ismNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const ismCount = this.ismDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (ismCount > 0) {
-        ismBursts = this.ismSlicer.processBasebandIq(
-          this.decoderBasebandIq,
-          ismCount,
-          this.config.centerFreqHz + this.config.vfoOffsetHz,
-        );
-      }
-    }
-
-    // 8. DMR 4-FSK 4800 sym/s (9600 bps) 12.5 kHz VFO channel scanner
-    let dmrBursts: DmrRawBurst[] = [];
-    if (this.config.dmrDecoderEnabled) {
-      if (this.decoderShiftedIq.length < numComplex * 2) {
-        this.decoderShiftedIq = new Float32Array(numComplex * 2);
-        this.decoderBasebandIq = new Float32Array(numComplex * 2);
-      }
-      this.dmrNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const dmrCount = this.dmrDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (dmrCount > 0) {
-        dmrBursts = this.dmrScanner.processBasebandIq(
-          this.decoderBasebandIq,
-          dmrCount,
-          this.config.centerFreqHz + this.config.vfoOffsetHz,
-        );
-      }
-    }
-
-    // 8b. TETRA (18 ksps pi/4-DQPSK) VFO scanner
-    let tetraBursts: TetraRawBurst[] = [];
-    if (this.config.tetraDecoderEnabled) {
-      if (this.decoderShiftedIq.length < numComplex * 2) {
-        this.decoderShiftedIq = new Float32Array(numComplex * 2);
-        this.decoderBasebandIq = new Float32Array(numComplex * 2);
-      }
-      this.tetraNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const tetraCount = this.tetraDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (tetraCount > 0) {
-        tetraBursts = this.tetraScanner.processBasebandIq(
-          this.decoderBasebandIq,
-          tetraCount,
-          this.config.centerFreqHz + this.config.vfoOffsetHz,
-        );
-      }
-    }
-
-    // 8c. MPT-1327 (1200 bps FFSK analog trunking control channel) VFO scanner
-    let mpt1327Frames: Mpt1327RawFrame[] = [];
-    if (this.config.mpt1327DecoderEnabled) {
-      if (this.decoderShiftedIq.length < numComplex * 2) {
-        this.decoderShiftedIq = new Float32Array(numComplex * 2);
-        this.decoderBasebandIq = new Float32Array(numComplex * 2);
-      }
-      this.mpt1327Nco.mix(f32, numComplex, this.decoderShiftedIq);
-      const mptCount = this.mpt1327Decimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (mptCount > 0) {
-        mpt1327Frames = this.mpt1327Scanner.processBasebandIq(
-          this.decoderBasebandIq,
-          mptCount,
-          this.config.centerFreqHz + this.config.vfoOffsetHz,
-        );
-      }
-    }
-
-    // 8d. APRS (1200 bps Bell 202 AFSK / AX.25) VFO scanner
-    let aprsFrames: AprsRawFrame[] = [];
-    if (this.config.aprsDecoderEnabled) {
-      if (this.decoderShiftedIq.length < numComplex * 2) {
-        this.decoderShiftedIq = new Float32Array(numComplex * 2);
-        this.decoderBasebandIq = new Float32Array(numComplex * 2);
-      }
-      this.aprsNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const aprsCount = this.aprsDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (aprsCount > 0) {
-        aprsFrames = this.aprsScanner.processBasebandIq(
-          this.decoderBasebandIq,
-          aprsCount,
-          this.config.centerFreqHz + this.config.vfoOffsetHz,
-        );
-      }
-    }
-
-    // 8e. TPMS (433.92 / 315 MHz FSK + OOK Manchester tire sensor burst detector)
-    let tpmsBursts: TpmsRawBurst[] = [];
-    if (this.config.tpmsDecoderEnabled) {
-      if (this.decoderShiftedIq.length < numComplex * 2) {
-        this.decoderShiftedIq = new Float32Array(numComplex * 2);
-        this.decoderBasebandIq = new Float32Array(numComplex * 2);
-      }
-      this.tpmsNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const tpmsCount = this.tpmsDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (tpmsCount > 0) {
-        tpmsBursts = this.tpmsScanner.processBasebandIq(
-          this.decoderBasebandIq,
-          tpmsCount,
-          this.config.centerFreqHz + this.config.vfoOffsetHz,
-        );
-      }
-    }
-
-    // 9. Pager (POCSAG 512/1200/2400 + Motorola FLEX 1600/3200/6400) VFO scanner
-    let pagerEvents: PagerRawEvent[] = [];
-    if (this.config.pagerDecoderEnabled) {
-      if (this.decoderShiftedIq.length < numComplex * 2) {
-        this.decoderShiftedIq = new Float32Array(numComplex * 2);
-        this.decoderBasebandIq = new Float32Array(numComplex * 2);
-      }
-      this.pagerNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const pagerCount = this.pagerDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (pagerCount > 0) {
-        pagerEvents = this.pagerScanner.processBasebandIq(
-          this.decoderBasebandIq,
-          pagerCount,
-          this.config.centerFreqHz + this.config.vfoOffsetHz,
-        );
-      }
-    }
-
-    // 10. DAB Mode I OFDM PHY (runs natively at 2.048 MSPS)
     const dabResult =
       this.config.dabDecoderEnabled && Math.abs(this.config.sampleRateHz - 2_048_000) <= 50_000
         ? this.dabPhy.processU8Iq(rawU8Iq, this.config.centerFreqHz)
         : null;
 
-    // 11. Meteor-M2-4 LRPT 72 ksps OQPSK / QPSK PHY
-    let lrptPhy: (LrptPhyChunkResult & { freqHz: number }) | null = null;
-    if (this.config.lrptDecoderEnabled) {
-      if (this.decoderShiftedIq.length < numComplex * 2) {
-        this.decoderShiftedIq = new Float32Array(numComplex * 2);
-        this.decoderBasebandIq = new Float32Array(numComplex * 2);
-      }
-      this.lrptNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const lrptCount = this.lrptDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (lrptCount > 0) {
-        const res = this.lrptDemod.processBasebandIq(this.decoderBasebandIq, lrptCount);
-        lrptPhy = {
-          ...res,
-          freqHz: this.config.centerFreqHz + this.config.vfoOffsetHz,
-        };
-      }
+    // 6. Maintain 160 ms rolling pre-trigger raw IQ buffer when Monitor + VFO decoder are active
+    if (this.monitorConfig.enabled && this.hasAnyVfoProtocolDecoderEnabled()) {
+      this.preTriggerRing.push(rawU8Iq);
     }
 
-    // 12. Optional on-demand VFO Baseband I/Q WAV recorder
+    // 7. Optional on-demand VFO Baseband I/Q WAV recorder
     const completedRecording = this.iqRecorder.feed(f32, numComplex);
 
     return {
       spectrumDb,
       audioSamples,
       sstvAudio,
-      lrptPhy,
-      burstCapture,
+      lrptPhy: vfoAcc.lrptPhy,
+      burstCapture: vfoAcc.burstCapture,
       adsbFrames,
       acarsFrames,
       vdl2Frames,
       vdl2ActiveChannelsHz,
-      aprsFrames,
-      tpmsBursts,
-      ismBursts,
-      dmrBursts,
-      tetraBursts,
-      mpt1327Frames,
-      pagerEvents,
+      aprsFrames: vfoAcc.aprsFrames,
+      tpmsBursts: vfoAcc.tpmsBursts,
+      ismBursts: vfoAcc.ismBursts,
+      dmrBursts: vfoAcc.dmrBursts,
+      tetraBursts: vfoAcc.tetraBursts,
+      mpt1327Frames: vfoAcc.mpt1327Frames,
+      pagerEvents: vfoAcc.pagerEvents,
       dabResult,
       completedRecording,
+      monitorUpdate,
       telemetry: this.buildTelemetry(samplesPerSecond),
     };
   }

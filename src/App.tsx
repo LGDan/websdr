@@ -85,7 +85,6 @@ import {
 import type { IQSource } from './sdr/iqSource';
 import {
   computeVisibleSpanNorm,
-  MonitorScannerEngine,
   type MonitorChannelReading,
   type MonitorPeakReading,
 } from './sdr/monitorScanner';
@@ -389,6 +388,7 @@ export const App: React.FC = () => {
   const [activeMonitorId, setActiveMonitorId] = useState<string | null>(null);
   const [activeMonitorPeak, setActiveMonitorPeak] = useState<MonitorPeakReading | null>(null);
   const [strongestVisiblePeak, setStrongestVisiblePeak] = useState<MonitorPeakReading | null>(null);
+  const [lastMonitorReplayedMs, setLastMonitorReplayedMs] = useState<number>(0);
   const [pinMode, setPinMode] = useState(false);
 
   // Saved Favourites state
@@ -462,9 +462,7 @@ export const App: React.FC = () => {
   const toneEngineRef = useRef<AlignmentToneEngine | null>(null);
   const tunerTrackerRef = useRef(new AntennaPeakingTracker());
   const lastHistoryPushMsRef = useRef(0);
-  const scannerRef = useRef(new MonitorScannerEngine());
   const savedBurstsRef = useRef<Map<string, IqBurstCapture>>(new Map());
-  const lastMonitorUiMsRef = useRef(0);
   const latestSpectrumRef = useRef<Float32Array | null>(null);
   const spectrumVersionRef = useRef<number>(0);
   const panTuneBusyRef = useRef(false);
@@ -919,79 +917,23 @@ export const App: React.FC = () => {
       if (msg.type === 'spectrum') {
         latestSpectrumRef.current = msg.bins;
         spectrumVersionRef.current++;
-
-        const channels = monitorChannelsRef.current;
-        const mCfg = monitorConfigRef.current;
-        if (channels.length > 0 || mCfg.mode === 'peak') {
-          const r = radioRef.current;
-          const d = displayRef.current;
-          const now = performance.now();
-          const { viewStartNorm, viewEndNorm } = computeVisibleSpanNorm(d.zoom, d.panNormalized);
-          const evalRes = scannerRef.current.evaluate(
-            msg.bins,
-            r.centerFreqHz,
-            msg.sampleRateHz,
-            now,
-            channels,
-            mCfg,
-            {
-              viewStartNorm,
-              viewEndNorm,
-              vfoBandwidthHz: r.bandwidthHz,
-            },
-          );
-
-          if (evalRes.jumpToChannel) {
-            const target = evalRes.jumpToChannel;
-            const nextOffset = Math.round(target.freqHz - r.centerFreqHz);
-            const nextMode = mCfg.syncModeAndBandwidth ? target.mode : r.mode;
-            const nextBw = mCfg.syncModeAndBandwidth ? target.bandwidthHz : r.bandwidthHz;
-
-            setRadio((prev) => ({
-              ...prev,
-              vfoOffsetHz: nextOffset,
-              mode: nextMode,
-              bandwidthHz: nextBw,
-            }));
-            worker.postMessage({
-              type: 'config',
-              partial: {
-                vfoOffsetHz: nextOffset,
-                mode: nextMode,
-                bandwidthHz: nextBw,
-              },
-            } satisfies DspWorkerInbound);
-            setActiveMonitorId(evalRes.activeChannelId);
-            setActiveMonitorPeak(evalRes.activePeak);
-            setStrongestVisiblePeak(evalRes.strongestVisiblePeak);
-            setMonitorReadings(evalRes.readings);
-            lastMonitorUiMsRef.current = now;
-          } else if (evalRes.jumpToFreqHz !== null) {
-            const maxOff = Math.round(msg.sampleRateHz * 0.48);
-            const nextOffset = Math.max(
-              -maxOff,
-              Math.min(maxOff, Math.round(evalRes.jumpToFreqHz - r.centerFreqHz)),
-            );
-            setRadio((prev) => ({
-              ...prev,
-              vfoOffsetHz: nextOffset,
-            }));
-            worker.postMessage({
-              type: 'config',
-              partial: { vfoOffsetHz: nextOffset },
-            } satisfies DspWorkerInbound);
-            setActiveMonitorId(null);
-            setActiveMonitorPeak(evalRes.activePeak);
-            setStrongestVisiblePeak(evalRes.strongestVisiblePeak);
-            lastMonitorUiMsRef.current = now;
-          } else if (now - lastMonitorUiMsRef.current >= 100) {
-            lastMonitorUiMsRef.current = now;
-            setActiveMonitorId(evalRes.activeChannelId);
-            setActiveMonitorPeak(evalRes.activePeak);
-            setStrongestVisiblePeak(evalRes.strongestVisiblePeak);
-            setMonitorReadings(evalRes.readings);
+      } else if (msg.type === 'monitorUpdate') {
+        const { evaluation, jumped } = msg;
+        if (jumped) {
+          setRadio((prev) => ({
+            ...prev,
+            vfoOffsetHz: jumped.vfoOffsetHz,
+            mode: jumped.mode,
+            bandwidthHz: jumped.bandwidthHz,
+          }));
+          if (jumped.replayedMs > 0) {
+            setLastMonitorReplayedMs(jumped.replayedMs);
           }
         }
+        setActiveMonitorId(evaluation.activeChannelId);
+        setActiveMonitorPeak(evaluation.activePeak);
+        setStrongestVisiblePeak(evaluation.strongestVisiblePeak);
+        setMonitorReadings(evaluation.readings);
       } else if (msg.type === 'audio') {
         if (radioRef.current.demodPlaying) {
           audio.pushSamples(msg.samples);
@@ -1217,6 +1159,19 @@ export const App: React.FC = () => {
       },
     } satisfies DspWorkerInbound);
 
+    // Seed in-worker Auto-Monitor state right after worker init
+    const initVis = computeVisibleSpanNorm(
+      displayRef.current.zoom,
+      displayRef.current.panNormalized,
+    );
+    worker.postMessage({
+      type: 'setMonitor',
+      channels: monitorChannelsRef.current,
+      config: monitorConfigRef.current,
+      viewStartNorm: initVis.viewStartNorm,
+      viewEndNorm: initVis.viewEndNorm,
+    } satisfies DspWorkerInbound);
+
     return () => {
       void sourceRef.current?.close();
       sourceRef.current = null;
@@ -1230,6 +1185,21 @@ export const App: React.FC = () => {
       toneEngineRef.current = null;
     };
   }, []);
+
+  // Keep in-worker Auto-Monitor synced with channels, settings, and zoomed visible span
+  useEffect(() => {
+    const { viewStartNorm, viewEndNorm } = computeVisibleSpanNorm(
+      display.zoom,
+      display.panNormalized,
+    );
+    postToWorker({
+      type: 'setMonitor',
+      channels: monitorChannels,
+      config: monitorConfig,
+      viewStartNorm,
+      viewEndNorm,
+    });
+  }, [monitorChannels, monitorConfig, display.zoom, display.panNormalized, postToWorker]);
 
   const disconnectCurrent = useCallback(async () => {
     const src = sourceRef.current;
@@ -2076,7 +2046,7 @@ export const App: React.FC = () => {
       });
 
       if (fav.monitor) {
-        scannerRef.current.reset();
+        postToWorker({ type: 'resetMonitor' });
         setActiveMonitorId(null);
         setMonitorReadings({});
         setMonitorChannels(fav.monitor.channels.map((c) => ({ ...c })));
@@ -2117,17 +2087,20 @@ export const App: React.FC = () => {
     handleAddMonitorAtFreq(r.centerFreqHz + r.vfoOffsetHz);
   }, [handleAddMonitorAtFreq]);
 
-  const handleUpdateMonitorConfig = useCallback((partial: Partial<MonitorConfig>) => {
-    setMonitorConfig((prev) => {
-      const next = { ...prev, ...partial };
-      if (!next.enabled || (partial.mode && partial.mode !== prev.mode)) {
-        scannerRef.current.reset();
-        setActiveMonitorId(null);
-        setActiveMonitorPeak(null);
-      }
-      return next;
-    });
-  }, []);
+  const handleUpdateMonitorConfig = useCallback(
+    (partial: Partial<MonitorConfig>) => {
+      setMonitorConfig((prev) => {
+        const next = { ...prev, ...partial };
+        if (!next.enabled || (partial.mode && partial.mode !== prev.mode)) {
+          postToWorker({ type: 'resetMonitor' });
+          setActiveMonitorId(null);
+          setActiveMonitorPeak(null);
+        }
+        return next;
+      });
+    },
+    [postToWorker],
+  );
 
   const handleSkipMonitorPeak = useCallback((freqHz: number) => {
     const rounded = Math.round(freqHz / 100) * 100;
@@ -2227,9 +2200,9 @@ export const App: React.FC = () => {
     setMonitorChannels([]);
     setMonitorReadings({});
     setActiveMonitorId(null);
-    scannerRef.current.reset();
+    postToWorker({ type: 'resetMonitor' });
     setMonitorConfig((prev) => ({ ...prev, enabled: false }));
-  }, []);
+  }, [postToWorker]);
 
   // ---------------------------------------------------------------------------
   // LoRa Protocol Decoder Handlers
@@ -3946,6 +3919,7 @@ export const App: React.FC = () => {
                   activeChannelId={activeMonitorId}
                   activePeak={activeMonitorPeak}
                   strongestVisiblePeak={strongestVisiblePeak}
+                  lastReplayedMs={lastMonitorReplayedMs}
                   visibleRangeHz={visibleRangeHz}
                   pinMode={pinMode}
                   onUpdateConfig={handleUpdateMonitorConfig}

@@ -14,14 +14,36 @@ import type {
   TpmsRawBurst,
   Vdl2RawFrame,
 } from '../decoders/types';
-import type { DspTelemetry, RnnoiseStatus } from '../types/sdr';
+import type {
+  DemodulationMode,
+  DspTelemetry,
+  MonitorChannel,
+  MonitorConfig,
+  RnnoiseStatus,
+} from '../types/sdr';
+import type { MonitorEvaluation } from '../sdr/monitorScanner';
 import type { IqRecordingPayload } from './iqRecorder';
 import type { DspPipelineConfig } from './pipeline';
+
+export interface WorkerMonitorJump {
+  vfoOffsetHz: number;
+  mode: DemodulationMode;
+  bandwidthHz: number;
+  replayedMs: number;
+}
 
 export type DspWorkerInbound =
   | { type: 'init'; config: DspPipelineConfig }
   | { type: 'config'; partial: Partial<DspPipelineConfig> }
   | { type: 'iq'; buffer: ArrayBuffer }
+  | {
+      type: 'setMonitor';
+      channels: MonitorChannel[];
+      config: MonitorConfig;
+      viewStartNorm: number;
+      viewEndNorm: number;
+    }
+  | { type: 'resetMonitor' }
   | { type: 'startIqRecord'; maxDurationSec?: number; purpose?: 'download' | 'analyze' }
   | { type: 'stopIqRecord' }
   | { type: 'resetNoiseProfile' }
@@ -71,4 +93,5 @@ export type DspWorkerOutbound =
     }
   | { type: 'iqRecordingReady'; recording: IqRecordingPayload; purpose: 'download' | 'analyze' }
   | { type: 'telemetry'; telemetry: DspTelemetry }
+  | { type: 'monitorUpdate'; evaluation: MonitorEvaluation; jumped?: WorkerMonitorJump }
   | { type: 'rnnoiseStatus'; status: RnnoiseStatus; error?: string };

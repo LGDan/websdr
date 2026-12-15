@@ -9,6 +9,7 @@ interface MonitorPanelProps {
   activeChannelId: string | null;
   activePeak: MonitorPeakReading | null;
   strongestVisiblePeak: MonitorPeakReading | null;
+  lastReplayedMs?: number;
   visibleRangeHz: { minHz: number; maxHz: number };
   pinMode: boolean;
   onUpdateConfig: (partial: Partial<MonitorConfig>) => void;
@@ -33,6 +34,7 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
   activeChannelId,
   activePeak,
   strongestVisiblePeak,
+  lastReplayedMs = 0,
   visibleRangeHz,
   pinMode,
   onUpdateConfig,
@@ -377,6 +379,17 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
           )}
         </>
       )}
+
+      <div className="toggle-row" style={{ marginTop: 4 }}>
+        <span className="device-meta">
+          In-Worker DSP · 150 ms Pre-Trigger Rewind
+        </span>
+        {lastReplayedMs > 0 && (
+          <span className="mono device-meta" title="Pre-trigger IQ replayed on last jump">
+            last +{Math.round(lastReplayedMs)} ms
+          </span>
+        )}
+      </div>
     </section>
   );
 };

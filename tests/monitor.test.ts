@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AprsSessionTracker,
+  buildSyntheticAx25AprsFrame,
+} from '../src/decoders/aprs/aprsDissector';
+import { modulateAprsPacketIq } from '../src/decoders/aprs/aprsPhy';
+import { PreTriggerIqRingBuffer } from '../src/dsp/iqRingBuffer';
+import { DspPipeline, type DspPipelineConfig } from '../src/dsp/pipeline';
+import {
   computeVisibleSpanNorm,
   findHighestVisiblePeak,
   measureChannelPowerDb,
@@ -188,5 +195,145 @@ describe('MonitorScannerEngine', () => {
     const preempt = scanner.evaluate(strongerBins, centerFreq, fs, 360, [], skipCfg, ctx);
     expect(preempt.jumpToFreqHz).not.toBeNull();
     expect(Math.abs(preempt.jumpToFreqHz! - 119_150_000)).toBeLessThanOrEqual(1_000);
+  });
+});
+
+describe('In-Worker Auto-Monitor & Pre-Trigger IQ Ring Buffer (Option A)', () => {
+  it('PreTriggerIqRingBuffer preserves chronological order across wrap-around', () => {
+    const ring = new PreTriggerIqRingBuffer(100_000, 50); // capacity = 10,000 bytes (50 ms)
+    const c1 = Uint8Array.from({ length: 6_000 }, (_, i) => i & 0xff);
+    const c2 = Uint8Array.from({ length: 6_000 }, (_, i) => (i + 100) & 0xff);
+    ring.push(c1);
+    ring.push(c2); // wraps around!
+
+    const out = ring.extractLatest(50);
+    expect(out.length).toBe(10_000);
+    // First 4,000 bytes must be tail of c1 (c1[2000..5999]), last 6,000 bytes must be all of c2
+    expect(out[0]).toBe(c1[2000]);
+    expect(out[3999]).toBe(c1[5999]);
+    expect(out[4000]).toBe(c2[0]);
+    expect(out[9999]).toBe(c2[5999]);
+  });
+
+  it('auto-jumps synchronously in DspPipeline and decodes an offset APRS burst from sample 0 via pre-trigger rewind', () => {
+    const fs = 1_024_000;
+    const centerHz = 144_700_000;
+    const targetFreqHz = 144_800_000; // +100 kHz offset from center
+
+    const cfg: DspPipelineConfig = {
+      centerFreqHz: centerHz,
+      sampleRateHz: fs,
+      audioSampleRateHz: 48_000,
+      fftSize: 2048,
+      fftSmoothing: 0.7,
+      dcRemoval: true,
+      vfoOffsetHz: -200_000, // Initially parked FAR AWAY on 144.500 MHz!
+      mode: 'NFM',
+      bandwidthHz: 12_500,
+      demodPlaying: false,
+      squelchEnabled: false,
+      squelchDb: -80,
+      audioAgc: 'medium',
+      clarityBypass: true,
+      noiseBlankerEnabled: false,
+      noiseBlankerThreshold: 10,
+      autoNotchEnabled: false,
+      voiceEqEnabled: false,
+      voiceEqPresenceDb: 0,
+      denoiseEngine: 'off',
+      denoiseStrength: 0,
+      denoiseMix: 0,
+      loraDecoderEnabled: false,
+      loraBandwidthHz: 125_000,
+      loraBurstThresholdDb: 8,
+      adsbDecoderEnabled: false,
+      adsbIncludeDf11: false,
+      adsbMinSnrDb: 4,
+      aprsDecoderEnabled: true,
+    };
+
+    const pipeline = new DspPipeline(cfg);
+    const aprsCh: MonitorChannel = {
+      id: 'aprs-eu',
+      label: 'APRS',
+      freqHz: targetFreqHz,
+      mode: 'NFM',
+      bandwidthHz: 12_500,
+      enabled: true,
+    };
+    pipeline.setMonitorState(
+      [aprsCh],
+      {
+        enabled: true,
+        mode: 'channels',
+        thresholdDb: -55,
+        hangTimeMs: 1000,
+        syncModeAndBandwidth: true,
+      },
+      0,
+      1,
+    );
+
+    // Synthesize 50 ms of quiet noise + a real APRS packet frequency-shifted to +100 kHz at 1.024 MSPS
+    const ax25 = buildSyntheticAx25AprsFrame({
+      src: 'M0REW-9',
+      dst: 'APRS',
+      digis: ['WIDE1-1*'],
+      info: '!5128.42N/00018.65W>Rewind Catch Test',
+    });
+    const mod = modulateAprsPacketIq({
+      ax25Frames: [ax25],
+      sampleRateHz: fs,
+      freqOffsetHz: targetFreqHz - centerHz,
+      snrDb: 24,
+    });
+
+    const leadSamples = Math.round(fs * 0.06); // 60 ms quiet noise before burst
+    const burstComplex = mod.iq.length >>> 1;
+    const totalComplex = leadSamples + burstComplex;
+    const rawU8 = new Uint8Array(totalComplex * 2);
+
+    // Fill lead with low-level thermal noise (-75 dBFS)
+    let seed = 0x12345678;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x100000000 - 0.5;
+    };
+    for (let i = 0; i < leadSamples * 2; i++) {
+      rawU8[i] = Math.max(0, Math.min(255, Math.round(127.5 + rand() * 1.5)));
+    }
+    // Scale burst to ~-18 dBFS (well above -55 dB monitor threshold, no clipping)
+    for (let i = 0; i < burstComplex * 2; i++) {
+      rawU8[leadSamples * 2 + i] = Math.max(
+        0,
+        Math.min(255, Math.round(127.5 + mod.iq[i] * 36)),
+      );
+    }
+
+    // Stream in realistic 16,384-complex-sample (16 ms) WebUSB chunks!
+    const chunkBytes = 16_384 * 2;
+    let jumpCount = 0;
+    let replayedMs = 0;
+    const decodedAprs: ReturnType<AprsSessionTracker['processFrame']>[] = [];
+    const tracker = new AprsSessionTracker();
+
+    for (let off = 0, t = 0; off < rawU8.byteLength; off += chunkBytes, t += 16) {
+      const slice = rawU8.subarray(off, Math.min(rawU8.byteLength, off + chunkBytes));
+      const res = pipeline.processU8Chunk(slice, fs, t);
+      if (res.monitorUpdate?.jumped) {
+        jumpCount++;
+        replayedMs = res.monitorUpdate.jumped.replayedMs;
+        expect(res.monitorUpdate.jumped.vfoOffsetHz).toBe(100_000);
+      }
+      for (const f of res.aprsFrames) {
+        decodedAprs.push(tracker.processFrame(f));
+      }
+    }
+
+    expect(jumpCount).toBe(1);
+    expect(replayedMs).toBeGreaterThan(30);
+    expect(decodedAprs.length).toBe(1);
+    expect(decodedAprs[0]?.sourceLabel).toBe('M0REW-9');
+    expect(decodedAprs[0]?.summary).toContain('Rewind Catch Test');
   });
 });
