@@ -93,5 +93,10 @@ export type DspWorkerOutbound =
     }
   | { type: 'iqRecordingReady'; recording: IqRecordingPayload; purpose: 'download' | 'analyze' }
   | { type: 'telemetry'; telemetry: DspTelemetry }
-  | { type: 'monitorUpdate'; evaluation: MonitorEvaluation; jumped?: WorkerMonitorJump }
+  | {
+      type: 'monitorUpdate';
+      evaluation: MonitorEvaluation;
+      jumped?: WorkerMonitorJump;
+      parallelActiveChannelIds?: string[];
+    }
   | { type: 'rnnoiseStatus'; status: RnnoiseStatus; error?: string };

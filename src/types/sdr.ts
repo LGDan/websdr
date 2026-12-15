@@ -124,6 +124,8 @@ export interface MonitorConfig {
   peakExcludeDc?: boolean;
   /** Frequencies temporarily skipped / locked out in 'peak' mode. */
   peakIgnoredFreqsHz?: number[];
+  /** When true (in Pinned Channels mode), run parallel NCO + decoder taps on all enabled in-span channels simultaneously. */
+  parallelDecode?: boolean;
 }
 
 export const STANDARD_SAMPLE_RATES = [

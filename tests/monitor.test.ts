@@ -337,3 +337,132 @@ describe('In-Worker Auto-Monitor & Pre-Trigger IQ Ring Buffer (Option A)', () =>
     expect(decodedAprs[0]?.summary).toContain('Rewind Catch Test');
   });
 });
+
+describe('Parallel Multi-Channel Monitor Decoder Tap Bank (Option B)', () => {
+  it('decodes two simultaneous overlapping APRS transmissions on two pinned channels with zero Main VFO duplicates', () => {
+    const fs = 1_024_000;
+    const centerHz = 144_700_000;
+    const freqA = 144_580_000; // -120 kHz
+    const freqB = 144_850_000; // +150 kHz
+
+    const cfg: DspPipelineConfig = {
+      centerFreqHz: centerHz,
+      sampleRateHz: fs,
+      audioSampleRateHz: 48_000,
+      fftSize: 2048,
+      fftSmoothing: 0.5,
+      dcRemoval: true,
+      vfoOffsetHz: freqA - centerHz, // Parked directly on Channel A -> must NOT duplicate!
+      mode: 'NFM',
+      bandwidthHz: 12_500,
+      demodPlaying: false,
+      squelchEnabled: false,
+      squelchDb: -80,
+      audioAgc: 'medium',
+      clarityBypass: true,
+      noiseBlankerEnabled: false,
+      noiseBlankerThreshold: 10,
+      autoNotchEnabled: false,
+      voiceEqEnabled: false,
+      voiceEqPresenceDb: 0,
+      denoiseEngine: 'off',
+      denoiseStrength: 0,
+      denoiseMix: 0,
+      loraDecoderEnabled: false,
+      loraBandwidthHz: 125_000,
+      loraBurstThresholdDb: 8,
+      adsbDecoderEnabled: false,
+      adsbIncludeDf11: false,
+      adsbMinSnrDb: 4,
+      aprsDecoderEnabled: true,
+    };
+
+    const pipeline = new DspPipeline(cfg);
+    const channels: MonitorChannel[] = [
+      { id: 'par-a', label: 'CH-A', freqHz: freqA, mode: 'NFM', bandwidthHz: 12_500, enabled: true },
+      { id: 'par-b', label: 'CH-B', freqHz: freqB, mode: 'NFM', bandwidthHz: 12_500, enabled: true },
+      { id: 'par-off', label: 'OFF', freqHz: 144_900_000, mode: 'NFM', bandwidthHz: 12_500, enabled: false },
+      { id: 'par-out', label: 'FAR', freqHz: 146_000_000, mode: 'NFM', bandwidthHz: 12_500, enabled: true },
+    ];
+
+    // Auto-jump disabled, Parallel Decode enabled -> audio stays parked while all pins decode simultaneously!
+    pipeline.setMonitorState(
+      channels,
+      {
+        enabled: false,
+        mode: 'channels',
+        thresholdDb: -55,
+        hangTimeMs: 1000,
+        syncModeAndBandwidth: true,
+        parallelDecode: true,
+      },
+      0,
+      1,
+    );
+
+    const frameA = buildSyntheticAx25AprsFrame({
+      src: 'G1AAA-1',
+      dst: 'APRS',
+      info: '!5130.00N/00007.00W-Channel A Simultaneous',
+    });
+    const frameB = buildSyntheticAx25AprsFrame({
+      src: 'M7BBB-7',
+      dst: 'APRS',
+      info: '!5125.00N/00020.00W>Channel B Simultaneous',
+    });
+
+    const modA = modulateAprsPacketIq({
+      ax25Frames: [frameA],
+      sampleRateHz: fs,
+      freqOffsetHz: freqA - centerHz,
+      snrDb: 26,
+    });
+    const modB = modulateAprsPacketIq({
+      ax25Frames: [frameB],
+      sampleRateHz: fs,
+      freqOffsetHz: freqB - centerHz,
+      snrDb: 26,
+    });
+
+    // Superimpose both transmissions at the EXACT same sample offset
+    const totalComplex = Math.max(modA.iq.length, modB.iq.length) >>> 1;
+    const rawU8 = new Uint8Array(totalComplex * 2);
+    for (let i = 0; i < totalComplex * 2; i++) {
+      const sA = i < modA.iq.length ? modA.iq[i] : 0;
+      const sB = i < modB.iq.length ? modB.iq[i] : 0;
+      rawU8[i] = Math.max(0, Math.min(255, Math.round(127.5 + (sA + sB) * 28)));
+    }
+
+    const chunkBytes = 16_384 * 2;
+    const tracker = new AprsSessionTracker();
+    const decoded: { src: string; freqHz: number; summary: string }[] = [];
+    let reportedParallelIds: string[] = [];
+
+    for (let off = 0, t = 0; off < rawU8.byteLength; off += chunkBytes, t += 16) {
+      const slice = rawU8.subarray(off, Math.min(rawU8.byteLength, off + chunkBytes));
+      const res = pipeline.processU8Chunk(slice, fs, t);
+      if (res.monitorUpdate) {
+        reportedParallelIds = res.monitorUpdate.parallelActiveChannelIds;
+      }
+      for (const f of res.aprsFrames) {
+        const pkt = tracker.processFrame(f);
+        if (pkt) {
+          decoded.push({ src: pkt.sourceLabel, freqHz: pkt.freqHz, summary: pkt.summary });
+        }
+      }
+    }
+
+    // Active parallel taps must include only enabled in-span channels
+    expect(reportedParallelIds).toEqual(['par-a', 'par-b']);
+    // Exactly 2 packets (1 from CH-A, 1 from CH-B) -> zero duplicates from Main VFO!
+    expect(decoded.length).toBe(2);
+    const pktA = decoded.find((d) => d.src === 'G1AAA-1');
+    const pktB = decoded.find((d) => d.src === 'M7BBB-7');
+    expect(pktA).toBeDefined();
+    expect(pktB).toBeDefined();
+    expect(pktA?.freqHz).toBe(freqA);
+    expect(pktB?.freqHz).toBe(freqB);
+    expect(pktA?.summary).toContain('Channel A Simultaneous');
+    expect(pktB?.summary).toContain('Channel B Simultaneous');
+  });
+});

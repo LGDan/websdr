@@ -8,6 +8,7 @@ let rnnoiseLoaded = false;
 let lastSpectrumPostMs = 0;
 let lastTelemetryPostMs = 0;
 let lastMonitorPostMs = 0;
+let lastParallelIdsKey = '';
 let lastRecStatusPostMs = 0;
 let currentRecPurpose: 'download' | 'analyze' = 'download';
 let lastDabStatusPostMs = 0;
@@ -150,13 +151,16 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
       const result = pipeline.processU8Chunk(u8, measuredSps, now);
 
       if (result.monitorUpdate) {
-        const { evaluation, jumped } = result.monitorUpdate;
-        if (jumped || now - lastMonitorPostMs >= 100) {
+        const { evaluation, jumped, parallelActiveChannelIds } = result.monitorUpdate;
+        const parallelKey = parallelActiveChannelIds.join(',');
+        if (jumped || parallelKey !== lastParallelIdsKey || now - lastMonitorPostMs >= 100) {
           lastMonitorPostMs = now;
+          lastParallelIdsKey = parallelKey;
           postOutbound({
             type: 'monitorUpdate',
             evaluation,
             jumped,
+            parallelActiveChannelIds,
           });
         }
       }

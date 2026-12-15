@@ -195,6 +195,7 @@ const INITIAL_MONITOR_CONFIG: MonitorConfig = {
   thresholdDb: -60,
   hangTimeMs: 1200,
   syncModeAndBandwidth: true,
+  parallelDecode: false,
   peakExcludeDc: true,
   peakIgnoredFreqsHz: [],
 };
@@ -389,6 +390,7 @@ export const App: React.FC = () => {
   const [activeMonitorPeak, setActiveMonitorPeak] = useState<MonitorPeakReading | null>(null);
   const [strongestVisiblePeak, setStrongestVisiblePeak] = useState<MonitorPeakReading | null>(null);
   const [lastMonitorReplayedMs, setLastMonitorReplayedMs] = useState<number>(0);
+  const [parallelMonitorIds, setParallelMonitorIds] = useState<string[]>([]);
   const [pinMode, setPinMode] = useState(false);
 
   // Saved Favourites state
@@ -918,7 +920,7 @@ export const App: React.FC = () => {
         latestSpectrumRef.current = msg.bins;
         spectrumVersionRef.current++;
       } else if (msg.type === 'monitorUpdate') {
-        const { evaluation, jumped } = msg;
+        const { evaluation, jumped, parallelActiveChannelIds } = msg;
         if (jumped) {
           setRadio((prev) => ({
             ...prev,
@@ -934,6 +936,7 @@ export const App: React.FC = () => {
         setActiveMonitorPeak(evaluation.activePeak);
         setStrongestVisiblePeak(evaluation.strongestVisiblePeak);
         setMonitorReadings(evaluation.readings);
+        setParallelMonitorIds(parallelActiveChannelIds ?? []);
       } else if (msg.type === 'audio') {
         if (radioRef.current.demodPlaying) {
           audio.pushSamples(msg.samples);
@@ -1199,6 +1202,13 @@ export const App: React.FC = () => {
       viewStartNorm,
       viewEndNorm,
     });
+    if (
+      !monitorConfig.parallelDecode ||
+      (monitorConfig.mode ?? 'channels') !== 'channels' ||
+      monitorChannels.length === 0
+    ) {
+      setParallelMonitorIds([]);
+    }
   }, [monitorChannels, monitorConfig, display.zoom, display.panNormalized, postToWorker]);
 
   const disconnectCurrent = useCallback(async () => {
@@ -1219,6 +1229,7 @@ export const App: React.FC = () => {
     setTunerHistoryDb([]);
     tunerTrackerRef.current.reset();
     setTelemetry((prev) => ({ ...prev, samplesPerSecond: 0 }));
+    setParallelMonitorIds([]);
     postToWorker({ type: 'reset' });
   }, [postToWorker]);
 
@@ -3787,7 +3798,9 @@ export const App: React.FC = () => {
               onClick={() => setActiveTab('monitor')}
             >
               Monitor
-              {monitorConfig.enabled && <span className="tab-dot live" />}
+              {(monitorConfig.enabled || parallelMonitorIds.length > 0) && (
+                <span className="tab-dot live" />
+              )}
             </button>
             <button
               role="tab"
@@ -3911,6 +3924,16 @@ export const App: React.FC = () => {
                 minHz: radio.centerFreqHz + (viewStartNorm - 0.5) * radio.sampleRateHz,
                 maxHz: radio.centerFreqHz + (viewEndNorm - 0.5) * radio.sampleRateHz,
               };
+              const hasParallelEligibleDecoder = Boolean(
+                loraConfig.enabled ||
+                  ismConfig.enabled ||
+                  tpmsConfig.enabled ||
+                  aprsConfig.enabled ||
+                  dmrConfig.enabled ||
+                  tetraConfig.enabled ||
+                  mpt1327Config.enabled ||
+                  pagerConfig.enabled,
+              );
               return (
                 <MonitorPanel
                   channels={monitorChannels}
@@ -3920,6 +3943,8 @@ export const App: React.FC = () => {
                   activePeak={activeMonitorPeak}
                   strongestVisiblePeak={strongestVisiblePeak}
                   lastReplayedMs={lastMonitorReplayedMs}
+                  parallelActiveChannelIds={parallelMonitorIds}
+                  hasParallelEligibleDecoder={hasParallelEligibleDecoder}
                   visibleRangeHz={visibleRangeHz}
                   pinMode={pinMode}
                   onUpdateConfig={handleUpdateMonitorConfig}

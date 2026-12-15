@@ -53,6 +53,7 @@ import { ComplexFft } from './fft';
 import { BasebandIqRecorder, type IqRecordingPayload } from './iqRecorder';
 import { PreTriggerIqRingBuffer } from './iqRingBuffer';
 import { ComplexNco } from './nco';
+import { ParallelMonitorTapBank } from './parallelMonitorBank';
 import type { WorkerMonitorJump } from './protocol';
 import { RnnoiseDenoiser, type RnnoiseStateLike } from './rnnoiseDenoiser';
 import {
@@ -131,7 +132,11 @@ export interface DspProcessResult {
   pagerEvents: PagerRawEvent[];
   dabResult: DabPhyStepResult | null;
   completedRecording: IqRecordingPayload | null;
-  monitorUpdate: { evaluation: MonitorEvaluation; jumped?: WorkerMonitorJump } | null;
+  monitorUpdate: {
+    evaluation: MonitorEvaluation;
+    jumped?: WorkerMonitorJump;
+    parallelActiveChannelIds: string[];
+  } | null;
   telemetry: DspTelemetry;
 }
 
@@ -235,6 +240,7 @@ export class DspPipeline {
   private monitorMaxDb: Float32Array;
   private preTriggerRing: PreTriggerIqRingBuffer;
   private replayF32 = new Float32Array(0);
+  private parallelBank = new ParallelMonitorTapBank();
 
   // Reusable scratch buffers to keep GC pressure near zero
   private f32Iq = new Float32Array(0);
@@ -295,6 +301,7 @@ export class DspPipeline {
     this.reconfigureChannelizer();
     this.reconfigureAudioPost();
     this.reconfigureDecoderTap();
+    this.reconfigureParallelBank();
   }
 
   updateConfig(partial: Partial<DspPipelineConfig>): void {
@@ -454,6 +461,7 @@ export class DspPipeline {
       }
       this.dabPhy.setSelectedSubchannel(this.config.dabSelectedSubchannel ?? null);
       this.reconfigureDecoderTap();
+      this.reconfigureParallelBank();
     }
   }
 
@@ -523,6 +531,7 @@ export class DspPipeline {
     this.iqRecorder.reset();
     this.monitorEngine.reset();
     this.preTriggerRing.clear();
+    this.parallelBank.reset();
   }
 
   public setMonitorState(
@@ -538,6 +547,35 @@ export class DspPipeline {
     if (!config.enabled) {
       this.preTriggerRing.clear();
     }
+    this.reconfigureParallelBank();
+  }
+
+  private reconfigureParallelBank(): void {
+    const parallelEnabled =
+      (this.monitorConfig.mode ?? 'channels') === 'channels' &&
+      Boolean(this.monitorConfig.parallelDecode);
+    this.parallelBank.configure(
+      parallelEnabled,
+      this.config.centerFreqHz,
+      this.config.sampleRateHz,
+      this.monitorChannels,
+      {
+        loraEnabled: this.config.loraDecoderEnabled,
+        loraBandwidthHz: this.config.loraBandwidthHz,
+        loraBurstThresholdDb: this.config.loraBurstThresholdDb,
+        ismEnabled: Boolean(this.config.ismDecoderEnabled),
+        ismBandwidthHz: this.config.ismBandwidthHz ?? 120_000,
+        ismThresholdDb: this.config.ismThresholdDb ?? 9,
+        tpmsEnabled: Boolean(this.config.tpmsDecoderEnabled),
+        aprsEnabled: Boolean(this.config.aprsDecoderEnabled),
+        dmrEnabled: Boolean(this.config.dmrDecoderEnabled),
+        tetraEnabled: Boolean(this.config.tetraDecoderEnabled),
+        mpt1327Enabled: Boolean(this.config.mpt1327DecoderEnabled),
+        pagerEnabled: Boolean(this.config.pagerDecoderEnabled),
+        pagerPocsagEnabled: this.config.pagerPocsagEnabled !== false,
+        pagerFlexEnabled: this.config.pagerFlexEnabled !== false,
+      },
+    );
   }
 
   public resetMonitor(): void {
@@ -618,6 +656,7 @@ export class DspPipeline {
     f32: Float32Array,
     numComplex: number,
     acc: VfoDecoderAccumulator,
+    skipParallelHandled = false,
   ): void {
     const tunedHz = this.config.centerFreqHz + this.config.vfoOffsetHz;
     if (this.decoderShiftedIq.length < numComplex * 2) {
@@ -625,112 +664,134 @@ export class DspPipeline {
       this.decoderBasebandIq = new Float32Array(numComplex * 2);
     }
 
-    if (this.config.loraDecoderEnabled) {
-      this.decoderNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const decCount = this.decoderDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (decCount > 0) {
-        const cap = this.burstDetector.feed(
+    if (!skipParallelHandled) {
+      if (this.config.loraDecoderEnabled) {
+        this.decoderNco.mix(f32, numComplex, this.decoderShiftedIq);
+        const decCount = this.decoderDecimator.process(
+          this.decoderShiftedIq,
+          numComplex,
           this.decoderBasebandIq,
-          decCount,
-          this.config.centerFreqHz,
-          tunedHz,
         );
-        if (cap) acc.burstCapture = cap;
+        if (decCount > 0) {
+          const cap = this.burstDetector.feed(
+            this.decoderBasebandIq,
+            decCount,
+            this.config.centerFreqHz,
+            tunedHz,
+          );
+          if (cap) acc.burstCapture = cap;
+        }
       }
-    }
 
-    if (this.config.ismDecoderEnabled) {
-      this.ismNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const ismCount = this.ismDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (ismCount > 0) {
-        const rx = this.ismSlicer.processBasebandIq(this.decoderBasebandIq, ismCount, tunedHz);
-        for (const b of rx) acc.ismBursts.push(b);
+      if (this.config.ismDecoderEnabled) {
+        this.ismNco.mix(f32, numComplex, this.decoderShiftedIq);
+        const ismCount = this.ismDecimator.process(
+          this.decoderShiftedIq,
+          numComplex,
+          this.decoderBasebandIq,
+        );
+        if (ismCount > 0) {
+          const rx = this.ismSlicer.processBasebandIq(this.decoderBasebandIq, ismCount, tunedHz);
+          for (const b of rx) acc.ismBursts.push(b);
+        }
       }
-    }
 
-    if (this.config.dmrDecoderEnabled) {
-      this.dmrNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const dmrCount = this.dmrDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (dmrCount > 0) {
-        const rx = this.dmrScanner.processBasebandIq(this.decoderBasebandIq, dmrCount, tunedHz);
-        for (const b of rx) acc.dmrBursts.push(b);
+      if (this.config.dmrDecoderEnabled) {
+        this.dmrNco.mix(f32, numComplex, this.decoderShiftedIq);
+        const dmrCount = this.dmrDecimator.process(
+          this.decoderShiftedIq,
+          numComplex,
+          this.decoderBasebandIq,
+        );
+        if (dmrCount > 0) {
+          const rx = this.dmrScanner.processBasebandIq(this.decoderBasebandIq, dmrCount, tunedHz);
+          for (const b of rx) acc.dmrBursts.push(b);
+        }
       }
-    }
 
-    if (this.config.tetraDecoderEnabled) {
-      this.tetraNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const tetraCount = this.tetraDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (tetraCount > 0) {
-        const rx = this.tetraScanner.processBasebandIq(this.decoderBasebandIq, tetraCount, tunedHz);
-        for (const b of rx) acc.tetraBursts.push(b);
+      if (this.config.tetraDecoderEnabled) {
+        this.tetraNco.mix(f32, numComplex, this.decoderShiftedIq);
+        const tetraCount = this.tetraDecimator.process(
+          this.decoderShiftedIq,
+          numComplex,
+          this.decoderBasebandIq,
+        );
+        if (tetraCount > 0) {
+          const rx = this.tetraScanner.processBasebandIq(
+            this.decoderBasebandIq,
+            tetraCount,
+            tunedHz,
+          );
+          for (const b of rx) acc.tetraBursts.push(b);
+        }
       }
-    }
 
-    if (this.config.mpt1327DecoderEnabled) {
-      this.mpt1327Nco.mix(f32, numComplex, this.decoderShiftedIq);
-      const mptCount = this.mpt1327Decimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (mptCount > 0) {
-        const rx = this.mpt1327Scanner.processBasebandIq(this.decoderBasebandIq, mptCount, tunedHz);
-        for (const f of rx) acc.mpt1327Frames.push(f);
+      if (this.config.mpt1327DecoderEnabled) {
+        this.mpt1327Nco.mix(f32, numComplex, this.decoderShiftedIq);
+        const mptCount = this.mpt1327Decimator.process(
+          this.decoderShiftedIq,
+          numComplex,
+          this.decoderBasebandIq,
+        );
+        if (mptCount > 0) {
+          const rx = this.mpt1327Scanner.processBasebandIq(
+            this.decoderBasebandIq,
+            mptCount,
+            tunedHz,
+          );
+          for (const f of rx) acc.mpt1327Frames.push(f);
+        }
       }
-    }
 
-    if (this.config.aprsDecoderEnabled) {
-      this.aprsNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const aprsCount = this.aprsDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (aprsCount > 0) {
-        const rx = this.aprsScanner.processBasebandIq(this.decoderBasebandIq, aprsCount, tunedHz);
-        for (const f of rx) acc.aprsFrames.push(f);
+      if (this.config.aprsDecoderEnabled) {
+        this.aprsNco.mix(f32, numComplex, this.decoderShiftedIq);
+        const aprsCount = this.aprsDecimator.process(
+          this.decoderShiftedIq,
+          numComplex,
+          this.decoderBasebandIq,
+        );
+        if (aprsCount > 0) {
+          const rx = this.aprsScanner.processBasebandIq(
+            this.decoderBasebandIq,
+            aprsCount,
+            tunedHz,
+          );
+          for (const f of rx) acc.aprsFrames.push(f);
+        }
       }
-    }
 
-    if (this.config.tpmsDecoderEnabled) {
-      this.tpmsNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const tpmsCount = this.tpmsDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (tpmsCount > 0) {
-        const rx = this.tpmsScanner.processBasebandIq(this.decoderBasebandIq, tpmsCount, tunedHz);
-        for (const b of rx) acc.tpmsBursts.push(b);
+      if (this.config.tpmsDecoderEnabled) {
+        this.tpmsNco.mix(f32, numComplex, this.decoderShiftedIq);
+        const tpmsCount = this.tpmsDecimator.process(
+          this.decoderShiftedIq,
+          numComplex,
+          this.decoderBasebandIq,
+        );
+        if (tpmsCount > 0) {
+          const rx = this.tpmsScanner.processBasebandIq(
+            this.decoderBasebandIq,
+            tpmsCount,
+            tunedHz,
+          );
+          for (const b of rx) acc.tpmsBursts.push(b);
+        }
       }
-    }
 
-    if (this.config.pagerDecoderEnabled) {
-      this.pagerNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const pagerCount = this.pagerDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (pagerCount > 0) {
-        const rx = this.pagerScanner.processBasebandIq(this.decoderBasebandIq, pagerCount, tunedHz);
-        for (const e of rx) acc.pagerEvents.push(e);
+      if (this.config.pagerDecoderEnabled) {
+        this.pagerNco.mix(f32, numComplex, this.decoderShiftedIq);
+        const pagerCount = this.pagerDecimator.process(
+          this.decoderShiftedIq,
+          numComplex,
+          this.decoderBasebandIq,
+        );
+        if (pagerCount > 0) {
+          const rx = this.pagerScanner.processBasebandIq(
+            this.decoderBasebandIq,
+            pagerCount,
+            tunedHz,
+          );
+          for (const e of rx) acc.pagerEvents.push(e);
+        }
       }
     }
 
@@ -749,7 +810,7 @@ export class DspPipeline {
   }
 
   /** Replays up to 150 ms of buffered pre-trigger raw IQ through VFO decoders after a monitor jump. */
-  private replayPreTriggerIq(acc: VfoDecoderAccumulator): number {
+  private replayPreTriggerIq(acc: VfoDecoderAccumulator, skipParallelHandled = false): number {
     const raw = this.preTriggerRing.extractLatest(150);
     const totalComplex = raw.byteLength >>> 1;
     if (totalComplex === 0) return 0;
@@ -770,7 +831,7 @@ export class DspPipeline {
         f32[idx] = U8_TO_F32_LUT[raw[byteBase + idx]] - dcI;
         f32[idx + 1] = U8_TO_F32_LUT[raw[byteBase + idx + 1]] - dcQ;
       }
-      this.runVfoProtocolDecoders(f32, cnt, acc);
+      this.runVfoProtocolDecoders(f32, cnt, acc, skipParallelHandled);
     }
 
     return Number(((totalComplex / this.config.sampleRateHz) * 1000).toFixed(1));
@@ -1004,7 +1065,11 @@ export class DspPipeline {
       pagerEvents: [],
       lrptPhy: null,
     };
-    let monitorUpdate: { evaluation: MonitorEvaluation; jumped?: WorkerMonitorJump } | null = null;
+    let monitorUpdate: {
+      evaluation: MonitorEvaluation;
+      jumped?: WorkerMonitorJump;
+      parallelActiveChannelIds: string[];
+    } | null = null;
     const monitorActive =
       this.monitorChannels.length > 0 || this.monitorConfig.mode === 'peak';
     if (spectrumDb && monitorActive) {
@@ -1049,9 +1114,14 @@ export class DspPipeline {
         this.reconfigureChannelizer();
         this.reconfigureDecoderTap();
         this.resetVfoProtocolDecoders();
-        const replayedMs = this.hasAnyVfoProtocolDecoderEnabled()
-          ? this.replayPreTriggerIq(vfoAcc)
-          : 0;
+        const ownedByParallel = this.parallelBank.hasTapNear(
+          this.config.centerFreqHz + nextOffset,
+          6_000,
+        );
+        const shouldReplay =
+          this.hasAnyVfoProtocolDecoderEnabled() &&
+          (!ownedByParallel || Boolean(this.config.lrptDecoderEnabled));
+        const replayedMs = shouldReplay ? this.replayPreTriggerIq(vfoAcc, ownedByParallel) : 0;
         jumped = { vfoOffsetHz: nextOffset, mode: nextMode, bandwidthHz: nextBw, replayedMs };
       } else if (evalRes.jumpToFreqHz !== null) {
         const maxOff = Math.round(this.config.sampleRateHz * 0.48);
@@ -1063,9 +1133,14 @@ export class DspPipeline {
         this.reconfigureChannelizer();
         this.reconfigureDecoderTap();
         this.resetVfoProtocolDecoders();
-        const replayedMs = this.hasAnyVfoProtocolDecoderEnabled()
-          ? this.replayPreTriggerIq(vfoAcc)
-          : 0;
+        const ownedByParallel = this.parallelBank.hasTapNear(
+          this.config.centerFreqHz + nextOffset,
+          6_000,
+        );
+        const shouldReplay =
+          this.hasAnyVfoProtocolDecoderEnabled() &&
+          (!ownedByParallel || Boolean(this.config.lrptDecoderEnabled));
+        const replayedMs = shouldReplay ? this.replayPreTriggerIq(vfoAcc, ownedByParallel) : 0;
         jumped = {
           vfoOffsetHz: nextOffset,
           mode: this.config.mode,
@@ -1074,7 +1149,11 @@ export class DspPipeline {
         };
       }
 
-      monitorUpdate = { evaluation: evalRes, jumped };
+      monitorUpdate = {
+        evaluation: evalRes,
+        jumped,
+        parallelActiveChannelIds: this.parallelBank.getActiveChannelIds(),
+      };
     }
 
     // 3. VFO Channelizer + Demodulator + Voice Clarity + Audio Post-Processing Branch
@@ -1165,10 +1244,21 @@ export class DspPipeline {
       this.squelchOpen = false;
     }
 
-    // 4. VFO-Centered Protocol Decoders (LoRa, ISM, DMR, TETRA, MPT-1327, APRS, TPMS, Pager, LRPT)
-    //    Runs on the live chunk (already tuned to any Monitor jump, after any pre-trigger rewind!)
+    // 4a. Option B — Parallel Multi-Channel Pinned Monitor Taps (simultaneous continuous decode)
+    if (this.parallelBank.activeCount > 0) {
+      this.parallelBank.processF32Iq(f32, numComplex, vfoAcc);
+    }
+
+    // 4b. VFO-Centered Protocol Decoders (LoRa, ISM, DMR, TETRA, MPT-1327, APRS, TPMS, Pager, LRPT)
+    //     Skip parallel-handled protocols when Main VFO sits on a parallel-owned channel (zero duplicates)
     if (this.hasAnyVfoProtocolDecoderEnabled()) {
-      this.runVfoProtocolDecoders(f32, numComplex, vfoAcc);
+      const mainVfoOwnedByParallel = this.parallelBank.hasTapNear(
+        this.config.centerFreqHz + this.config.vfoOffsetHz,
+        6_000,
+      );
+      if (!mainVfoOwnedByParallel || this.config.lrptDecoderEnabled) {
+        this.runVfoProtocolDecoders(f32, numComplex, vfoAcc, mainVfoOwnedByParallel);
+      }
     }
 
     // 5. Wideband / Multi-Channel PHYs (independent of single VFO position)

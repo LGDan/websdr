@@ -10,6 +10,8 @@ interface MonitorPanelProps {
   activePeak: MonitorPeakReading | null;
   strongestVisiblePeak: MonitorPeakReading | null;
   lastReplayedMs?: number;
+  parallelActiveChannelIds?: string[];
+  hasParallelEligibleDecoder?: boolean;
   visibleRangeHz: { minHz: number; maxHz: number };
   pinMode: boolean;
   onUpdateConfig: (partial: Partial<MonitorConfig>) => void;
@@ -35,6 +37,8 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
   activePeak,
   strongestVisiblePeak,
   lastReplayedMs = 0,
+  parallelActiveChannelIds = [],
+  hasParallelEligibleDecoder = false,
   visibleRangeHz,
   pinMode,
   onUpdateConfig,
@@ -59,6 +63,8 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
 
   const enabledCount = channels.filter((c) => c.enabled).length;
   const skippedFreqs = config.peakIgnoredFreqsHz ?? [];
+  const parallelIdSet = new Set(parallelActiveChannelIds);
+  const parallelEnabled = Boolean(config.parallelDecode);
 
   const displayPeak = activePeak ?? strongestVisiblePeak;
   const peakAboveThresh = Boolean(
@@ -295,6 +301,36 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
             <span className="device-meta">{enabledCount} active</span>
           </div>
 
+          <div className="toggle-row">
+            <label
+              className="checkbox-label"
+              title="Run independent simultaneous protocol decoders on all enabled in-span pinned channels (up to 6) without needing VFO jumps — works even while audio stays parked on one channel"
+            >
+              <input
+                type="checkbox"
+                checked={parallelEnabled}
+                onChange={(e) => onUpdateConfig({ parallelDecode: e.target.checked })}
+              />
+              <span>Parallel decode pinned</span>
+            </label>
+            {parallelEnabled && (
+              <span
+                className={`mono ${parallelActiveChannelIds.length > 0 ? 'monitor-par-count' : 'device-meta'}`}
+                title={
+                  hasParallelEligibleDecoder
+                    ? 'Active simultaneous in-span decoder taps (max 6)'
+                    : 'Enable a VFO decoder (APRS, DMR, TETRA, MPT-1327, Pager, TPMS, ISM, or LoRa) in the Decode tab'
+                }
+              >
+                {parallelActiveChannelIds.length > 0
+                  ? `${parallelActiveChannelIds.length}/6 taps`
+                  : hasParallelEligibleDecoder
+                    ? '0/6 taps'
+                    : 'no decoder'}
+              </span>
+            )}
+          </div>
+
           {channels.length === 0 ? (
             <p className="monitor-empty">
               Right-click (or <strong>Alt+Click</strong>) peaks on the spectrum/waterfall, or click{' '}
@@ -339,7 +375,17 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
                       title={`Jump to ${(ch.freqHz / 1_000_000).toFixed(4)} MHz (${ch.mode})`}
                     >
                       <span className="mono">{(ch.freqHz / 1_000_000).toFixed(4)}</span>
-                      <span className="monitor-mode-tag">{ch.mode}</span>
+                      <span className="monitor-tag-group">
+                        {parallelIdSet.has(ch.id) && (
+                          <span
+                            className="monitor-par-tag"
+                            title="Continuous parallel protocol decoder active on this channel"
+                          >
+                            PAR
+                          </span>
+                        )}
+                        <span className="monitor-mode-tag">{ch.mode}</span>
+                      </span>
                     </button>
 
                     <div className="monitor-meter-col">
@@ -382,7 +428,9 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
 
       <div className="toggle-row" style={{ marginTop: 4 }}>
         <span className="device-meta">
-          In-Worker DSP · 150 ms Pre-Trigger Rewind
+          {!isPeakMode && parallelActiveChannelIds.length > 0
+            ? `Parallel: ${parallelActiveChannelIds.length} ch · In-Worker DSP`
+            : 'In-Worker DSP · 150 ms Pre-Trigger Rewind'}
         </span>
         {lastReplayedMs > 0 && (
           <span className="mono device-meta" title="Pre-trigger IQ replayed on last jump">
