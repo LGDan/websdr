@@ -82,6 +82,15 @@ import {
   saveFavouritesToStorage,
   type FavouritePreset,
 } from './sdr/favouritesStore';
+import {
+  createFrequencyLabel,
+  loadLabelsFromStorage,
+  mergeImportedLabels,
+  saveLabelsToStorage,
+  type FrequencyLabel,
+  type LabelCategory,
+  type LabelColor,
+} from './sdr/labelsStore';
 import type { IQSource } from './sdr/iqSource';
 import {
   computeVisibleSpanNorm,
@@ -121,6 +130,7 @@ import { DisplayPanel } from './ui/controls/DisplayPanel';
 import { FavouritesPanel } from './ui/controls/FavouritesPanel';
 import { FrequencyPanel } from './ui/controls/FrequencyPanel';
 import { GainPanel } from './ui/controls/GainPanel';
+import { LabelsPanel } from './ui/controls/LabelsPanel';
 import { MonitorPanel } from './ui/controls/MonitorPanel';
 import { PacketConsole } from './ui/controls/PacketConsole';
 import { RdsPanel } from './ui/controls/RdsPanel';
@@ -130,7 +140,7 @@ import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { AdsbRadarView } from './ui/radar/AdsbRadarView';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
 
-type SidebarTab = 'audio' | 'favourites' | 'monitor' | 'rf' | 'decoders' | 'tune';
+type SidebarTab = 'audio' | 'favourites' | 'labels' | 'monitor' | 'rf' | 'decoders' | 'tune';
 
 const INITIAL_RADIO: RadioConfig = {
   centerFreqHz: 100_000_000,
@@ -173,6 +183,7 @@ const INITIAL_DISPLAY: DisplayConfig = {
   showPeakHold: false,
   showRfiMarkers: true,
   showBandPlan: true,
+  showLabels: true,
 };
 
 const INITIAL_TELEMETRY: DspTelemetry = {
@@ -398,6 +409,14 @@ export const App: React.FC = () => {
     loadFavouritesFromStorage(),
   );
   const [activeFavouriteId, setActiveFavouriteId] = useState<string | null>(null);
+
+  // Saved Frequency Labels (FFT annotations) state
+  const [frequencyLabels, setFrequencyLabels] = useState<FrequencyLabel[]>(() =>
+    loadLabelsFromStorage(),
+  );
+  const [labelMode, setLabelMode] = useState(false);
+  const [highlightedLabelId, setHighlightedLabelId] = useState<string | null>(null);
+  const [autoEditLabelId, setAutoEditLabelId] = useState<string | null>(null);
 
   // Protocol Decoder state (DAB + ADS-B 1090 + ACARS 131 + ISM 433 + LoRa 868)
   const [activeDecoder, setActiveDecoder] = useState<ActiveDecoderId>('dab');
@@ -1914,6 +1933,11 @@ export const App: React.FC = () => {
     postToWorker({ type: 'resetRds' });
   }, [postToWorker]);
 
+  // Persist frequency labels to localStorage whenever they change
+  useEffect(() => {
+    saveLabelsToStorage(frequencyLabels);
+  }, [frequencyLabels]);
+
   // ---------------------------------------------------------------------------
   // Favourites Manager Handlers
   // ---------------------------------------------------------------------------
@@ -1928,6 +1952,82 @@ export const App: React.FC = () => {
     });
     setFavourites((prev) => [preset, ...prev]);
     setActiveFavouriteId(preset.id);
+  }, []);
+
+  // ---------------------------------------------------------------------------
+  // Frequency Labels Manager Handlers
+  // ---------------------------------------------------------------------------
+
+  const handleAddLabel = useCallback(
+    (input: {
+      name: string;
+      freqHz: number;
+      bandwidthHz?: number;
+      notes: string;
+      category: LabelCategory;
+      color: LabelColor;
+    }) => {
+      const created = createFrequencyLabel(input);
+      setFrequencyLabels((prev) => [...prev, created].sort((a, b) => a.freqHz - b.freqHz));
+      setDisplay((prev) => (prev.showLabels ? prev : { ...prev, showLabels: true }));
+    },
+    [],
+  );
+
+  const handleAddLabelAtFreq = useCallback((freqHz: number) => {
+    const created = createFrequencyLabel({
+      freqHz,
+      category: 'other',
+      color: 'cyan',
+    });
+    setFrequencyLabels((prev) => [...prev, created].sort((a, b) => a.freqHz - b.freqHz));
+    setDisplay((prev) => (prev.showLabels ? prev : { ...prev, showLabels: true }));
+    setAutoEditLabelId(created.id);
+    setActiveTab('labels');
+    setLabelMode(false);
+  }, []);
+
+  const handleUpdateLabel = useCallback(
+    (id: string, partial: Partial<Omit<FrequencyLabel, 'id' | 'createdAtMs'>>) => {
+      setFrequencyLabels((prev) =>
+        prev
+          .map((lbl) =>
+            lbl.id === id
+              ? {
+                  ...lbl,
+                  ...partial,
+                  updatedAtMs: Date.now(),
+                }
+              : lbl,
+          )
+          .sort((a, b) => a.freqHz - b.freqHz),
+      );
+    },
+    [],
+  );
+
+  const handleDeleteLabel = useCallback((id: string) => {
+    setFrequencyLabels((prev) => prev.filter((l) => l.id !== id));
+    setHighlightedLabelId((curr) => (curr === id ? null : curr));
+  }, []);
+
+  const handleBulkSetLabelsVisible = useCallback((ids: readonly string[], visible: boolean) => {
+    const idSet = new Set(ids);
+    const now = Date.now();
+    setFrequencyLabels((prev) =>
+      prev.map((l) => (idSet.has(l.id) ? { ...l, visible, updatedAtMs: now } : l)),
+    );
+  }, []);
+
+  const handleImportLabels = useCallback((incoming: FrequencyLabel[]) => {
+    let counts = { addedCount: 0, updatedCount: 0 };
+    setFrequencyLabels((prev) => {
+      const { merged, addedCount, updatedCount } = mergeImportedLabels(prev, incoming);
+      counts = { addedCount, updatedCount };
+      return merged;
+    });
+    setDisplay((prev) => (prev.showLabels ? prev : { ...prev, showLabels: true }));
+    return counts;
   }, []);
 
   const handleQuickBookmarkCurrent = useCallback(() => {
@@ -3658,6 +3758,9 @@ export const App: React.FC = () => {
                 monitorConfig={monitorConfig}
                 activeMonitorId={activeMonitorId}
                 pinMode={pinMode}
+                labels={frequencyLabels}
+                highlightedLabelId={highlightedLabelId}
+                labelMode={labelMode}
                 latestSpectrumRef={latestSpectrumRef}
                 spectrumVersionRef={spectrumVersionRef}
                 clearSignal={clearSignal}
@@ -3679,6 +3782,7 @@ export const App: React.FC = () => {
                 onChangeZoomPan={handleChangeZoomPan}
                 onPanCenterFrequency={handlePanCenterFrequency}
                 onAddMonitorAtFreq={handleAddMonitorAtFreq}
+                onAddLabelAtFreq={handleAddLabelAtFreq}
               />
             )}
           </div>
@@ -3790,6 +3894,17 @@ export const App: React.FC = () => {
             >
               Favs
               {favourites.length > 0 && <span className="tab-count">{favourites.length}</span>}
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'labels'}
+              className={`sidebar-tab ${activeTab === 'labels' ? 'active' : ''}`}
+              onClick={() => setActiveTab('labels')}
+            >
+              Labels
+              {frequencyLabels.length > 0 && (
+                <span className="tab-count">{frequencyLabels.length}</span>
+              )}
             </button>
             <button
               role="tab"
@@ -3915,6 +4030,35 @@ export const App: React.FC = () => {
               />
             )}
 
+            {activeTab === 'labels' && (
+              <LabelsPanel
+                labels={frequencyLabels}
+                showLabelsOnFft={display.showLabels}
+                labelMode={labelMode}
+                vfoFreqHz={radio.centerFreqHz + radio.vfoOffsetHz}
+                vfoBandwidthHz={effectiveBandwidthHz}
+                spanMinHz={radio.centerFreqHz - radio.sampleRateHz * 0.5}
+                spanMaxHz={radio.centerFreqHz + radio.sampleRateHz * 0.5}
+                autoEditLabelId={autoEditLabelId}
+                onClearAutoEdit={() => setAutoEditLabelId(null)}
+                onToggleShowOnFft={(show) => handleUpdateDisplay({ showLabels: show })}
+                onToggleLabelMode={() => {
+                  setLabelMode((prev) => {
+                    const next = !prev;
+                    if (next) setPinMode(false);
+                    return next;
+                  });
+                }}
+                onAddLabel={handleAddLabel}
+                onUpdateLabel={handleUpdateLabel}
+                onDeleteLabel={handleDeleteLabel}
+                onBulkSetVisible={handleBulkSetLabelsVisible}
+                onInspectFrequency={(freqHz) => void handleSetTunedFrequency(freqHz)}
+                onHighlightLabel={setHighlightedLabelId}
+                onImportLabels={handleImportLabels}
+              />
+            )}
+
             {activeTab === 'monitor' && (() => {
               const { viewStartNorm, viewEndNorm } = computeVisibleSpanNorm(
                 display.zoom,
@@ -3948,7 +4092,13 @@ export const App: React.FC = () => {
                   visibleRangeHz={visibleRangeHz}
                   pinMode={pinMode}
                   onUpdateConfig={handleUpdateMonitorConfig}
-                  onTogglePinMode={() => setPinMode((p) => !p)}
+                  onTogglePinMode={() => {
+                    setPinMode((p) => {
+                      const next = !p;
+                      if (next) setLabelMode(false);
+                      return next;
+                    });
+                  }}
                   onPinCurrentVfo={handlePinCurrentVfo}
                   onPinFrequency={handleAddMonitorAtFreq}
                   onSkipPeakFreq={handleSkipMonitorPeak}

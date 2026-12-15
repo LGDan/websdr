@@ -70,6 +70,7 @@ export interface DisplayConfig {
   showPeakHold: boolean;
   showRfiMarkers: boolean;
   showBandPlan: boolean;
+  showLabels: boolean;
 }
 
 export interface DemodulatorMetadata {

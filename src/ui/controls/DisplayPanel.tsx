@@ -159,7 +159,7 @@ export const DisplayPanel: React.FC<DisplayPanelProps> = ({
         />
       </div>
 
-      <div className="toggle-row">
+      <div className="toggle-row" style={{ flexWrap: 'wrap', gap: '6px 10px' }}>
         <label className="checkbox-label">
           <input
             type="checkbox"
@@ -179,6 +179,18 @@ export const DisplayPanel: React.FC<DisplayPanelProps> = ({
             onChange={(e) => onUpdateDisplay({ showBandPlan: e.target.checked })}
           />
           <span>Band Plan</span>
+        </label>
+
+        <label
+          className="checkbox-label"
+          title="Show your saved frequency labels directly on the FFT spectrum and waterfall"
+        >
+          <input
+            type="checkbox"
+            checked={display.showLabels}
+            onChange={(e) => onUpdateDisplay({ showLabels: e.target.checked })}
+          />
+          <span>Labels</span>
         </label>
 
         <label

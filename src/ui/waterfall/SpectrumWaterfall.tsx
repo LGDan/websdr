@@ -11,6 +11,11 @@ import {
   getVisibleRfiMarkers,
   type RfiMarker,
 } from '../../data/rfiMarkers';
+import {
+  findNearestVisibleLabel,
+  LABEL_COLOR_PALETTES,
+  type FrequencyLabel,
+} from '../../sdr/labelsStore';
 import type {
   DemodulatorMetadata,
   DisplayConfig,
@@ -31,6 +36,9 @@ export interface SpectrumWaterfallProps {
   monitorConfig: MonitorConfig;
   activeMonitorId: string | null;
   pinMode: boolean;
+  labels?: readonly FrequencyLabel[];
+  highlightedLabelId?: string | null;
+  labelMode?: boolean;
   latestSpectrumRef: React.MutableRefObject<Float32Array | null>;
   spectrumVersionRef: React.MutableRefObject<number>;
   clearSignal: number;
@@ -39,6 +47,7 @@ export interface SpectrumWaterfallProps {
   onChangeZoomPan: (zoom: number, panNormalized: number) => void;
   onPanCenterFrequency?: (centerFreqHz: number) => void;
   onAddMonitorAtFreq: (freqHz: number) => void;
+  onAddLabelAtFreq?: (freqHz: number) => void;
 }
 
 type DragMode = 'none' | 'vfo' | 'pan' | 'bw-left' | 'bw-right';
@@ -95,6 +104,9 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   monitorConfig,
   activeMonitorId,
   pinMode,
+  labels = [],
+  highlightedLabelId = null,
+  labelMode = false,
   latestSpectrumRef,
   spectrumVersionRef,
   clearSignal,
@@ -103,6 +115,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   onChangeZoomPan,
   onPanCenterFrequency,
   onAddMonitorAtFreq,
+  onAddLabelAtFreq,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -148,6 +161,8 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     monitorChannels,
     monitorConfig,
     activeMonitorId,
+    labels,
+    highlightedLabelId,
   });
   stateRef.current = {
     centerFreqHz,
@@ -160,6 +175,8 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     monitorChannels,
     monitorConfig,
     activeMonitorId,
+    labels,
+    highlightedLabelId,
   };
 
   // Initialize WebGL2 waterfall renderer once
@@ -232,6 +249,8 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
         monitorChannels: monChannels,
         monitorConfig: monCfg,
         activeMonitorId: activeMonId,
+        labels: freqLabels,
+        highlightedLabelId: highlightedLblId,
       } = s;
 
       const viewSpan = 1 / Math.max(1, disp.zoom);
@@ -616,6 +635,110 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             ctx.textAlign = 'left';
           }
 
+          // User Frequency Labels (optional shaded bandwidth + dashed hairline + collision-packed pills)
+          if (disp.showLabels && freqLabels.length > 0) {
+            const visibleLabels: FrequencyLabel[] = [];
+            for (let i = 0; i < freqLabels.length; i++) {
+              const lbl = freqLabels[i];
+              if (!lbl.visible) continue;
+              const halfBw = lbl.bandwidthHz ? lbl.bandwidthHz * 0.5 : 0;
+              if (lbl.freqHz + halfBw < visStartHz || lbl.freqHz - halfBw > visEndHz) continue;
+              visibleLabels.push(lbl);
+            }
+            if (visibleLabels.length > 0) {
+              visibleLabels.sort((a, b) => a.freqHz - b.freqHz);
+
+              // Check if any monitor channel pin occupies the top strip so labels sit cleanly beneath
+              let hasVisibleMonPin = false;
+              for (let i = 0; i < monChannels.length; i++) {
+                const f = monChannels[i].freqHz;
+                if (f >= visStartHz && f <= visEndHz) {
+                  hasVisibleMonPin = true;
+                  break;
+                }
+              }
+
+              const basePillY = plotTop + (hasVisibleMonPin ? 23 : 4) * dpr;
+              const pillH = 15 * dpr;
+              const padLeft = 7 * dpr;
+              const padRight = 5 * dpr;
+              const rowRightEnds: number[] = [-Infinity, -Infinity, -Infinity, -Infinity];
+
+              // First pass: draw optional shaded bandwidth regions behind hairlines & pills
+              for (const lbl of visibleLabels) {
+                if (!lbl.bandwidthHz || lbl.bandwidthHz <= 0) continue;
+                const pal = LABEL_COLOR_PALETTES[lbl.color];
+                const isHl = lbl.id === highlightedLblId;
+                const x0 = Math.max(0, offsetToX(lbl.freqHz - lbl.bandwidthHz * 0.5 - cf, w));
+                const x1 = Math.min(w, offsetToX(lbl.freqHz + lbl.bandwidthHz * 0.5 - cf, w));
+                if (x1 > x0) {
+                  ctx.fillStyle = pal.bandFill;
+                  ctx.fillRect(x0, plotTop, Math.max(2 * dpr, x1 - x0), plotH);
+                  if (isHl) {
+                    ctx.fillRect(x0, plotTop, Math.max(2 * dpr, x1 - x0), plotH);
+                  }
+                }
+              }
+
+              // Second pass: vertical hairlines + non-overlapping stacked pills
+              ctx.font = `600 ${Math.round(9.5 * dpr)}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+              for (const lbl of visibleLabels) {
+                const lx = offsetToX(lbl.freqHz - cf, w);
+                if (lx < -12 || lx > w + 12) continue;
+                const pal = LABEL_COLOR_PALETTES[lbl.color];
+                const isHl = lbl.id === highlightedLblId;
+
+                ctx.save();
+                if (!isHl) {
+                  ctx.setLineDash([2 * dpr, 3 * dpr]);
+                }
+                ctx.strokeStyle = isHl ? pal.lineHighlight : pal.line;
+                ctx.lineWidth = isHl ? Math.max(1.8, 1.8 * dpr) : Math.max(1, dpr);
+                ctx.beginPath();
+                ctx.moveTo(lx, plotTop);
+                ctx.lineTo(lx, plotBottom);
+                ctx.stroke();
+                ctx.restore();
+
+                const displayText =
+                  lbl.name.length > 26 ? `${lbl.name.slice(0, 25)}…` : lbl.name;
+                const textW = ctx.measureText(displayText).width;
+                const pillW = textW + padLeft + padRight;
+                const pillX = Math.max(2 * dpr, Math.min(w - pillW - 2 * dpr, lx - pillW / 2));
+
+                let row = 0;
+                for (let r = 0; r < rowRightEnds.length; r++) {
+                  if (pillX >= rowRightEnds[r] + 4 * dpr) {
+                    row = r;
+                    break;
+                  }
+                  row = Math.min(rowRightEnds.length - 1, r + 1);
+                }
+                rowRightEnds[row] = pillX + pillW;
+
+                const pillY = Math.min(
+                  plotBottom - pillH - 4 * dpr,
+                  basePillY + row * (pillH + 3 * dpr),
+                );
+
+                // Pill body + crisp colored border + left swatch bar
+                ctx.fillStyle = pal.pillBg;
+                ctx.fillRect(pillX, pillY, pillW, pillH);
+                ctx.strokeStyle = isHl ? '#ffffff' : pal.pillBorder;
+                ctx.lineWidth = isHl ? Math.max(1.4, 1.4 * dpr) : Math.max(0.9, 0.85 * dpr);
+                ctx.strokeRect(pillX, pillY, pillW, pillH);
+
+                ctx.fillStyle = pal.swatch;
+                ctx.fillRect(pillX, pillY, 3 * dpr, pillH);
+
+                ctx.fillStyle = pal.pillText;
+                ctx.textAlign = 'left';
+                ctx.fillText(displayText, pillX + padLeft, pillY + 11 * dpr);
+              }
+              ctx.font = `${Math.round(10 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+            }
+          }
+
           // Top Band Plan Bracket Header Strip
           if (disp.showBandPlan && plotTop > 0) {
             ctx.fillStyle = '#070b14';
@@ -714,6 +837,28 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
           const h = wfOverlay.height;
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           ctx.clearRect(0, 0, w, h);
+
+          // User frequency label faint vertical guides down the waterfall
+          if (disp.showLabels && freqLabels.length > 0) {
+            for (const lbl of freqLabels) {
+              if (!lbl.visible) continue;
+              const lblOffset = lbl.freqHz - cf;
+              if (Math.abs(lblOffset) > fs * 0.5) continue;
+              const lx = offsetToX(lblOffset, w);
+              if (lx < -2 || lx > w + 2) continue;
+              const pal = LABEL_COLOR_PALETTES[lbl.color];
+              const isHl = lbl.id === highlightedLblId;
+              ctx.save();
+              if (!isHl) ctx.setLineDash([2 * dpr, 5 * dpr]);
+              ctx.strokeStyle = isHl ? pal.lineHighlight : pal.wfLine;
+              ctx.lineWidth = isHl ? Math.max(1.6, 1.6 * dpr) : Math.max(1, dpr);
+              ctx.beginPath();
+              ctx.moveTo(lx, 0);
+              ctx.lineTo(lx, h);
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
 
           // Monitor channel lines down the waterfall
           for (const ch of monChannels) {
@@ -824,6 +969,16 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
       };
       setCursorStyle('grabbing');
       e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    // Active Label Mode drops a Frequency Label at clicked frequency
+    if (labelMode && e.button === 0 && onAddLabelAtFreq) {
+      e.preventDefault();
+      const { offsetHz } = xToOffsetHz(e.clientX);
+      const halfFs = sampleRateHz * 0.49;
+      const clampedOffset = Math.round(Math.max(-halfFs, Math.min(halfFs, offsetHz)));
+      onAddLabelAtFreq(centerFreqHz + clampedOffset);
       return;
     }
 
@@ -964,8 +1119,8 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   return (
     <div
       ref={containerRef}
-      className={`waterfall-container ${pinMode ? 'pin-mode' : ''}`}
-      style={{ cursor: pinMode ? 'cell' : cursorStyle }}
+      className={`waterfall-container ${pinMode ? 'pin-mode' : ''} ${labelMode ? 'label-mode' : ''}`}
+      style={{ cursor: pinMode || labelMode ? 'cell' : cursorStyle }}
       onContextMenu={(e) => e.preventDefault()}
       onMouseDown={(e) => {
         // Prevent browser middle-click autoscroll icon so middle-drag pans cleanly
@@ -987,6 +1142,9 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
         <canvas ref={spectrumCanvasRef} className="fill-canvas" />
         {hoverInfo && (() => {
           const visSpanHz = sampleRateHz / Math.max(1, display.zoom);
+          const nearLabel: FrequencyLabel | null = display.showLabels
+            ? findNearestVisibleLabel(labels, hoverInfo.freqHz, Math.max(8_000, visSpanHz * 0.018))
+            : null;
           const nearRfi: RfiMarker | null = display.showRfiMarkers
             ? findNearestRfiMarker(hoverInfo.freqHz, Math.max(8_000, visSpanHz * 0.018))
             : null;
@@ -998,6 +1156,27 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             <div className={`hover-readout ${display.showBandPlan ? 'below-bands' : ''}`}>
               <span>{(hoverInfo.freqHz / 1_000_000).toFixed(6)} MHz</span>
               {hoverInfo.db !== null && <span>{hoverInfo.db.toFixed(1)} dBFS</span>}
+              {nearLabel && (
+                <span
+                  className="hover-label-info"
+                  style={{
+                    borderColor: LABEL_COLOR_PALETTES[nearLabel.color].pillBorder,
+                    background: LABEL_COLOR_PALETTES[nearLabel.color].pillBg,
+                    color: LABEL_COLOR_PALETTES[nearLabel.color].pillText,
+                  }}
+                  title={nearLabel.notes || nearLabel.name}
+                >
+                  <span
+                    className="hover-label-dot"
+                    style={{ background: LABEL_COLOR_PALETTES[nearLabel.color].swatch }}
+                  />
+                  <strong>{nearLabel.name}</strong>
+                  {nearLabel.bandwidthHz && nearLabel.bandwidthHz > 0
+                    ? ` (${(nearLabel.bandwidthHz / 1000).toFixed(nearLabel.bandwidthHz % 1000 === 0 ? 0 : 1)}k)`
+                    : ''}
+                  {nearLabel.notes ? ` · ${nearLabel.notes}` : ''}
+                </span>
+              )}
               {specificBand && (
                 <span className="hover-band-info" title={specificBand.usage}>
                   {hoverBands.map((b) => b.shortLabel).join(' › ')} · {specificBand.usage}
@@ -1012,9 +1191,11 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
           );
         })()}
         <div className="interaction-hint">
-          {pinMode
-            ? 'PIN MODE ACTIVE: Click anywhere to add a monitor point'
-            : `Click/Drag: Tune · Middle-Drag: Pan · Right-Click: Pin · Edge Drag: BW · Scroll: Zoom (${display.zoom.toFixed(1)}×)`}
+          {labelMode
+            ? 'LABEL MODE ACTIVE: Click anywhere on the spectrum to place a frequency label'
+            : pinMode
+              ? 'PIN MODE ACTIVE: Click anywhere to add a monitor point'
+              : `Click/Drag: Tune · Middle-Drag: Pan · Right-Click: Pin · Edge Drag: BW · Scroll: Zoom (${display.zoom.toFixed(1)}×)`}
         </div>
       </div>
 

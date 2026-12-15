@@ -162,7 +162,7 @@ body,
 
 .sidebar-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(12, 1fr);
   gap: 4px;
   padding: 4px;
   border-radius: 8px;
@@ -173,6 +173,7 @@ body,
 }
 
 .sidebar-tab {
+  grid-column: span 3;
   position: relative;
   display: flex;
   align-items: center;
@@ -183,11 +184,15 @@ body,
   border-radius: 6px;
   background: rgba(30, 41, 59, 0.45);
   color: #94a3b8;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.015em;
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sidebar-tab:nth-child(n + 5) {
+  grid-column: span 4;
 }
 
 .sidebar-tab:hover {
@@ -413,6 +418,24 @@ body,
   color: #fdba74;
   border-left: 1px solid rgba(251, 146, 60, 0.45);
   padding-left: 8px;
+}
+
+.hover-label-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  font-family: var(--sans);
+  font-size: 11px;
+}
+
+.hover-label-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .interaction-hint {
@@ -3805,6 +3828,173 @@ input[type='number'] {
   border-radius: 6px;
   background: rgba(15, 23, 42, 0.55);
   border: 1px solid var(--border);
+}
+
+/* Frequency Labels Manager */
+.waterfall-container.label-mode {
+  outline: 1px solid rgba(56, 189, 248, 0.55);
+  outline-offset: -1px;
+}
+
+.label-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.label-mini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.label-freq-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.label-freq-input-wrap input {
+  min-width: 0;
+  flex: 1;
+}
+
+.label-cat-color-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.label-cat-select {
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  color: var(--text-primary);
+  font-size: 11px;
+  padding: 4px 6px;
+  min-width: 96px;
+}
+
+.label-cat-select.compact {
+  min-width: 82px;
+  flex-shrink: 0;
+}
+
+.label-swatches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.label-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.1s ease;
+}
+
+.label-swatch:hover {
+  transform: scale(1.12);
+}
+
+.label-swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
+  transform: scale(1.12);
+}
+
+.label-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.label-filter-row .fav-search-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.label-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  transition: border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
+}
+
+.label-item:hover {
+  background: rgba(30, 41, 59, 0.72);
+  border-color: var(--border-strong);
+}
+
+.label-item.is-hidden {
+  opacity: 0.56;
+}
+
+.label-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.label-item-top input[type='checkbox'] {
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.label-item-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+
+.label-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.label-in-span-badge {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.label-item-notes {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.label-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 @media (max-width: 900px) {
