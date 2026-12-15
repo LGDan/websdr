@@ -30,7 +30,7 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'aprs' | 'tpms' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'mpt1327' | 'pager' | 'sstv' | 'lrpt';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'aprs' | 'tpms' | 'geo' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'mpt1327' | 'pager' | 'sstv' | 'lrpt';
 
 export interface AprsDecoderConfig {
   enabled: boolean;
@@ -684,6 +684,57 @@ export interface AdsbAircraftState {
   trail: AdsbTrailPoint[];
 }
 
+export interface GeoDecoderConfig {
+  enabled: boolean;
+  /** Calibration scale applied to the 12-bit live power count (default 10 W/unit). */
+  wattsPerUnit: number;
+  /** Energy counter scale in Wh per tick (default 1 Wh/tick = 0.001 kWh/tick). */
+  whPerUnit: number;
+}
+
+export interface GeoRawFrame {
+  timestampMs: number;
+  freqHz: number;
+  snrDb: number;
+  cfoHz: number;
+  baudHz: number;
+  /** 9-byte CRC-16/BUYPASS verified payload immediately following the 0x7BB9 sync word. */
+  payloadBytes: Uint8Array;
+  /** Received 16-bit CRC value (already verified against poly 0x8005, init 0x0000). */
+  crc16: number;
+}
+
+export interface GeoHistoryPoint {
+  timestampMs: number;
+  watts: number;
+  rawUnits: number;
+}
+
+export interface GeoTransmitterState {
+  idHex: string;
+  statusNibble: number;
+  rawPowerUnits: number;
+  watts: number;
+  peakWatts: number;
+  minWatts: number;
+  cumulativeRaw: number;
+  cumulativeKwh: number;
+  sessionDeltaWh: number;
+  impliedWattsFromEnergy: number | null;
+  packetsDecoded: number;
+  snrDb: number;
+  cfoHz: number;
+  freqHz: number;
+  lastHex: string;
+  lastSeenMs: number;
+  history: GeoHistoryPoint[];
+}
+
+export interface GeoLiveState {
+  packetsDecoded: number;
+  transmitters: GeoTransmitterState[];
+}
+
 export type DecodedProtocolKind =
   | 'meshtastic'
   | 'lorawan'
@@ -693,6 +744,7 @@ export type DecodedProtocolKind =
   | 'vdl2'
   | 'aprs'
   | 'tpms'
+  | 'geo'
   | 'ism'
   | 'dmr'
   | 'tetra'

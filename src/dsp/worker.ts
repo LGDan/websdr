@@ -240,6 +240,16 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         });
       }
 
+      if (result.geoFrames.length > 0) {
+        postOutbound(
+          {
+            type: 'geoFrames',
+            frames: result.geoFrames,
+          },
+          result.geoFrames.map((f) => f.payloadBytes.buffer),
+        );
+      }
+
       if (result.ismBursts.length > 0) {
         postOutbound({
           type: 'ismBursts',

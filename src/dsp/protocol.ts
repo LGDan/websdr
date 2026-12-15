@@ -6,6 +6,7 @@ import type {
   DabMscCif,
   DabTiiTransmitter,
   DmrRawBurst,
+  GeoRawFrame,
   IqBurstCapture,
   IsmPulseBurst,
   Mpt1327RawFrame,
@@ -59,6 +60,7 @@ export type DspWorkerOutbound =
   | { type: 'vdl2Frames'; frames: Vdl2RawFrame[]; activeChannelsHz: number[] }
   | { type: 'aprsFrames'; frames: AprsRawFrame[] }
   | { type: 'tpmsBursts'; bursts: TpmsRawBurst[] }
+  | { type: 'geoFrames'; frames: GeoRawFrame[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }

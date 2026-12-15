@@ -16,6 +16,7 @@ interface PacketConsoleProps {
   vdl2Enabled: boolean;
   aprsEnabled: boolean;
   tpmsEnabled: boolean;
+  geoEnabled?: boolean;
   ismEnabled: boolean;
   dmrEnabled: boolean;
   tetraEnabled: boolean;
@@ -45,6 +46,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   vdl2Enabled,
   aprsEnabled,
   tpmsEnabled,
+  geoEnabled = false,
   ismEnabled,
   dmrEnabled,
   tetraEnabled,
@@ -70,6 +72,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   if (vdl2Enabled) activeLabels.push('VDL2');
   if (aprsEnabled) activeLabels.push('APRS');
   if (tpmsEnabled) activeLabels.push('TPMS');
+  if (geoEnabled) activeLabels.push('GEO');
   if (dmrEnabled) activeLabels.push('DMR');
   if (tetraEnabled) activeLabels.push('TETRA');
   if (mpt1327Enabled) activeLabels.push('MPT1327');

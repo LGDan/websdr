@@ -20,7 +20,10 @@ import type {
   DmrLiveState,
   DmrRawBurst,
   DmrVoiceSlotFilter,
+  GeoDecoderConfig,
+  GeoLiveState,
   GeoPoint,
+  GeoRawFrame,
   IqBurstCapture,
   IsmDecoderConfig,
   IsmPulseBurst,
@@ -40,7 +43,13 @@ import type {
 } from './types';
 
 export type DecoderWorkerInbound =
-  | { type: 'config'; lora: LoraDecoderConfig; ism?: IsmDecoderConfig; tpms?: TpmsDecoderConfig }
+  | {
+      type: 'config';
+      lora: LoraDecoderConfig;
+      ism?: IsmDecoderConfig;
+      tpms?: TpmsDecoderConfig;
+      geo?: GeoDecoderConfig;
+    }
   | { type: 'setRefPos'; pos: GeoPoint | null }
   | { type: 'burst'; burst: IqBurstCapture }
   | { type: 'adsbFrames'; frames: AdsbRawFrame[] }
@@ -48,6 +57,7 @@ export type DecoderWorkerInbound =
   | { type: 'vdl2Frames'; frames: Vdl2RawFrame[]; activeChannelsHz?: number[] }
   | { type: 'aprsFrames'; frames: AprsRawFrame[] }
   | { type: 'tpmsBursts'; bursts: TpmsRawBurst[] }
+  | { type: 'geoFrames'; frames: GeoRawFrame[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
@@ -104,6 +114,7 @@ export type DecoderWorkerInbound =
   | { type: 'clearVdl2' }
   | { type: 'clearAprs' }
   | { type: 'clearTpms' }
+  | { type: 'clearGeo' }
   | { type: 'clearPager' }
   | { type: 'clearAdsb' }
   | {
@@ -116,6 +127,7 @@ export type DecoderWorkerInbound =
         | 'vdl2'
         | 'aprs'
         | 'tpms'
+        | 'geo'
         | 'ism'
         | 'dab'
         | 'dmr'
@@ -137,6 +149,7 @@ export type DecoderWorkerOutbound =
   | { type: 'vdl2State'; state: Vdl2LiveState }
   | { type: 'aprsState'; state: AprsLiveState }
   | { type: 'tpmsState'; state: TpmsLiveState }
+  | { type: 'geoState'; state: GeoLiveState }
   | { type: 'pagerState'; state: PagerLiveState }
   | { type: 'sstvRows'; rows: SstvRowEvent[]; status: SstvStatusSnapshot }
   | { type: 'sstvStatus'; status: SstvStatusSnapshot }

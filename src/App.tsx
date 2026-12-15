@@ -23,6 +23,8 @@ import type {
   DmrDecoderConfig,
   DmrLiveState,
   DmrVoiceSlotFilter,
+  GeoDecoderConfig,
+  GeoLiveState,
   GeoPoint,
   IqBurstCapture,
   IsmDecoderConfig,
@@ -433,6 +435,12 @@ export const App: React.FC = () => {
     includeUnknown: false,
   });
   const [tpmsState, setTpmsState] = useState<TpmsLiveState | null>(null);
+  const [geoConfig, setGeoConfig] = useState<GeoDecoderConfig>({
+    enabled: false,
+    wattsPerUnit: 10,
+    whPerUnit: 1,
+  });
+  const [geoState, setGeoState] = useState<GeoLiveState | null>(null);
   const [ismConfig, setIsmConfig] = useState<IsmDecoderConfig>(INITIAL_ISM_CONFIG);
   const [dabConfig, setDabConfig] = useState<DabDecoderConfig>(INITIAL_DAB_CONFIG);
   const [dmrConfig, setDmrConfig] = useState<DmrDecoderConfig>({
@@ -513,6 +521,8 @@ export const App: React.FC = () => {
   aprsConfigRef.current = aprsConfig;
   const tpmsConfigRef = useRef(tpmsConfig);
   tpmsConfigRef.current = tpmsConfig;
+  const geoConfigRef = useRef(geoConfig);
+  geoConfigRef.current = geoConfig;
   const dabConfigRef = useRef(dabConfig);
   dabConfigRef.current = dabConfig;
   const dmrConfigRef = useRef(dmrConfig);
@@ -914,6 +924,8 @@ export const App: React.FC = () => {
         setAprsState(msg.state);
       } else if (msg.type === 'tpmsState') {
         setTpmsState(msg.state);
+      } else if (msg.type === 'geoState') {
+        setGeoState(msg.state);
       }
     };
 
@@ -922,6 +934,7 @@ export const App: React.FC = () => {
       lora: loraConfigRef.current,
       ism: ismConfigRef.current,
       tpms: tpmsConfigRef.current,
+      geo: geoConfigRef.current,
     } satisfies DecoderWorkerInbound);
     if (rxPosRef.current) {
       decoderWorker.postMessage({
@@ -1010,6 +1023,14 @@ export const App: React.FC = () => {
           type: 'tpmsBursts',
           bursts: msg.bursts,
         } satisfies DecoderWorkerInbound);
+      } else if (msg.type === 'geoFrames' && msg.frames.length > 0) {
+        decoderWorker.postMessage(
+          {
+            type: 'geoFrames',
+            frames: msg.frames,
+          } satisfies DecoderWorkerInbound,
+          msg.frames.map((f) => f.payloadBytes.buffer),
+        );
       } else if (msg.type === 'ismBursts' && msg.bursts.length > 0) {
         decoderWorker.postMessage({
           type: 'ismBursts',
@@ -1165,6 +1186,7 @@ export const App: React.FC = () => {
         vdl2ChannelsHz: vdl2ConfigRef.current.channelsHz,
         aprsDecoderEnabled: aprsConfigRef.current.enabled,
         tpmsDecoderEnabled: tpmsConfigRef.current.enabled,
+        geoDecoderEnabled: geoConfigRef.current.enabled,
         ismDecoderEnabled: ism.enabled,
         ismBandwidthHz: ism.bandwidthHz,
         ismThresholdDb: ism.thresholdDb,
@@ -2442,6 +2464,7 @@ export const App: React.FC = () => {
         | 'vdl2'
         | 'aprs'
         | 'tpms'
+        | 'geo'
         | 'ism'
         | 'dab'
         | 'dmr'
@@ -2941,6 +2964,33 @@ export const App: React.FC = () => {
     postToDecoder({ type: 'clearTpms' });
   }, [postToDecoder]);
 
+  const handleUpdateGeoConfig = useCallback(
+    (partial: Partial<GeoDecoderConfig>) => {
+      setGeoConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: { geoDecoderEnabled: next.enabled },
+        });
+        postToDecoder({
+          type: 'config',
+          lora: loraConfigRef.current,
+          ism: ismConfigRef.current,
+          tpms: tpmsConfigRef.current,
+          geo: next,
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleClearGeo = useCallback(() => {
+    setGeoState(null);
+    postToDecoder({ type: 'clearGeo' });
+  }, [postToDecoder]);
+
   const handleUpdateVdl2Config = useCallback(
     (partial: Partial<Vdl2DecoderConfig>) => {
       setVdl2Config((prev) => {
@@ -3191,6 +3241,69 @@ export const App: React.FC = () => {
           mode: 'NFM',
           bandwidthHz: 25_000,
           tpmsDecoderEnabled: true,
+        },
+      });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleTuneGeoFreq = useCallback(
+    async (freqHz?: number) => {
+      const targetFreq = freqHz ?? 868_300_000;
+      setGeoConfig((prev) => {
+        const next = { ...prev, enabled: true };
+        postToDecoder({
+          type: 'config',
+          lora: loraConfigRef.current,
+          ism: ismConfigRef.current,
+          tpms: tpmsConfigRef.current,
+          geo: next,
+        });
+        return next;
+      });
+      setConsoleOpen(true);
+
+      const r = radioRef.current;
+      let actualRate = r.sampleRateHz;
+      // Ensure at least 1.024 MSPS so the 512 kHz GEO FSK tap cleanly captures ±85 kHz deviation
+      if (actualRate < 1_024_000) {
+        const targetRate = 1_024_000;
+        if (sourceRef.current) {
+          actualRate = await sourceRef.current.setSampleRate(targetRate);
+        } else {
+          actualRate = targetRate;
+        }
+      }
+
+      let nextCenter = r.centerFreqHz;
+      let nextVfo = Math.round(targetFreq - r.centerFreqHz);
+      const halfSpan = actualRate * 0.42;
+      if (Math.abs(nextVfo) > halfSpan || Math.abs(nextVfo) < 60_000) {
+        nextCenter = Math.round(targetFreq - 180_000);
+        nextVfo = 180_000;
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(nextCenter);
+        }
+        setClearSignal((n) => n + 1);
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        sampleRateHz: actualRate,
+        centerFreqHz: nextCenter,
+        vfoOffsetHz: nextVfo,
+        mode: 'WFM',
+        bandwidthHz: 200_000,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          sampleRateHz: actualRate,
+          centerFreqHz: nextCenter,
+          vfoOffsetHz: nextVfo,
+          mode: 'WFM',
+          bandwidthHz: 200_000,
+          geoDecoderEnabled: true,
         },
       });
     },
@@ -3799,6 +3912,7 @@ export const App: React.FC = () => {
               vdl2Enabled={vdl2Config.enabled}
               aprsEnabled={aprsConfig.enabled}
               tpmsEnabled={tpmsConfig.enabled}
+              geoEnabled={geoConfig.enabled}
               ismEnabled={ismConfig.enabled}
               dmrEnabled={dmrConfig.enabled}
               tetraEnabled={tetraConfig.enabled}
@@ -3817,6 +3931,7 @@ export const App: React.FC = () => {
                 setVdl2State(null);
                 setAprsState(null);
                 setTpmsState(null);
+                setGeoState(null);
                 setPagerState(null);
                 postToDecoder({ type: 'clearAdsb' });
                 postToDecoder({ type: 'clearDmr' });
@@ -3825,6 +3940,7 @@ export const App: React.FC = () => {
                 postToDecoder({ type: 'clearVdl2' });
                 postToDecoder({ type: 'clearAprs' });
                 postToDecoder({ type: 'clearTpms' });
+                postToDecoder({ type: 'clearGeo' });
                 postToDecoder({ type: 'clearPager' });
               }}
               onExportBurst={handleExportBurst}
@@ -3938,6 +4054,7 @@ export const App: React.FC = () => {
                 vdl2Config.enabled ||
                 aprsConfig.enabled ||
                 tpmsConfig.enabled ||
+                geoConfig.enabled ||
                 ismConfig.enabled ||
                 dabConfig.enabled ||
                 dmrConfig.enabled ||
@@ -4072,6 +4189,7 @@ export const App: React.FC = () => {
                 loraConfig.enabled ||
                   ismConfig.enabled ||
                   tpmsConfig.enabled ||
+                  geoConfig.enabled ||
                   aprsConfig.enabled ||
                   dmrConfig.enabled ||
                   tetraConfig.enabled ||
@@ -4156,6 +4274,8 @@ export const App: React.FC = () => {
                 aprsState={aprsState}
                 tpmsConfig={tpmsConfig}
                 tpmsState={tpmsState}
+                geoConfig={geoConfig}
+                geoState={geoState}
                 ismConfig={ismConfig}
                 dabConfig={dabConfig}
                 dabEnsemble={dabEnsemble}
@@ -4189,6 +4309,7 @@ export const App: React.FC = () => {
                       p.protocol !== 'vdl2' &&
                       p.protocol !== 'aprs' &&
                       p.protocol !== 'tpms' &&
+                      p.protocol !== 'geo' &&
                       p.protocol !== 'ism' &&
                       p.protocol !== 'dmr' &&
                       p.protocol !== 'tetra' &&
@@ -4213,6 +4334,9 @@ export const App: React.FC = () => {
                 }
                 tpmsPacketsDecoded={
                   decodedPackets.filter((p) => p.protocol === 'tpms').length
+                }
+                geoPacketsDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'geo').length
                 }
                 ismPacketsDecoded={
                   decodedPackets.filter((p) => p.protocol === 'ism').length
@@ -4247,6 +4371,9 @@ export const App: React.FC = () => {
                 onUpdateTpmsConfig={handleUpdateTpmsConfig}
                 onTuneTpmsFreq={(f) => void handleTuneTpmsFreq(f)}
                 onClearTpms={handleClearTpms}
+                onUpdateGeoConfig={handleUpdateGeoConfig}
+                onTuneGeoFreq={(f) => void handleTuneGeoFreq(f)}
+                onClearGeo={handleClearGeo}
                 onUpdateIsmConfig={handleUpdateIsmConfig}
                 onUpdateDabConfig={handleUpdateDabConfig}
                 onUpdateDmrConfig={handleUpdateDmrConfig}
@@ -4336,6 +4463,7 @@ export const App: React.FC = () => {
                       else if (dec === 'vdl2') handleUpdateVdl2Config({ enabled: true });
                       else if (dec === 'aprs') void handleTuneAprsFreq();
                       else if (dec === 'tpms') void handleTuneTpmsFreq();
+                      else if (dec === 'geo') void handleTuneGeoFreq();
                       else if (dec === 'adsb') handleUpdateAdsbConfig({ enabled: true });
                       else if (dec === 'dab') handleUpdateDabConfig({ enabled: true });
                     }}

@@ -31,6 +31,8 @@ import type {
   DmrDecoderConfig,
   DmrLiveState,
   DmrVoiceSlotFilter,
+  GeoDecoderConfig,
+  GeoLiveState,
   IsmDecoderConfig,
   LoraDecoderConfig,
   LoraProfileId,
@@ -52,6 +54,7 @@ import type {
 } from '../../decoders/types';
 import type { DemodulationMode } from '../../types/sdr';
 import { AprsPanel } from './AprsPanel';
+import { GeoPanel } from './GeoPanel';
 import { LrptPanel } from './LrptPanel';
 import { Mpt1327Panel } from './Mpt1327Panel';
 import { SstvPanel, type SstvGalleryItem } from './SstvPanel';
@@ -74,6 +77,8 @@ interface DecoderPanelProps {
   aprsState: AprsLiveState | null;
   tpmsConfig: TpmsDecoderConfig;
   tpmsState: TpmsLiveState | null;
+  geoConfig: GeoDecoderConfig;
+  geoState: GeoLiveState | null;
   ismConfig: IsmDecoderConfig;
   dabConfig: DabDecoderConfig;
   dabEnsemble: DabEnsembleState | null;
@@ -105,6 +110,7 @@ interface DecoderPanelProps {
   vdl2FramesDecoded: number;
   aprsPacketsDecoded: number;
   tpmsPacketsDecoded: number;
+  geoPacketsDecoded: number;
   ismPacketsDecoded: number;
   dmrPacketsDecoded: number;
   tetraPacketsDecoded: number;
@@ -126,6 +132,9 @@ interface DecoderPanelProps {
   onUpdateTpmsConfig: (partial: Partial<TpmsDecoderConfig>) => void;
   onTuneTpmsFreq: (freqHz?: number) => void;
   onClearTpms: () => void;
+  onUpdateGeoConfig: (partial: Partial<GeoDecoderConfig>) => void;
+  onTuneGeoFreq: (freqHz?: number) => void;
+  onClearGeo: () => void;
   onUpdateIsmConfig: (partial: Partial<IsmDecoderConfig>) => void;
   onUpdateDabConfig: (partial: Partial<DabDecoderConfig>) => void;
   onUpdateDmrConfig: (partial: Partial<DmrDecoderConfig>) => void;
@@ -170,6 +179,7 @@ interface DecoderPanelProps {
       | 'vdl2'
       | 'aprs'
       | 'tpms'
+      | 'geo'
       | 'ism'
       | 'dab'
       | 'dmr'
@@ -203,6 +213,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   aprsState,
   tpmsConfig,
   tpmsState,
+  geoConfig,
+  geoState,
   ismConfig,
   dabConfig,
   dabEnsemble,
@@ -234,6 +246,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   vdl2FramesDecoded,
   aprsPacketsDecoded,
   tpmsPacketsDecoded,
+  geoPacketsDecoded,
   ismPacketsDecoded,
   dmrPacketsDecoded,
   tetraPacketsDecoded,
@@ -255,6 +268,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateTpmsConfig,
   onTuneTpmsFreq,
   onClearTpms,
+  onUpdateGeoConfig,
+  onTuneGeoFreq,
+  onClearGeo,
   onUpdateIsmConfig,
   onUpdateDabConfig,
   onUpdateDmrConfig,
@@ -416,6 +432,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('tpms')}
         >
           TPMS {tpmsConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'geo' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('geo')}
+        >
+          GEO {geoConfig.enabled ? '●' : ''}
         </button>
         <button
           className={`mode-btn ${activeDecoder === 'dmr' ? 'active' : ''}`}
@@ -983,6 +1005,17 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onTuneTpmsFreq={onTuneTpmsFreq}
           onClearTpms={onClearTpms}
           onRunLoopback={() => onRunLoopback('tpms')}
+        />
+      ) : activeDecoder === 'geo' ? (
+        <GeoPanel
+          config={geoConfig}
+          state={geoState}
+          tunedFreqHz={centerFreqHz + vfoOffsetHz}
+          packetsDecoded={geoPacketsDecoded}
+          onUpdateConfig={onUpdateGeoConfig}
+          onTuneGeoFreq={onTuneGeoFreq}
+          onClearGeo={onClearGeo}
+          onRunLoopback={() => onRunLoopback('geo')}
         />
       ) : activeDecoder === 'dmr' ? (
         <>

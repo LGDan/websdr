@@ -8,6 +8,7 @@ import {
   type DabPhyStepResult,
 } from '../decoders/dab/dabOfdmPhy';
 import { DmrPhyScanner } from '../decoders/dmr/dmrPhy';
+import { GeoLegatoPhyScanner } from '../decoders/geo/geoPhy';
 import { IsmOokSlicer } from '../decoders/ism/ismPhy';
 import {
   LrptOqpskDemodulator,
@@ -24,6 +25,7 @@ import type {
   AdsbRawFrame,
   AprsRawFrame,
   DmrRawBurst,
+  GeoRawFrame,
   IqBurstCapture,
   IsmPulseBurst,
   Mpt1327RawFrame,
@@ -97,6 +99,7 @@ export interface DspPipelineConfig {
   vdl2ChannelsHz?: number[];
   aprsDecoderEnabled?: boolean;
   tpmsDecoderEnabled?: boolean;
+  geoDecoderEnabled?: boolean;
   ismDecoderEnabled?: boolean;
   ismBandwidthHz?: number;
   ismThresholdDb?: number;
@@ -125,6 +128,7 @@ export interface DspProcessResult {
   vdl2ActiveChannelsHz: number[];
   aprsFrames: AprsRawFrame[];
   tpmsBursts: TpmsRawBurst[];
+  geoFrames: GeoRawFrame[];
   ismBursts: IsmPulseBurst[];
   dmrBursts: DmrRawBurst[];
   tetraBursts: TetraRawBurst[];
@@ -144,6 +148,7 @@ interface VfoDecoderAccumulator {
   burstCapture: IqBurstCapture | null;
   ismBursts: IsmPulseBurst[];
   tpmsBursts: TpmsRawBurst[];
+  geoFrames: GeoRawFrame[];
   aprsFrames: AprsRawFrame[];
   dmrBursts: DmrRawBurst[];
   tetraBursts: TetraRawBurst[];
@@ -201,6 +206,9 @@ export class DspPipeline {
   private tpmsNco = new ComplexNco();
   private tpmsDecimator: ChannelDecimator;
   private tpmsScanner = new TpmsPhyScanner();
+  private geoNco = new ComplexNco();
+  private geoDecimator: ChannelDecimator;
+  private geoScanner = new GeoLegatoPhyScanner();
   private ismNco = new ComplexNco();
   private ismDecimator: ChannelDecimator;
   private ismSlicer = new IsmOokSlicer();
@@ -291,6 +299,7 @@ export class DspPipeline {
     );
     this.aprsDecimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 12_500);
     this.tpmsDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 140_000);
+    this.geoDecimator = new ChannelDecimator(this.config.sampleRateHz, 512_000, 240_000);
     this.ismDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 120_000);
     this.dmrDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
     this.tetraDecimator = new ChannelDecimator(this.config.sampleRateHz, 72_000, 26_000);
@@ -405,6 +414,7 @@ export class DspPipeline {
       this.config.vdl2ChannelsHz !== prev.vdl2ChannelsHz ||
       this.config.aprsDecoderEnabled !== prev.aprsDecoderEnabled ||
       this.config.tpmsDecoderEnabled !== prev.tpmsDecoderEnabled ||
+      this.config.geoDecoderEnabled !== prev.geoDecoderEnabled ||
       this.config.ismDecoderEnabled !== prev.ismDecoderEnabled ||
       this.config.ismBandwidthHz !== prev.ismBandwidthHz ||
       this.config.ismThresholdDb !== prev.ismThresholdDb ||
@@ -449,6 +459,9 @@ export class DspPipeline {
       }
       if (this.config.tpmsDecoderEnabled !== prev.tpmsDecoderEnabled) {
         this.tpmsScanner.reset();
+      }
+      if (this.config.geoDecoderEnabled !== prev.geoDecoderEnabled) {
+        this.geoScanner.reset();
       }
       if (this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled) {
         this.pagerScanner.reset();
@@ -509,6 +522,9 @@ export class DspPipeline {
     this.tpmsNco.reset();
     this.tpmsDecimator.reset();
     this.tpmsScanner.reset();
+    this.geoNco.reset();
+    this.geoDecimator.reset();
+    this.geoScanner.reset();
     this.ismNco.reset();
     this.ismDecimator.reset();
     this.ismSlicer.reset();
@@ -567,6 +583,7 @@ export class DspPipeline {
         ismBandwidthHz: this.config.ismBandwidthHz ?? 120_000,
         ismThresholdDb: this.config.ismThresholdDb ?? 9,
         tpmsEnabled: Boolean(this.config.tpmsDecoderEnabled),
+        geoEnabled: Boolean(this.config.geoDecoderEnabled),
         aprsEnabled: Boolean(this.config.aprsDecoderEnabled),
         dmrEnabled: Boolean(this.config.dmrDecoderEnabled),
         tetraEnabled: Boolean(this.config.tetraDecoderEnabled),
@@ -588,6 +605,7 @@ export class DspPipeline {
       c.loraDecoderEnabled ||
         c.ismDecoderEnabled ||
         c.tpmsDecoderEnabled ||
+        c.geoDecoderEnabled ||
         c.aprsDecoderEnabled ||
         c.dmrDecoderEnabled ||
         c.tetraDecoderEnabled ||
@@ -607,6 +625,9 @@ export class DspPipeline {
     this.tpmsNco.reset();
     this.tpmsDecimator.reset();
     this.tpmsScanner.reset();
+    this.geoNco.reset();
+    this.geoDecimator.reset();
+    this.geoScanner.reset();
     this.aprsNco.reset();
     this.aprsDecimator.reset();
     this.aprsScanner.reset();
@@ -774,6 +795,23 @@ export class DspPipeline {
             tunedHz,
           );
           for (const b of rx) acc.tpmsBursts.push(b);
+        }
+      }
+
+      if (this.config.geoDecoderEnabled) {
+        this.geoNco.mix(f32, numComplex, this.decoderShiftedIq);
+        const geoCount = this.geoDecimator.process(
+          this.decoderShiftedIq,
+          numComplex,
+          this.decoderBasebandIq,
+        );
+        if (geoCount > 0) {
+          const rx = this.geoScanner.processBasebandIq(
+            this.decoderBasebandIq,
+            geoCount,
+            tunedHz,
+          );
+          for (const fr of rx) acc.geoFrames.push(fr);
         }
       }
 
@@ -957,6 +995,9 @@ export class DspPipeline {
     this.tpmsNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const tpmsRate = this.tpmsDecimator.configure(this.config.sampleRateHz, 256_000, 140_000);
     this.tpmsScanner.configure(tpmsRate);
+    this.geoNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const geoRate = this.geoDecimator.configure(this.config.sampleRateHz, 512_000, 240_000);
+    this.geoScanner.configure(geoRate);
     this.ismNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const ismBw = Math.max(10_000, Math.min(200_000, this.config.ismBandwidthHz ?? 120_000));
     const ismRate = this.ismDecimator.configure(this.config.sampleRateHz, 256_000, ismBw);
@@ -1006,6 +1047,7 @@ export class DspPipeline {
         vdl2ActiveChannelsHz: [],
         aprsFrames: [],
         tpmsBursts: [],
+        geoFrames: [],
         ismBursts: [],
         dmrBursts: [],
         tetraBursts: [],
@@ -1058,6 +1100,7 @@ export class DspPipeline {
       burstCapture: null,
       ismBursts: [],
       tpmsBursts: [],
+      geoFrames: [],
       aprsFrames: [],
       dmrBursts: [],
       tetraBursts: [],
@@ -1299,6 +1342,7 @@ export class DspPipeline {
       vdl2ActiveChannelsHz,
       aprsFrames: vfoAcc.aprsFrames,
       tpmsBursts: vfoAcc.tpmsBursts,
+      geoFrames: vfoAcc.geoFrames,
       ismBursts: vfoAcc.ismBursts,
       dmrBursts: vfoAcc.dmrBursts,
       tetraBursts: vfoAcc.tetraBursts,

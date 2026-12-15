@@ -17,6 +17,7 @@
 import { AprsPhyScanner } from '../decoders/aprs/aprsPhy';
 import { IqBurstDetector } from '../decoders/burstDetector';
 import { DmrPhyScanner } from '../decoders/dmr/dmrPhy';
+import { GeoLegatoPhyScanner } from '../decoders/geo/geoPhy';
 import { IsmOokSlicer } from '../decoders/ism/ismPhy';
 import { Mpt1327PhyScanner } from '../decoders/mpt1327/mpt1327Phy';
 import { PagerPhyScanner } from '../decoders/pager/pagerPhy';
@@ -25,6 +26,7 @@ import { TpmsPhyScanner } from '../decoders/tpms/tpmsPhy';
 import type {
   AprsRawFrame,
   DmrRawBurst,
+  GeoRawFrame,
   IqBurstCapture,
   IsmPulseBurst,
   Mpt1327RawFrame,
@@ -46,6 +48,7 @@ export interface ParallelDecoderFlags {
   ismBandwidthHz: number;
   ismThresholdDb: number;
   tpmsEnabled: boolean;
+  geoEnabled: boolean;
   aprsEnabled: boolean;
   dmrEnabled: boolean;
   tetraEnabled: boolean;
@@ -59,6 +62,7 @@ export interface ParallelDecodeAccumulator {
   burstCapture: IqBurstCapture | null;
   ismBursts: IsmPulseBurst[];
   tpmsBursts: TpmsRawBurst[];
+  geoFrames: GeoRawFrame[];
   aprsFrames: AprsRawFrame[];
   dmrBursts: DmrRawBurst[];
   tetraBursts: TetraRawBurst[];
@@ -73,6 +77,7 @@ interface TapSlot {
   lora?: { nco: ComplexNco; decimator: ChannelDecimator; detector: IqBurstDetector };
   ism?: { nco: ComplexNco; decimator: ChannelDecimator; slicer: IsmOokSlicer };
   tpms?: { nco: ComplexNco; decimator: ChannelDecimator; scanner: TpmsPhyScanner };
+  geo?: { nco: ComplexNco; decimator: ChannelDecimator; scanner: GeoLegatoPhyScanner };
   aprs?: { nco: ComplexNco; decimator: ChannelDecimator; scanner: AprsPhyScanner };
   dmr?: { nco: ComplexNco; decimator: ChannelDecimator; scanner: DmrPhyScanner };
   tetra?: { nco: ComplexNco; decimator: ChannelDecimator; scanner: TetraPhyScanner };
@@ -93,6 +98,7 @@ export class ParallelMonitorTapBank {
     ismBandwidthHz: 120_000,
     ismThresholdDb: 9,
     tpmsEnabled: false,
+    geoEnabled: false,
     aprsEnabled: false,
     dmrEnabled: false,
     tetraEnabled: false,
@@ -132,6 +138,7 @@ export class ParallelMonitorTapBank {
       f.loraEnabled ||
       f.ismEnabled ||
       f.tpmsEnabled ||
+      f.geoEnabled ||
       f.aprsEnabled ||
       f.dmrEnabled ||
       f.tetraEnabled ||
@@ -247,6 +254,22 @@ export class ParallelMonitorTapBank {
       tap.tpms.scanner.configure(rate);
     } else {
       tap.tpms = undefined;
+    }
+
+    // GEO Legato / Minim+ 868 MHz
+    if (f.geoEnabled) {
+      if (!tap.geo) {
+        tap.geo = {
+          nco: new ComplexNco(),
+          decimator: new ChannelDecimator(fs, 512_000, 240_000),
+          scanner: new GeoLegatoPhyScanner(),
+        };
+      }
+      tap.geo.nco.configure(tap.offsetHz, fs);
+      const rate = tap.geo.decimator.configure(fs, 512_000, 240_000);
+      tap.geo.scanner.configure(rate);
+    } else {
+      tap.geo = undefined;
     }
 
     // APRS
@@ -373,6 +396,15 @@ export class ParallelMonitorTapBank {
         if (cnt > 0) {
           const rx = tap.tpms.scanner.processBasebandIq(base, cnt, freqHz);
           for (const b of rx) acc.tpmsBursts.push(b);
+        }
+      }
+
+      if (f.geoEnabled && tap.geo) {
+        tap.geo.nco.mix(f32, numComplex, shifted);
+        const cnt = tap.geo.decimator.process(shifted, numComplex, base);
+        if (cnt > 0) {
+          const rx = tap.geo.scanner.processBasebandIq(base, cnt, freqHz);
+          for (const fr of rx) acc.geoFrames.push(fr);
         }
       }
 

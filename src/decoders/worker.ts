@@ -17,6 +17,8 @@ import {
   DmrSessionTracker,
 } from './dmr/dmrDissector';
 import { DmrPhyScanner, modulateDmrBurstsIq } from './dmr/dmrPhy';
+import { GeoSessionTracker } from './geo/geoDissector';
+import { GeoLegatoPhyScanner, modulateGeoLegatoIq } from './geo/geoPhy';
 import { dissectIsmBurst } from './ism/ismDissector';
 import {
   encodeEv1527FobPulses,
@@ -96,6 +98,7 @@ const mpt1327Tracker = new Mpt1327SessionTracker();
 const vdl2Tracker = new Vdl2SessionTracker();
 const aprsTracker = new AprsSessionTracker();
 const tpmsTracker = new TpmsSessionTracker();
+const geoTracker = new GeoSessionTracker();
 const pagerTracker = new PagerSessionTracker();
 let lastTetraStatePostMs = 0;
 let lastMpt1327StatePostMs = 0;
@@ -599,6 +602,10 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     if (msg.tpms) {
       tpmsConfig = { ...msg.tpms };
     }
+    if (msg.geo) {
+      geoTracker.setCalibration(msg.geo.wattsPerUnit, msg.geo.whPerUnit);
+      postOut({ type: 'geoState', state: geoTracker.getState() });
+    }
     return;
   }
 
@@ -983,7 +990,64 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'geoFrames') {
+    const packets: DecodedPacket[] = [];
+    for (const f of msg.frames) {
+      const p = geoTracker.processFrame(f);
+      if (p) packets.push(p);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    postOut({ type: 'geoState', state: geoTracker.getState() });
+    return;
+  }
+
+  if (msg.type === 'clearGeo') {
+    geoTracker.reset();
+    postOut({ type: 'geoState', state: geoTracker.getState() });
+    return;
+  }
+
   if (msg.type === 'runLoopback') {
+    if (msg.kind === 'geo') {
+      const scanner = new GeoLegatoPhyScanner(512_000);
+      const samples = [
+        { rawPowerUnits: 62, cumulativeRaw: 2_454_263, dtMs: 0 },
+        { rawPowerUnits: 64, cumulativeRaw: 2_454_264, dtMs: 2854 },
+        { rawPowerUnits: 333, cumulativeRaw: 2_454_267, dtMs: 5708 },
+        { rawPowerUnits: 334, cumulativeRaw: 2_454_270, dtMs: 8562 },
+      ];
+      const baseNow = Date.now() - 9000;
+      const packets: DecodedPacket[] = [];
+      for (const s of samples) {
+        scanner.reset();
+        const mod = modulateGeoLegatoIq({
+          idHex: '97069305',
+          rawPowerUnits: s.rawPowerUnits,
+          cumulativeRaw: s.cumulativeRaw,
+          sampleRateHz: 512_000,
+          freqOffsetHz: -3_000,
+          snrDb: 26,
+        });
+        const frames = scanner.processBasebandIq(
+          mod.iq,
+          mod.iq.length >>> 1,
+          868_297_000,
+          baseNow + s.dtMs,
+        );
+        for (const f of frames) {
+          const p = geoTracker.processFrame(f);
+          if (p) packets.push(p);
+        }
+      }
+      if (packets.length > 0) {
+        postOut({ type: 'packets', packets });
+      }
+      postOut({ type: 'geoState', state: geoTracker.getState() });
+      return;
+    }
+
     if (msg.kind === 'pocsag') {
       const bits = encodePocsagMessageBits({
         ric: 1234567,

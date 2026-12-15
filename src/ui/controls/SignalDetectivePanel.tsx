@@ -24,6 +24,7 @@ const DECODER_LABELS: Record<ActiveDecoderId, string> = {
   vdl2: 'VDL2',
   aprs: 'APRS',
   tpms: 'TPMS',
+  geo: 'GEO Energy',
   dmr: 'DMR',
   tetra: 'TETRA',
   mpt1327: 'MPT-1327',
