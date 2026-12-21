@@ -147,6 +147,7 @@ interface AstronomyViewProps {
   radiometerConfig: RadiometerConfig;
   radiometerSnapshot: RadiometerSnapshot | null;
   astroSimConfig: AstroSimConfig;
+  isMobile?: boolean;
   getSimUtcMs: () => number;
   scanRecording: boolean;
   scanSlices: readonly AstroScanSlice[];
@@ -176,6 +177,7 @@ export const AstronomyView: React.FC<AstronomyViewProps> = ({
   radiometerConfig,
   radiometerSnapshot,
   astroSimConfig,
+  isMobile = false,
   getSimUtcMs,
   scanRecording,
   scanSlices,
@@ -207,6 +209,7 @@ export const AstronomyView: React.FC<AstronomyViewProps> = ({
   const [maxDb, setMaxDb] = useState<number>(1.6);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [skyOpen, setSkyOpen] = useState<boolean>(false);
+  const [mobileAimOpen, setMobileAimOpen] = useState<boolean>(false);
   const [specHover, setSpecHover] = useState<{
     xCss: number;
     freqHz: number;
@@ -1059,7 +1062,110 @@ export const AstronomyView: React.FC<AstronomyViewProps> = ({
   };
 
   return (
-    <div className="astro-viewport">
+    <div className={`astro-viewport ${isMobile ? 'is-mobile' : ''}`}>
+      {isMobile ? (
+        <>
+          {/* Mobile Screen 06: Compact Top Astro Header */}
+          <div className="m-astro-header">
+            <select
+              className="m-astro-preset-select"
+              value={presetId}
+              onChange={(e) => {
+                const id = e.target.value as AstroPresetId;
+                const p = ASTRO_PRESETS.find((x) => x.id === id) ?? ASTRO_PRESETS[0];
+                onTunePreset(id, p.defaultCenterFreqHz);
+              }}
+              aria-label="Astronomy target preset"
+            >
+              {ASTRO_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="m-astro-pill sky"
+              onClick={() => setSkyOpen(true)}
+            >
+              🌐 3D Sky
+            </button>
+            <button
+              type="button"
+              className="m-astro-pill"
+              onClick={() => setGuideOpen(true)}
+            >
+              ?
+            </button>
+            {!isConnected ? (
+              <button
+                type="button"
+                className="m-astro-pill play"
+                onClick={onLaunchMilkyWaySim}
+              >
+                ▶ Sim
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`m-astro-pill ${scanRecording ? 'rec' : 'play'}`}
+                onClick={onToggleScanRecording}
+              >
+                {scanRecording ? `● ${scanSlices.length}` : '● Scan'}
+              </button>
+            )}
+          </div>
+
+          {/* Live Galactic Coordinate Strip + Aim Drawer Toggle */}
+          <div className="m-astro-coord-bar mono">
+            <span className="astro-gal-coord">
+              l={currentPointing.galLDeg.toFixed(1)}° b=
+              {currentPointing.galBDeg >= 0 ? '+' : ''}
+              {currentPointing.galBDeg.toFixed(1)}°
+            </span>
+            <span className="m-astro-azel">
+              Az {Math.round(dishAzDeg)}° · El {Math.round(dishElDeg)}°
+            </span>
+            <button
+              type="button"
+              className={`m-astro-aim-btn ${mobileAimOpen ? 'active' : ''}`}
+              onClick={() => setMobileAimOpen((o) => !o)}
+            >
+              Aim {mobileAimOpen ? '▴' : '▾'}
+            </button>
+          </div>
+
+          {mobileAimOpen && (
+            <div className="m-astro-aim-drawer">
+              <div className="m-astro-aim-row">
+                <span className="mono">Az {Math.round(dishAzDeg)}°</span>
+                <input
+                  type="range"
+                  className="m-chunky-slider"
+                  min={0}
+                  max={360}
+                  step={1}
+                  value={dishAzDeg}
+                  onChange={(e) => onChangeDishPointing(Number(e.target.value), dishElDeg)}
+                />
+              </div>
+              <div className="m-astro-aim-row">
+                <span className="mono">El {Math.round(dishElDeg)}°</span>
+                <input
+                  type="range"
+                  className="m-chunky-slider"
+                  min={0}
+                  max={90}
+                  step={1}
+                  value={dishElDeg}
+                  onChange={(e) => onChangeDishPointing(dishAzDeg, Number(e.target.value))}
+                />
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
       {/* Row 1: Target Preset, Pointing & Live Sky Coordinates */}
       <div className="astro-toolbar">
         <div className="astro-group">
@@ -1271,6 +1377,8 @@ export const AstronomyView: React.FC<AstronomyViewProps> = ({
           )}
         </div>
       </div>
+        </>
+      )}
 
       {/* Upper Pane: High-DPI Integrated Spectrum */}
       <div className="astro-pane astro-spec-pane">
@@ -1459,6 +1567,78 @@ export const AstronomyView: React.FC<AstronomyViewProps> = ({
           />
         </div>
       </div>
+
+      {/* Mobile Scrollable Calibration & Simulator Quick Deck */}
+      {isMobile && (
+        <div className="m-astro-deck">
+          <div className="m-astro-deck-row">
+            {isSyntheticSource && (
+              <>
+                <button
+                  type="button"
+                  className={`m-seg-pill ${astroSimConfig.enabled ? 'active' : ''}`}
+                  onClick={() => onUpdateAstroSim({ enabled: !astroSimConfig.enabled })}
+                >
+                  Sim {astroSimConfig.speedMultiplier}×
+                </button>
+                <button
+                  type="button"
+                  className="m-seg-pill"
+                  onClick={() => {
+                    const speeds = [1, 60, 300, 900];
+                    const idx = speeds.indexOf(astroSimConfig.speedMultiplier);
+                    onUpdateAstroSim({ speedMultiplier: speeds[(idx + 1) % speeds.length] });
+                  }}
+                >
+                  Speed ↻
+                </button>
+                <button
+                  type="button"
+                  className={`m-seg-pill ${astroSimConfig.coldLoad ? 'warn' : ''}`}
+                  onClick={() => onUpdateAstroSim({ coldLoad: !astroSimConfig.coldLoad })}
+                >
+                  {astroSimConfig.coldLoad ? '50 Ω ON' : 'Sky Beam'}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className={`m-seg-pill ${radiometerConfig.polyFlatten ? 'active' : ''}`}
+              onClick={() => onUpdateRadiometer({ polyFlatten: !radiometerConfig.polyFlatten })}
+            >
+              Poly Flat {radiometerConfig.polyFlatten ? '✓' : ''}
+            </button>
+            <button
+              type="button"
+              className="m-seg-pill"
+              onClick={() => {
+                const opts = [1, 4, 8, 16];
+                const idx = opts.indexOf(smoothBins);
+                setSmoothBins(opts[(idx + 1) % opts.length]);
+              }}
+            >
+              Smooth {smoothBins}×
+            </button>
+            <button
+              type="button"
+              className={`m-seg-pill ${radiometerSnapshot?.hasReference ? 'active' : ''}`}
+              onClick={onCaptureReference}
+              disabled={!radiometerSnapshot}
+            >
+              {radiometerSnapshot?.hasReference ? '✓ Ref' : 'Cap Ref'}
+            </button>
+            <button type="button" className="m-seg-pill" onClick={onResetIntegration}>
+              Reset
+            </button>
+            {scanSlices.length > 0 && (
+              <button type="button" className="m-seg-pill" onClick={handleExportPng}>
+                PNG
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <AstronomyTutorialModal open={guideOpen} onClose={() => setGuideOpen(false)} />
       <AstronomySkyModal
         open={skyOpen}

@@ -50,6 +50,8 @@ function loadExtractorPrefs(): Record<string, boolean> {
 
 interface PacketConsoleProps {
   variant?: PacketConsoleVariant;
+  isMobile?: boolean;
+  onFocusRadar?: () => void;
   packets: readonly DecodedPacket[];
   aircraft: readonly AdsbAircraftState[];
   burstLogs: readonly BurstDiagnostic[];
@@ -106,6 +108,8 @@ function buildPacketSearchCorpus(pkt: DecodedPacket, resolvedAlias: SourceAlias 
 
 export const PacketConsole: React.FC<PacketConsoleProps> = ({
   variant = 'docked',
+  isMobile = false,
+  onFocusRadar,
   packets,
   aircraft,
   burstLogs,
@@ -946,21 +950,120 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
         </div>
       )}
 
-      <div className={`packet-console-body ${isFull && view === 'packets' ? 'is-workbench' : ''}`}>
+      <div className={`packet-console-body ${isFull && view === 'packets' && !isMobile ? 'is-workbench' : ''}`}>
         {view === 'packets' && (
-          <div className={isFull ? 'packet-workbench' : 'packet-docked-stack'}>
+          <div className={isFull && !isMobile ? 'packet-workbench' : 'packet-docked-stack'}>
             <div ref={streamPaneRef} className={isFull ? 'packet-stream-pane' : ''}>
               {packets.length === 0 ? (
                 <div className="packet-empty">
-                  No decoded packets yet. Tune to <strong>1090 MHz (ADS-B)</strong>,{' '}
-                  <strong>131 MHz (ACARS)</strong>, <strong>DMR</strong>,{' '}
-                  <strong>POCSAG / FLEX Pager</strong>, <strong>433.92 MHz (ISM)</strong>, or{' '}
-                  <strong>868 MHz (LoRa)</strong> in the Decoders tab, or click a{' '}
-                  <strong>Test</strong> loopback button.
+                  No decoded packets yet. Open <strong>Controls → Decode</strong> to enable{' '}
+                  <strong>ADS-B</strong>, <strong>ACARS</strong>, <strong>DMR</strong>,{' '}
+                  <strong>Pager</strong>, <strong>ISM</strong>, or <strong>LoRa</strong>.
                 </div>
               ) : filteredPackets.length === 0 ? (
                 <div className="packet-empty">
                   No packets match the current filter ({packets.length} total captured).
+                </div>
+              ) : isMobile ? (
+                <div className="m-pkt-card-list">
+                  {filteredPackets.map((pkt) => {
+                    const isSel = pkt.id === selectedId;
+                    const matches = matchesByPacketId.get(pkt.id) ?? [];
+                    const phyText =
+                      pkt.phyLabel ??
+                      `SF${pkt.sf}/${pkt.bandwidthHz / 1000}k · ${pkt.codingRate}`;
+                    const detailEntries = Object.entries(pkt.details).filter(
+                      ([, v]) => v !== null && v !== undefined && String(v).trim() !== '',
+                    );
+                    return (
+                      <article
+                        key={pkt.id}
+                        data-pkt-id={pkt.id}
+                        className={`m-pkt-card ${isSel ? 'selected' : ''}`}
+                        onClick={() => {
+                          setInlineAliasOpen(false);
+                          setSelectedId(isSel ? null : pkt.id);
+                        }}
+                      >
+                        <div className="m-pkt-card-head">
+                          <div className="m-pkt-card-left">
+                            <span className={`proto-pill proto-${pkt.protocol}`}>
+                              {formatProtocolLabel(pkt.protocol)}
+                            </span>
+                            <span className="m-pkt-source mono">{renderSourceCell(pkt)}</span>
+                          </div>
+                          <span className="m-pkt-time mono">{formatTime(pkt.timestampMs)}</span>
+                        </div>
+
+                        <div className="m-pkt-body">
+                          {renderHighlightedText(pkt.summary, 'Summary')}
+                        </div>
+
+                        {matches.length > 0 && (
+                          <div
+                            className="m-pkt-chips"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {matches.slice(0, 5).map((m, idx) => {
+                              const isGeo = m.category === 'coordinate' || m.category === 'postal';
+                              const icon =
+                                m.category === 'coordinate'
+                                  ? '📍'
+                                  : m.category === 'postal'
+                                    ? '📮'
+                                    : m.category === 'date'
+                                      ? '📅'
+                                      : '🕒';
+                              return isGeo && onFocusRadar ? (
+                                <button
+                                  key={`${m.ruleId}-${idx}`}
+                                  type="button"
+                                  className={`m-entity-chip cat-${m.category}`}
+                                  onClick={onFocusRadar}
+                                >
+                                  {icon} {m.normalized ?? m.value} → Map
+                                </button>
+                              ) : (
+                                <span
+                                  key={`${m.ruleId}-${idx}`}
+                                  className={`m-entity-chip cat-${m.category}`}
+                                >
+                                  {icon} {m.normalized ?? m.value}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {isSel && (
+                          <div
+                            className="m-pkt-expanded"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="m-pkt-meta-strip mono">
+                              <span>
+                                {(pkt.freqHz / 1_000_000).toFixed(pkt.protocol === 'adsb' ? 1 : 3)}{' '}
+                                MHz · {phyText}
+                              </span>
+                              <span>+{pkt.snrDb.toFixed(1)} dB</span>
+                            </div>
+                            {detailEntries.length > 0 && (
+                              <div className="m-pkt-kv-list">
+                                {detailEntries.slice(0, 10).map(([k, v]) => (
+                                  <div key={k} className="m-pkt-kv">
+                                    <span>{k}</span>
+                                    <span className="mono">
+                                      {renderHighlightedText(String(v), k)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
                 </div>
               ) : (
                 <table className="packet-table">

@@ -35,6 +35,7 @@ interface AdsbRadarViewProps {
   geoStatus: 'idle' | 'locating' | 'ready' | 'error';
   geoError: string | null;
   adsbEnabled: boolean;
+  isMobile?: boolean;
   onRequestGeolocation: () => void;
   onSetManualLocation: (pos: GeoPoint) => void;
   onQuickStartAdsb: () => void;
@@ -176,10 +177,15 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
   geoStatus,
   geoError,
   adsbEnabled,
+  isMobile = false,
   onRequestGeolocation,
   onSetManualLocation,
   onQuickStartAdsb,
 }) => {
+  const [mobileListOpen, setMobileListOpen] = useState(false);
+  const [mobileLayersOpen, setMobileLayersOpen] = useState(false);
+  const radarTouchRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const radarPinchRef = useRef<{ startDist: number; startRangeIdx: number } | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const blipsRef = useRef<ScreenBlip[]>([]);
   const airportsScreenRef = useRef<ScreenAirport[]>([]);
@@ -1128,20 +1134,334 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
     }
   };
 
+  const stepRangeIndex = (delta: number) => {
+    setRangeNm((cur) => {
+      const idx = RANGE_OPTIONS_NM.indexOf(cur as (typeof RANGE_OPTIONS_NM)[number]);
+      const safeIdx = idx >= 0 ? idx : 2;
+      const nextIdx = Math.max(0, Math.min(RANGE_OPTIONS_NM.length - 1, safeIdx + delta));
+      return RANGE_OPTIONS_NM[nextIdx];
+    });
+  };
+
+  const handleRadarPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType !== 'touch') return;
+    radarTouchRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (radarTouchRef.current.size === 2) {
+      const pts = Array.from(radarTouchRef.current.values());
+      const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const curIdx = RANGE_OPTIONS_NM.indexOf(rangeNm as (typeof RANGE_OPTIONS_NM)[number]);
+      radarPinchRef.current = { startDist: dist, startRangeIdx: curIdx >= 0 ? curIdx : 2 };
+    }
+  };
+
+  const handleRadarPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType !== 'touch' || !radarTouchRef.current.has(e.pointerId)) return;
+    radarTouchRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (radarPinchRef.current && radarTouchRef.current.size >= 2) {
+      const pts = Array.from(radarTouchRef.current.values());
+      const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const ratio = dist / radarPinchRef.current.startDist;
+      const stepOffset = Math.round(-Math.log2(ratio) * 1.6);
+      const nextIdx = Math.max(
+        0,
+        Math.min(RANGE_OPTIONS_NM.length - 1, radarPinchRef.current.startRangeIdx + stepOffset),
+      );
+      setRangeNm(RANGE_OPTIONS_NM[nextIdx]);
+    }
+  };
+
+  const handleRadarPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType !== 'touch') return;
+    radarTouchRef.current.delete(e.pointerId);
+    if (radarTouchRef.current.size < 2) {
+      radarPinchRef.current = null;
+    }
+  };
+
+  const selectedPing = useMemo(
+    () => (selectedPingId ? packetPings.find((p) => p.id === selectedPingId) ?? null : null),
+    [packetPings, selectedPingId],
+  );
+
   return (
-    <div className="radar-viewport" onWheel={handleWheel}>
+    <div className={`radar-viewport ${isMobile ? 'is-mobile' : ''}`} onWheel={handleWheel}>
       <canvas
         ref={canvasRef}
         className="fill-canvas"
-        style={{ cursor: hoveredIcao || hoveredAirport || hoveredPingId ? 'pointer' : 'crosshair' }}
+        style={{
+          cursor: hoveredIcao || hoveredAirport || hoveredPingId ? 'pointer' : 'crosshair',
+          touchAction: 'none',
+        }}
         onClick={handleCanvasClick}
         onMouseMove={handleCanvasMove}
+        onPointerDown={handleRadarPointerDown}
+        onPointerMove={handleRadarPointerMove}
+        onPointerUp={handleRadarPointerUp}
+        onPointerCancel={handleRadarPointerUp}
         onMouseLeave={() => {
           setHoveredIcao(null);
           setHoveredAirport(null);
           setHoveredPingId(null);
         }}
       />
+
+      {isMobile ? (
+        <>
+          {/* Mobile Screen 04: Floating Top Radar HUD Pill */}
+          <div className="m-radar-top-hud">
+            <div className="m-radar-hud-left">
+              <span className={`m-status-dot ${adsbEnabled ? 'usb' : 'idle'}`} />
+              <strong className="m-radar-count">{aircraft.length} Aircraft</strong>
+              <span className="m-radar-range mono">
+                · {unit === 'nm' ? `${rangeNm} NM` : `${Math.round(rangeNm * NM_TO_KM)} km`}
+              </span>
+            </div>
+            <div className="m-radar-hud-actions">
+              {!adsbEnabled && (
+                <button type="button" className="m-radar-cta-pill" onClick={onQuickStartAdsb}>
+                  1090 MHz
+                </button>
+              )}
+              <button
+                type="button"
+                className={`m-radar-list-pill ${mobileListOpen ? 'active' : ''}`}
+                onClick={() => setMobileListOpen((o) => !o)}
+              >
+                List ({aircraft.length})
+              </button>
+            </div>
+          </div>
+
+          {/* Right-Thumb Floating Zoom & GPS Control Pill */}
+          <div className="m-radar-right-rail">
+            <button
+              type="button"
+              className="m-radar-rail-btn"
+              onClick={() => stepRangeIndex(-1)}
+              disabled={rangeNm === RANGE_OPTIONS_NM[0]}
+              aria-label="Zoom in radar"
+            >
+              +
+            </button>
+            <span className="m-radar-rail-sep" />
+            <button
+              type="button"
+              className="m-radar-rail-btn"
+              onClick={() => stepRangeIndex(1)}
+              disabled={rangeNm === RANGE_OPTIONS_NM[RANGE_OPTIONS_NM.length - 1]}
+              aria-label="Zoom out radar"
+            >
+              −
+            </button>
+            <span className="m-radar-rail-sep" />
+            <button
+              type="button"
+              className={`m-radar-rail-btn accent ${geoStatus === 'locating' ? 'busy' : ''}`}
+              onClick={onRequestGeolocation}
+              aria-label="Locate receiver with GPS"
+              title="Center on GPS location"
+            >
+              ⌖
+            </button>
+            <span className="m-radar-rail-sep" />
+            <button
+              type="button"
+              className={`m-radar-rail-btn ${mobileLayersOpen ? 'accent' : ''}`}
+              onClick={() => setMobileLayersOpen((o) => !o)}
+              aria-label="Map layers and receiver coordinates"
+            >
+              ☰
+            </button>
+          </div>
+
+          {mobileLayersOpen && (
+            <div className="m-radar-layers-pop">
+              <div className="m-radar-layers-row">
+                <button
+                  type="button"
+                  className={`m-seg-pill ${showAirports ? 'active' : ''}`}
+                  onClick={() => setShowAirports((s) => !s)}
+                >
+                  Airports
+                </button>
+                <button
+                  type="button"
+                  className={`m-seg-pill ${showBorders ? 'active' : ''}`}
+                  onClick={() => setShowBorders((s) => !s)}
+                >
+                  Borders
+                </button>
+                <button
+                  type="button"
+                  className="m-seg-pill"
+                  onClick={() => setUnit((u) => (u === 'nm' ? 'km' : 'nm'))}
+                >
+                  {unit.toUpperCase()}
+                </button>
+                <button
+                  type="button"
+                  className={`m-seg-pill ${editingCoords ? 'active' : ''}`}
+                  onClick={() => (editingCoords ? setEditingCoords(false) : openManualCoords())}
+                >
+                  Set RX
+                </button>
+              </div>
+              {editingCoords && (
+                <form className="radar-coord-form" onSubmit={saveManualCoords}>
+                  <input
+                    type="text"
+                    value={latInput}
+                    onChange={(e) => setLatInput(e.target.value)}
+                    placeholder="Lat"
+                    aria-label="Receiver latitude"
+                  />
+                  <input
+                    type="text"
+                    value={lonInput}
+                    onChange={(e) => setLonInput(e.target.value)}
+                    placeholder="Lon"
+                    aria-label="Receiver longitude"
+                  />
+                  <button type="submit" className="btn-tiny btn-play">
+                    Save
+                  </button>
+                </form>
+              )}
+              {geoError && !rxPos && <div className="radar-geo-warn">{geoError}</div>}
+            </div>
+          )}
+
+          {/* Floating Selected Aircraft Telemetry Card */}
+          {selectedAc && !mobileListOpen && (
+            <div className="m-radar-target-card">
+              <div className="m-radar-target-head">
+                <div className="m-radar-target-id">
+                  <strong className="mono">{selectedAc.callsign || selectedAc.icao}</strong>
+                  <span className="m-radar-icao mono">{selectedAc.icao}</span>
+                </div>
+                <div className="m-radar-target-right">
+                  {selectedMetrics && (
+                    <span className="m-radar-dist mono">
+                      {unit === 'nm'
+                        ? `${selectedMetrics.rangeNm.toFixed(1)} NM`
+                        : `${(selectedMetrics.rangeNm * NM_TO_KM).toFixed(1)} km`}{' '}
+                      · {Math.round(selectedMetrics.bearingDeg).toString().padStart(3, '0')}°
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="m-sheet-close-btn"
+                    onClick={() => setSelectedIcao(null)}
+                    aria-label="Close aircraft details"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+              <div className="m-radar-metrics-grid mono">
+                <div className="m-radar-metric-box">
+                  <span>ALTITUDE</span>
+                  <strong>
+                    {selectedAc.altitudeFt !== null
+                      ? `${selectedAc.altitudeFt.toLocaleString()} ft`
+                      : '—'}
+                  </strong>
+                </div>
+                <div className="m-radar-metric-box">
+                  <span>SPEED</span>
+                  <strong className="accent">
+                    {selectedAc.groundSpeedKt !== null ? `${selectedAc.groundSpeedKt} kt` : '—'}
+                  </strong>
+                </div>
+                <div className="m-radar-metric-box">
+                  <span>TRACK / VR</span>
+                  <strong className="warn">
+                    {selectedAc.headingDeg !== null ? `${selectedAc.headingDeg}°` : '—'}
+                    {selectedAc.verticalRateFpm !== null
+                      ? selectedAc.verticalRateFpm > 120
+                        ? ' ↑'
+                        : selectedAc.verticalRateFpm < -120
+                          ? ' ↓'
+                          : ''
+                      : ''}
+                  </strong>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Floating Selected Packet Ping Card */}
+          {!selectedAc && selectedPing && !mobileListOpen && (
+            <div className={`m-radar-target-card ping ${selectedPing.kind === 'postal' ? 'postal' : 'coord'}`}>
+              <div className="m-radar-target-head">
+                <div className="m-radar-target-id">
+                  <strong>
+                    {selectedPing.kind === 'postal' ? '📮' : '📍'} {selectedPing.sourceLabel}
+                  </strong>
+                  <span className="m-radar-icao mono">
+                    {selectedPing.postalLabel ??
+                      `${selectedPing.lat.toFixed(3)}, ${selectedPing.lon.toFixed(3)}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="m-sheet-close-btn"
+                  onClick={() => setSelectedPingId(null)}
+                  aria-label="Close ping details"
+                >
+                  ✕
+                </button>
+              </div>
+              <p className="m-radar-ping-summary">{selectedPing.summary}</p>
+            </div>
+          )}
+
+          {/* Mobile Aircraft List Sheet */}
+          {mobileListOpen && (
+            <div className="m-radar-list-sheet">
+              <div className="m-radar-list-head">
+                <strong>Tracked Aircraft ({aircraft.length})</strong>
+                <button
+                  type="button"
+                  className="m-sheet-close-btn"
+                  onClick={() => setMobileListOpen(false)}
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="m-radar-list-body">
+                {aircraft.length === 0 ? (
+                  <div className="packet-empty">
+                    No ADS-B aircraft yet. Tap <strong>1090 MHz</strong> above to start tracking.
+                  </div>
+                ) : (
+                  aircraft.map((ac) => (
+                    <button
+                      key={ac.icao}
+                      type="button"
+                      className={`m-radar-list-item ${ac.icao === selectedIcao ? 'active' : ''}`}
+                      onClick={() => {
+                        setSelectedIcao(ac.icao);
+                        setMobileListOpen(false);
+                      }}
+                    >
+                      <div>
+                        <strong className="mono">{ac.callsign || ac.icao}</strong>
+                        <span className="mono m-radar-list-sub">{ac.icao}</span>
+                      </div>
+                      <div className="mono m-radar-list-meta">
+                        <span>{ac.altitudeFt !== null ? `${ac.altitudeFt.toLocaleString()} ft` : '—'}</span>
+                        <span>{ac.groundSpeedKt !== null ? `${ac.groundSpeedKt} kt` : '—'}</span>
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
 
       {/* Top-Left HUD: Receiver Location & Range Controls */}
       <div className="radar-hud radar-hud-tl">
@@ -1364,6 +1684,8 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
           </>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };

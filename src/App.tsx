@@ -155,6 +155,13 @@ import {
 import type { RadiometerConfig, RadiometerSnapshot } from './dsp/radiometer';
 import type { AstroSimConfig } from './sdr/sources/syntheticSource';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
+import { MobileBottomDock } from './ui/mobile/MobileBottomDock';
+import { MobileControlSheet, type MobileSheetDetent } from './ui/mobile/MobileControlSheet';
+import { MobileDeviceSheet } from './ui/mobile/MobileDeviceSheet';
+import { MobileFrequencyModal } from './ui/mobile/MobileFrequencyModal';
+import { MobileMiniTuner } from './ui/mobile/MobileMiniTuner';
+import { MobileTopBar } from './ui/mobile/MobileTopBar';
+import { useIsMobileLayout } from './ui/mobile/useIsMobileLayout';
 import {
   extractPacketCoordinate,
   extractPacketPostalCode,
@@ -466,6 +473,10 @@ export const App: React.FC = () => {
   const [highlightedLabelId, setHighlightedLabelId] = useState<string | null>(null);
   const [autoEditLabelId, setAutoEditLabelId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const isMobile = useIsMobileLayout(820);
+  const [mobileSheetDetent, setMobileSheetDetent] = useState<MobileSheetDetent>('closed');
+  const [mobileFreqModalOpen, setMobileFreqModalOpen] = useState(false);
+  const [mobileDeviceSheetOpen, setMobileDeviceSheetOpen] = useState(false);
   const [sourceAliases, setSourceAliases] = useState<SourceAlias[]>(() => loadSourceAliases());
   const [postalCoordsDb, setPostalCoordsDb] = useState<PostalCoordsDb | null>(null);
   const [radarHeightPx, setRadarHeightPx] = useState<number | null>(() => loadSavedRadarHeight());
@@ -4438,7 +4449,44 @@ export const App: React.FC = () => {
     onClearSourceAliases: handleClearSourceAliases,
   };
 
-  const showDockedConsole = consoleOpen && viewMode !== 'packets';
+  const showDockedConsole = !isMobile && consoleOpen && viewMode !== 'packets';
+
+  const anyDecoderEnabled = Boolean(
+    loraConfig.enabled ||
+      adsbConfig.enabled ||
+      acarsConfig.enabled ||
+      vdl2Config.enabled ||
+      aprsConfig.enabled ||
+      tpmsConfig.enabled ||
+      geoConfig.enabled ||
+      ismConfig.enabled ||
+      dabConfig.enabled ||
+      dmrConfig.enabled ||
+      tetraConfig.enabled ||
+      mpt1327Config.enabled ||
+      pagerConfig.enabled ||
+      sstvConfig.enabled ||
+      lrptConfig.enabled,
+  );
+
+  const isCurrentFavourited = favourites.some(
+    (f) => f.mode === radio.mode && Math.abs(f.tunedFreqHz - tunedFreqHz) <= 500,
+  );
+
+  const handleChangeEffectiveBandwidth = (bw: number) => {
+    if (activeBandwidthKind === 'ism') {
+      handleUpdateIsmConfig({
+        bandwidthHz: Math.max(10_000, Math.min(200_000, Math.round(bw / 1000) * 1000)),
+      });
+    } else if (activeBandwidthKind === 'lora') {
+      handleUpdateLoraConfig({
+        profile: 'custom',
+        bandwidthHz: bw >= 187_500 ? 250_000 : 125_000,
+      });
+    } else {
+      handleChangeBandwidth(bw);
+    }
+  };
 
   const radarPacketPings = useMemo<RadarPacketPing[]>(() => {
     const aliasLookup = buildSourceAliasLookup(sourceAliases);
@@ -4493,306 +4541,102 @@ export const App: React.FC = () => {
     return pings;
   }, [decodedPackets, sourceAliases, postalCoordsDb]);
 
-  return (
-    <div className="app-shell">
-      <DeviceBar
-        webUsbSupported={webUsbSupported}
-        deviceInfo={deviceInfo}
-        isConnecting={isConnecting}
-        demodPlaying={radio.demodPlaying}
-        viewMode={viewMode}
-        aircraftCount={adsbAircraft.length}
-        packetCount={decodedPackets.length}
-        astroScanning={astroScanRecording}
-        sampleRateHz={radio.sampleRateHz}
-        regionId={regionId}
-        telemetry={telemetry}
-        iqRecording={iqRecording}
-        iqRecordElapsedSec={iqRecordElapsedSec}
-        errorMessage={errorMessage}
-        onConnectWebUsb={() => void handleConnectWebUsb()}
-        onConnectSynthetic={() => void handleConnectSynthetic()}
-        onDisconnect={() => void disconnectCurrent()}
-        onToggleDemodPlay={() => void handleToggleDemodPlay()}
-        onToggleIqRecord={handleToggleIqRecord}
-        onChangeViewMode={setViewMode}
-        onChangeSampleRate={(rate) => void handleChangeSampleRate(rate)}
-        onChangeRegion={setRegionId}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
+  const activeMainView =
+    viewMode === 'radar' ? (
+      <AdsbRadarView
+        aircraft={adsbAircraft}
+        packetPings={radarPacketPings}
+        rxPos={rxPos}
+        geoStatus={geoStatus}
+        geoError={geoError}
+        adsbEnabled={adsbConfig.enabled}
+        isMobile={isMobile}
+        onRequestGeolocation={handleRequestGeolocation}
+        onSetManualLocation={handleSetManualLocation}
+        onQuickStartAdsb={() => void handleTuneAdsb1090()}
       />
-
-      <main className="workspace-grid">
-        <section
-          className={`visual-column ${showDockedConsole ? 'has-console' : ''} ${viewMode === 'radar' ? 'is-radar-mode' : ''} ${viewMode === 'packets' ? 'is-packets-mode' : ''}`}
-          style={
-            viewMode === 'radar' && radarHeightPx !== null
-              ? ({ '--radar-height': `${radarHeightPx}px` } as React.CSSProperties)
-              : undefined
-          }
-        >
-          <div
-            ref={radarWrapRef}
-            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${viewMode === 'packets' ? 'is-packets' : ''} ${viewMode === 'astronomy' ? 'is-astronomy' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
-          >
-            {viewMode === 'radar' ? (
-              <AdsbRadarView
-                aircraft={adsbAircraft}
-                packetPings={radarPacketPings}
-                rxPos={rxPos}
-                geoStatus={geoStatus}
-                geoError={geoError}
-                adsbEnabled={adsbConfig.enabled}
-                onRequestGeolocation={handleRequestGeolocation}
-                onSetManualLocation={handleSetManualLocation}
-                onQuickStartAdsb={() => void handleTuneAdsb1090()}
-              />
-            ) : viewMode === 'packets' ? (
-              <PacketConsole
-                {...sharedPacketConsoleProps}
-                variant="full"
-                onDockBottom={() => {
-                  setViewMode('spectrum');
-                  setConsoleOpen(true);
-                }}
-              />
-            ) : viewMode === 'astronomy' ? (
-              <AstronomyView
-                isConnected={deviceInfo !== null}
-                isSyntheticSource={deviceInfo?.source === 'synthetic'}
-                centerFreqHz={radio.centerFreqHz}
-                sampleRateHz={radio.sampleRateHz}
-                rxPos={rxPos}
-                radiometerConfig={radiometerConfig}
-                radiometerSnapshot={radiometerSnapshot}
-                astroSimConfig={astroSimConfig}
-                getSimUtcMs={() =>
-                  sourceRef.current instanceof SyntheticIqSource
-                    ? sourceRef.current.getAstroSimUtcMs()
-                    : Date.now()
-                }
-                scanRecording={astroScanRecording}
-                scanSlices={astroScanSlices}
-                onLaunchMilkyWaySim={() => void handleLaunchMilkyWaySim()}
-                onTunePreset={(id, freq) => void handleTuneAstroPreset(id, freq)}
-                onUpdateRadiometer={handleUpdateRadiometer}
-                onCaptureReference={() => postToWorker({ type: 'captureRadiometerRef' })}
-                onClearReference={() => postToWorker({ type: 'clearRadiometerRef' })}
-                onResetIntegration={() => postToWorker({ type: 'resetRadiometer' })}
-                onUpdateAstroSim={handleUpdateAstroSim}
-                onToggleScanRecording={() => setAstroScanRecording((r) => !r)}
-                onClearScan={() => setAstroScanSlices([])}
-                presetId={astroPresetId}
-                customRestFreqMHz={astroCustomRestMHz}
-                onChangeCustomRestFreqMHz={setAstroCustomRestMHz}
-                dishAzDeg={astroDishAzDeg}
-                dishElDeg={astroDishElDeg}
-                onChangeDishPointing={handleChangeAstroDishPointing}
-              />
-            ) : (
-              <SpectrumWaterfall
-                centerFreqHz={radio.centerFreqHz}
-                vfoOffsetHz={radio.vfoOffsetHz}
-                sampleRateHz={radio.sampleRateHz}
-                bandwidthHz={effectiveBandwidthHz}
-                modeMeta={effectiveModeMeta}
-                display={display}
-                regionId={regionId}
-                monitorChannels={monitorChannels}
-                monitorConfig={monitorConfig}
-                activeMonitorId={activeMonitorId}
-                pinMode={pinMode}
-                labels={frequencyLabels}
-                highlightedLabelId={highlightedLabelId}
-                labelMode={labelMode}
-                latestSpectrumRef={latestSpectrumRef}
-                spectrumVersionRef={spectrumVersionRef}
-                clearSignal={clearSignal}
-                onTuneVfoOffset={handleTuneVfoOffset}
-                onChangeBandwidth={(bw) => {
-                  if (activeBandwidthKind === 'ism') {
-                    handleUpdateIsmConfig({
-                      bandwidthHz: Math.max(10_000, Math.min(200_000, Math.round(bw / 1000) * 1000)),
-                    });
-                  } else if (activeBandwidthKind === 'lora') {
-                    handleUpdateLoraConfig({
-                      profile: 'custom',
-                      bandwidthHz: bw >= 187_500 ? 250_000 : 125_000,
-                    });
-                  } else {
-                    handleChangeBandwidth(bw);
-                  }
-                }}
-                onChangeZoomPan={handleChangeZoomPan}
-                onPanCenterFrequency={handlePanCenterFrequency}
-                onAddMonitorAtFreq={handleAddMonitorAtFreq}
-                onAddLabelAtFreq={handleAddLabelAtFreq}
-              />
-            )}
-          </div>
-
-          {viewMode === 'radar' && (
-            <div
-              className={`radar-resize-handle ${radarResizing ? 'dragging' : ''}`}
-              role="separator"
-              aria-orientation="horizontal"
-              aria-label="Resize radar height"
-              tabIndex={0}
-              title="Drag vertically to resize radar · Double-click to reset height"
-              onPointerDown={handleRadarResizePointerDown}
-              onPointerMove={handleRadarResizePointerMove}
-              onPointerUp={handleRadarResizePointerUp}
-              onPointerCancel={handleRadarResizePointerUp}
-              onDoubleClick={() => setRadarHeightPx(null)}
-              onKeyDown={handleRadarResizeKeyDown}
-            >
-              <span className="radar-resize-grip" aria-hidden="true" />
-              {radarResizing && radarHeightPx !== null && (
-                <span className="radar-resize-readout mono">{radarHeightPx} px</span>
-              )}
-            </div>
-          )}
-
-          {showDockedConsole && (
-            <PacketConsole
-              {...sharedPacketConsoleProps}
-              variant="docked"
-              onExpandFull={() => setViewMode('packets')}
-              onClose={() => setConsoleOpen(false)}
-            />
-          )}
-        </section>
-
-        <aside className="controls-sidebar">
-          {/* Always-pinned Tuning + Mode + BW + Inline Volume */}
-          <FrequencyPanel
-            centerFreqHz={radio.centerFreqHz}
-            vfoOffsetHz={radio.vfoOffsetHz}
-            mode={radio.mode}
-            modes={allModes}
-            activeModeMeta={effectiveModeMeta}
-            quickBands={regionProfile.quickBands}
-            bandwidthHz={effectiveBandwidthHz}
-            bandwidthLabel={bandwidthLabel}
-            demodPlaying={radio.demodPlaying}
-            digitalAudioActive={dabAudioStatus !== null || dmrConfig.voiceSlot !== 'off'}
-            volume={radio.volume}
-            muted={radio.muted}
-            rds={telemetry.rds ?? null}
-            isCurrentFavourited={favourites.some(
-              (f) => f.mode === radio.mode && Math.abs(f.tunedFreqHz - tunedFreqHz) <= 500,
-            )}
-            freqInputRef={freqInputRef}
-            onSetTunedFrequency={(f) => void handleSetTunedFrequency(f)}
-            onRecenter={() => void handleRecenter()}
-            onQuickBookmark={handleQuickBookmarkCurrent}
-            onSelectMode={handleSelectMode}
-            onChangeBandwidth={(bw) => {
-              if (activeBandwidthKind === 'ism') {
-                handleUpdateIsmConfig({
-                  bandwidthHz: Math.max(10_000, Math.min(200_000, Math.round(bw / 1000) * 1000)),
-                });
-              } else if (activeBandwidthKind === 'lora') {
-                handleUpdateLoraConfig({
-                  profile: 'custom',
-                  bandwidthHz: bw >= 187_500 ? 250_000 : 125_000,
-                });
-              } else {
-                handleChangeBandwidth(bw);
+    ) : viewMode === 'packets' ? (
+      <PacketConsole
+        {...sharedPacketConsoleProps}
+        variant="full"
+        isMobile={isMobile}
+        onFocusRadar={() => {
+          setViewMode('radar');
+          setMobileSheetDetent('closed');
+        }}
+        onDockBottom={
+          isMobile
+            ? undefined
+            : () => {
+                setViewMode('spectrum');
+                setConsoleOpen(true);
               }
-            }}
-            onToggleDemodPlay={() => void handleToggleDemodPlay()}
-            onChangeVolume={handleChangeVolume}
-            onToggleMute={handleToggleMute}
-          />
+        }
+      />
+    ) : viewMode === 'astronomy' ? (
+      <AstronomyView
+        isConnected={deviceInfo !== null}
+        isSyntheticSource={deviceInfo?.source === 'synthetic'}
+        centerFreqHz={radio.centerFreqHz}
+        sampleRateHz={radio.sampleRateHz}
+        rxPos={rxPos}
+        radiometerConfig={radiometerConfig}
+        radiometerSnapshot={radiometerSnapshot}
+        astroSimConfig={astroSimConfig}
+        isMobile={isMobile}
+        getSimUtcMs={() =>
+          sourceRef.current instanceof SyntheticIqSource
+            ? sourceRef.current.getAstroSimUtcMs()
+            : Date.now()
+        }
+        scanRecording={astroScanRecording}
+        scanSlices={astroScanSlices}
+        onLaunchMilkyWaySim={() => void handleLaunchMilkyWaySim()}
+        onTunePreset={(id, freq) => void handleTuneAstroPreset(id, freq)}
+        onUpdateRadiometer={handleUpdateRadiometer}
+        onCaptureReference={() => postToWorker({ type: 'captureRadiometerRef' })}
+        onClearReference={() => postToWorker({ type: 'clearRadiometerRef' })}
+        onResetIntegration={() => postToWorker({ type: 'resetRadiometer' })}
+        onUpdateAstroSim={handleUpdateAstroSim}
+        onToggleScanRecording={() => setAstroScanRecording((r) => !r)}
+        onClearScan={() => setAstroScanSlices([])}
+        presetId={astroPresetId}
+        customRestFreqMHz={astroCustomRestMHz}
+        onChangeCustomRestFreqMHz={setAstroCustomRestMHz}
+        dishAzDeg={astroDishAzDeg}
+        dishElDeg={astroDishElDeg}
+        onChangeDishPointing={handleChangeAstroDishPointing}
+      />
+    ) : (
+      <SpectrumWaterfall
+        centerFreqHz={radio.centerFreqHz}
+        vfoOffsetHz={radio.vfoOffsetHz}
+        sampleRateHz={radio.sampleRateHz}
+        bandwidthHz={effectiveBandwidthHz}
+        modeMeta={effectiveModeMeta}
+        display={display}
+        regionId={regionId}
+        monitorChannels={monitorChannels}
+        monitorConfig={monitorConfig}
+        activeMonitorId={activeMonitorId}
+        pinMode={pinMode}
+        labels={frequencyLabels}
+        highlightedLabelId={highlightedLabelId}
+        labelMode={labelMode}
+        latestSpectrumRef={latestSpectrumRef}
+        spectrumVersionRef={spectrumVersionRef}
+        clearSignal={clearSignal}
+        onTuneVfoOffset={handleTuneVfoOffset}
+        onChangeBandwidth={handleChangeEffectiveBandwidth}
+        onChangeZoomPan={handleChangeZoomPan}
+        onPanCenterFrequency={handlePanCenterFrequency}
+        onAddMonitorAtFreq={handleAddMonitorAtFreq}
+        onAddLabelAtFreq={handleAddLabelAtFreq}
+      />
+    );
 
-          {/* Sidebar Section Switcher (3x2 grid) */}
-          <nav className="sidebar-tabs" role="tablist" aria-label="Control sections">
-            <button
-              role="tab"
-              aria-selected={activeTab === 'audio'}
-              className={`sidebar-tab ${activeTab === 'audio' ? 'active' : ''}`}
-              onClick={() => setActiveTab('audio')}
-            >
-              Audio
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === 'favourites'}
-              className={`sidebar-tab ${activeTab === 'favourites' ? 'active' : ''}`}
-              onClick={() => setActiveTab('favourites')}
-            >
-              Favs
-              {favourites.length > 0 && <span className="tab-count">{favourites.length}</span>}
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === 'labels'}
-              className={`sidebar-tab ${activeTab === 'labels' ? 'active' : ''}`}
-              onClick={() => setActiveTab('labels')}
-            >
-              Labels
-              {frequencyLabels.length > 0 && (
-                <span className="tab-count">{frequencyLabels.length}</span>
-              )}
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === 'monitor'}
-              className={`sidebar-tab ${activeTab === 'monitor' ? 'active' : ''}`}
-              onClick={() => setActiveTab('monitor')}
-            >
-              Monitor
-              {(monitorConfig.enabled || parallelMonitorIds.length > 0) && (
-                <span className="tab-dot live" />
-              )}
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === 'rf'}
-              className={`sidebar-tab ${activeTab === 'rf' ? 'active' : ''}`}
-              onClick={() => setActiveTab('rf')}
-            >
-              RF
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === 'decoders'}
-              className={`sidebar-tab ${activeTab === 'decoders' ? 'active' : ''}`}
-              onClick={() => setActiveTab('decoders')}
-            >
-              Decode
-              {(loraConfig.enabled ||
-                adsbConfig.enabled ||
-                acarsConfig.enabled ||
-                vdl2Config.enabled ||
-                aprsConfig.enabled ||
-                tpmsConfig.enabled ||
-                geoConfig.enabled ||
-                ismConfig.enabled ||
-                dabConfig.enabled ||
-                dmrConfig.enabled ||
-                tetraConfig.enabled ||
-                mpt1327Config.enabled ||
-                pagerConfig.enabled ||
-                sstvConfig.enabled ||
-                lrptConfig.enabled) && <span className="tab-dot live" />}
-              {decodedPackets.length > 0 && (
-                <span className="tab-count">{decodedPackets.length}</span>
-              )}
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === 'tune'}
-              className={`sidebar-tab ${activeTab === 'tune' ? 'active' : ''}`}
-              onClick={() => setActiveTab('tune')}
-            >
-              Tune
-              {tunerState.toneEnabled && <span className="tab-dot live" />}
-            </button>
-          </nav>
-
-          {/* Active Tab Content */}
-          <div className="sidebar-tab-body">
+  const activeSidebarContent = (
+    <>
             {activeTab === 'audio' && (
               <>
                 {radio.mode === 'WFM' && (
@@ -5202,7 +5046,325 @@ export const App: React.FC = () => {
                 )}
               </>
             )}
+    </>
+  );
+
+  if (isMobile) {
+    const monitorLive = monitorConfig.enabled || parallelMonitorIds.length > 0;
+    return (
+      <div
+        className={`app-shell mobile-pwa view-${viewMode} sheet-${mobileSheetDetent}`}
+      >
+        <MobileTopBar
+          deviceInfo={deviceInfo}
+          isConnecting={isConnecting}
+          sampleRateHz={radio.sampleRateHz}
+          regionId={regionId}
+          telemetry={telemetry}
+          iqRecording={iqRecording}
+          iqRecordElapsedSec={iqRecordElapsedSec}
+          errorMessage={errorMessage}
+          onOpenDeviceSheet={() => setMobileDeviceSheetOpen(true)}
+          onToggleIqRecord={handleToggleIqRecord}
+          onDismissError={() => setErrorMessage(null)}
+        />
+
+        <main className="m-stage">{activeMainView}</main>
+
+        {viewMode === 'spectrum' && mobileSheetDetent === 'closed' && (
+          <MobileMiniTuner
+            tunedFreqHz={tunedFreqHz}
+            mode={radio.mode}
+            bandwidthHz={effectiveBandwidthHz}
+            regionId={regionId}
+            demodPlaying={radio.demodPlaying}
+            digitalAudioActive={dabAudioStatus !== null || dmrConfig.voiceSlot !== 'off'}
+            muted={radio.muted}
+            isCurrentFavourited={isCurrentFavourited}
+            telemetry={telemetry}
+            rds={telemetry.rds ?? null}
+            onOpenFrequencyModal={() => setMobileFreqModalOpen(true)}
+            onOpenControlsSheet={() => setMobileSheetDetent('half')}
+            onSetTunedFrequency={(f) => void handleSetTunedFrequency(f)}
+            onToggleDemodPlay={() => void handleToggleDemodPlay()}
+            onQuickBookmark={handleQuickBookmarkCurrent}
+          />
+        )}
+
+        <MobileControlSheet
+          detent={mobileSheetDetent}
+          activeTab={activeTab}
+          tunedFreqHz={tunedFreqHz}
+          mode={radio.mode}
+          demodPlaying={radio.demodPlaying}
+          volume={radio.volume}
+          muted={radio.muted}
+          favouritesCount={favourites.length}
+          labelsCount={frequencyLabels.length}
+          monitorLive={monitorLive}
+          decodersLive={anyDecoderEnabled}
+          packetsCount={decodedPackets.length}
+          tunerLive={tunerState.toneEnabled}
+          onChangeDetent={setMobileSheetDetent}
+          onSelectTab={setActiveTab}
+          onToggleDemodPlay={() => void handleToggleDemodPlay()}
+          onChangeVolume={handleChangeVolume}
+          onToggleMute={handleToggleMute}
+          onOpenFrequencyModal={() => setMobileFreqModalOpen(true)}
+        >
+          {activeSidebarContent}
+        </MobileControlSheet>
+
+        <MobileBottomDock
+          viewMode={viewMode}
+          controlsOpen={mobileSheetDetent !== 'closed'}
+          aircraftCount={adsbAircraft.length}
+          packetCount={decodedPackets.length}
+          astroScanning={astroScanRecording}
+          controlsActiveDot={anyDecoderEnabled || monitorLive || tunerState.toneEnabled}
+          onSelectView={(mode) => {
+            setViewMode(mode);
+            setMobileSheetDetent('closed');
+          }}
+          onToggleControls={() => {
+            setMobileSheetDetent((prev) => (prev === 'closed' ? 'half' : 'closed'));
+          }}
+        />
+
+        <MobileFrequencyModal
+          open={mobileFreqModalOpen}
+          centerFreqHz={radio.centerFreqHz}
+          vfoOffsetHz={radio.vfoOffsetHz}
+          mode={radio.mode}
+          modes={allModes}
+          quickBands={regionProfile.quickBands}
+          regionId={regionId}
+          bandwidthHz={effectiveBandwidthHz}
+          activeModeMeta={effectiveModeMeta}
+          isCurrentFavourited={isCurrentFavourited}
+          onClose={() => setMobileFreqModalOpen(false)}
+          onSetTunedFrequency={(f) => void handleSetTunedFrequency(f)}
+          onRecenter={() => void handleRecenter()}
+          onQuickBookmark={handleQuickBookmarkCurrent}
+          onSelectMode={handleSelectMode}
+          onChangeBandwidth={handleChangeEffectiveBandwidth}
+        />
+
+        <MobileDeviceSheet
+          open={mobileDeviceSheetOpen}
+          webUsbSupported={webUsbSupported}
+          deviceInfo={deviceInfo}
+          isConnecting={isConnecting}
+          sampleRateHz={radio.sampleRateHz}
+          regionId={regionId}
+          telemetry={telemetry}
+          gainsTenthsDb={deviceInfo?.gainsTenthsDb ?? R820T_GAINS_TENTHS_DB}
+          gainTenthsDb={radio.gainTenthsDb}
+          autoGain={radio.autoGain}
+          dcRemoval={radio.dcRemoval}
+          biasTee={radio.biasTee}
+          iqRecording={iqRecording}
+          iqRecordElapsedSec={iqRecordElapsedSec}
+          onClose={() => setMobileDeviceSheetOpen(false)}
+          onConnectWebUsb={() => {
+            void handleConnectWebUsb();
+            setMobileDeviceSheetOpen(false);
+          }}
+          onConnectSynthetic={() => {
+            void handleConnectSynthetic();
+            setMobileDeviceSheetOpen(false);
+          }}
+          onDisconnect={() => void disconnectCurrent()}
+          onChangeSampleRate={(rate) => void handleChangeSampleRate(rate)}
+          onChangeRegion={setRegionId}
+          onChangeGain={(g) => void handleChangeGain(g)}
+          onToggleAutoGain={(en) => void handleToggleAutoGain(en)}
+          onToggleDcRemoval={handleToggleDcRemoval}
+          onToggleBiasTee={(en) => void handleToggleBiasTee(en)}
+          onToggleIqRecord={handleToggleIqRecord}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <DeviceBar
+        webUsbSupported={webUsbSupported}
+        deviceInfo={deviceInfo}
+        isConnecting={isConnecting}
+        demodPlaying={radio.demodPlaying}
+        viewMode={viewMode}
+        aircraftCount={adsbAircraft.length}
+        packetCount={decodedPackets.length}
+        astroScanning={astroScanRecording}
+        sampleRateHz={radio.sampleRateHz}
+        regionId={regionId}
+        telemetry={telemetry}
+        iqRecording={iqRecording}
+        iqRecordElapsedSec={iqRecordElapsedSec}
+        errorMessage={errorMessage}
+        onConnectWebUsb={() => void handleConnectWebUsb()}
+        onConnectSynthetic={() => void handleConnectSynthetic()}
+        onDisconnect={() => void disconnectCurrent()}
+        onToggleDemodPlay={() => void handleToggleDemodPlay()}
+        onToggleIqRecord={handleToggleIqRecord}
+        onChangeViewMode={setViewMode}
+        onChangeSampleRate={(rate) => void handleChangeSampleRate(rate)}
+        onChangeRegion={setRegionId}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
+
+      <main className="workspace-grid">
+        <section
+          className={`visual-column ${showDockedConsole ? 'has-console' : ''} ${viewMode === 'radar' ? 'is-radar-mode' : ''} ${viewMode === 'packets' ? 'is-packets-mode' : ''}`}
+          style={
+            viewMode === 'radar' && radarHeightPx !== null
+              ? ({ '--radar-height': `${radarHeightPx}px` } as React.CSSProperties)
+              : undefined
+          }
+        >
+          <div
+            ref={radarWrapRef}
+            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${viewMode === 'packets' ? 'is-packets' : ''} ${viewMode === 'astronomy' ? 'is-astronomy' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
+          >
+            {activeMainView}
           </div>
+
+          {viewMode === 'radar' && (
+            <div
+              className={`radar-resize-handle ${radarResizing ? 'dragging' : ''}`}
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize radar height"
+              tabIndex={0}
+              title="Drag vertically to resize radar · Double-click to reset height"
+              onPointerDown={handleRadarResizePointerDown}
+              onPointerMove={handleRadarResizePointerMove}
+              onPointerUp={handleRadarResizePointerUp}
+              onPointerCancel={handleRadarResizePointerUp}
+              onDoubleClick={() => setRadarHeightPx(null)}
+              onKeyDown={handleRadarResizeKeyDown}
+            >
+              <span className="radar-resize-grip" aria-hidden="true" />
+              {radarResizing && radarHeightPx !== null && (
+                <span className="radar-resize-readout mono">{radarHeightPx} px</span>
+              )}
+            </div>
+          )}
+
+          {showDockedConsole && (
+            <PacketConsole
+              {...sharedPacketConsoleProps}
+              variant="docked"
+              onExpandFull={() => setViewMode('packets')}
+              onClose={() => setConsoleOpen(false)}
+            />
+          )}
+        </section>
+
+        <aside className="controls-sidebar">
+          {/* Always-pinned Tuning + Mode + BW + Inline Volume */}
+          <FrequencyPanel
+            centerFreqHz={radio.centerFreqHz}
+            vfoOffsetHz={radio.vfoOffsetHz}
+            mode={radio.mode}
+            modes={allModes}
+            activeModeMeta={effectiveModeMeta}
+            quickBands={regionProfile.quickBands}
+            bandwidthHz={effectiveBandwidthHz}
+            bandwidthLabel={bandwidthLabel}
+            demodPlaying={radio.demodPlaying}
+            digitalAudioActive={dabAudioStatus !== null || dmrConfig.voiceSlot !== 'off'}
+            volume={radio.volume}
+            muted={radio.muted}
+            rds={telemetry.rds ?? null}
+            isCurrentFavourited={isCurrentFavourited}
+            freqInputRef={freqInputRef}
+            onSetTunedFrequency={(f) => void handleSetTunedFrequency(f)}
+            onRecenter={() => void handleRecenter()}
+            onQuickBookmark={handleQuickBookmarkCurrent}
+            onSelectMode={handleSelectMode}
+            onChangeBandwidth={handleChangeEffectiveBandwidth}
+            onToggleDemodPlay={() => void handleToggleDemodPlay()}
+            onChangeVolume={handleChangeVolume}
+            onToggleMute={handleToggleMute}
+          />
+
+          {/* Sidebar Section Switcher (3x2 grid) */}
+          <nav className="sidebar-tabs" role="tablist" aria-label="Control sections">
+            <button
+              role="tab"
+              aria-selected={activeTab === 'audio'}
+              className={`sidebar-tab ${activeTab === 'audio' ? 'active' : ''}`}
+              onClick={() => setActiveTab('audio')}
+            >
+              Audio
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'favourites'}
+              className={`sidebar-tab ${activeTab === 'favourites' ? 'active' : ''}`}
+              onClick={() => setActiveTab('favourites')}
+            >
+              Favs
+              {favourites.length > 0 && <span className="tab-count">{favourites.length}</span>}
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'labels'}
+              className={`sidebar-tab ${activeTab === 'labels' ? 'active' : ''}`}
+              onClick={() => setActiveTab('labels')}
+            >
+              Labels
+              {frequencyLabels.length > 0 && (
+                <span className="tab-count">{frequencyLabels.length}</span>
+              )}
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'monitor'}
+              className={`sidebar-tab ${activeTab === 'monitor' ? 'active' : ''}`}
+              onClick={() => setActiveTab('monitor')}
+            >
+              Monitor
+              {(monitorConfig.enabled || parallelMonitorIds.length > 0) && (
+                <span className="tab-dot live" />
+              )}
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'rf'}
+              className={`sidebar-tab ${activeTab === 'rf' ? 'active' : ''}`}
+              onClick={() => setActiveTab('rf')}
+            >
+              RF
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'decoders'}
+              className={`sidebar-tab ${activeTab === 'decoders' ? 'active' : ''}`}
+              onClick={() => setActiveTab('decoders')}
+            >
+              Decode
+              {anyDecoderEnabled && <span className="tab-dot live" />}
+              {decodedPackets.length > 0 && (
+                <span className="tab-count">{decodedPackets.length}</span>
+              )}
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === 'tune'}
+              className={`sidebar-tab ${activeTab === 'tune' ? 'active' : ''}`}
+              onClick={() => setActiveTab('tune')}
+            >
+              Tune
+              {tunerState.toneEnabled && <span className="tab-dot live" />}
+            </button>
+          </nav>
+
+          {/* Active Tab Content */}
+          <div className="sidebar-tab-body">{activeSidebarContent}</div>
         </aside>
       </main>
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
