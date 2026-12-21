@@ -544,6 +544,29 @@ const COORDINATE_RULES: readonly PacketExtractorRule[] = BUILTIN_EXTRACTOR_RULES
   (r) => r.category === 'coordinate',
 );
 
+const POSTAL_RULES: readonly PacketExtractorRule[] = BUILTIN_EXTRACTOR_RULES.filter(
+  (r) => r.category === 'postal',
+);
+
+/**
+ * Extract the first valid UK postcode or US ZIP code from a decoded packet's text fields.
+ */
+export function extractPacketPostalCode(
+  packet: DecodedPacket,
+): { kind: 'uk' | 'us'; raw: string; normalized: string } | null {
+  const matches = extractPacketMatches(packet, POSTAL_RULES);
+  for (const m of matches) {
+    if (m.ruleId === 'postal-uk' || m.ruleId === 'postal-us') {
+      return {
+        kind: m.ruleId === 'postal-uk' ? 'uk' : 'us',
+        raw: m.value,
+        normalized: m.normalized ?? m.value,
+      };
+    }
+  }
+  return null;
+}
+
 /**
  * Extract the first valid geographic coordinate (lat, lon) from a decoded packet's text fields.
  */

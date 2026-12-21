@@ -142,7 +142,15 @@ import type { SstvGalleryItem } from './ui/controls/SstvPanel';
 import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { AdsbRadarView, type RadarPacketPing } from './ui/radar/AdsbRadarView';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
-import { extractPacketCoordinate } from './decoders/packetExtractors';
+import {
+  extractPacketCoordinate,
+  extractPacketPostalCode,
+} from './decoders/packetExtractors';
+import {
+  loadPostalCoords,
+  lookupPostalCoord,
+  type PostalCoordsDb,
+} from './data/postalCoords';
 import {
   buildSourceAliasLookup,
   deleteSourceAlias,
@@ -446,8 +454,21 @@ export const App: React.FC = () => {
   const [autoEditLabelId, setAutoEditLabelId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [sourceAliases, setSourceAliases] = useState<SourceAlias[]>(() => loadSourceAliases());
+  const [postalCoordsDb, setPostalCoordsDb] = useState<PostalCoordsDb | null>(null);
   const [radarHeightPx, setRadarHeightPx] = useState<number | null>(() => loadSavedRadarHeight());
   const [radarResizing, setRadarResizing] = useState(false);
+
+  // Lazily load offline UK postcode sector/district & US ZIP coordinates when Radar view opens
+  useEffect(() => {
+    if (viewMode !== 'radar' || postalCoordsDb) return;
+    let alive = true;
+    void loadPostalCoords().then((db) => {
+      if (alive) setPostalCoordsDb(db);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [viewMode, postalCoordsDb]);
 
   useEffect(() => {
     saveSourceAliases(sourceAliases);
@@ -4163,8 +4184,32 @@ export const App: React.FC = () => {
     const pings: RadarPacketPing[] = [];
     for (const pkt of decodedPackets) {
       if (pkt.protocol === 'adsb') continue; // ADS-B aircraft already have dedicated radar blips
+
+      let lat: number | null = null;
+      let lon: number | null = null;
+      let kind: 'coord' | 'postal' = 'coord';
+      let postalLabel: string | undefined;
+
       const coord = extractPacketCoordinate(pkt);
-      if (!coord) continue;
+      if (coord) {
+        lat = coord.lat;
+        lon = coord.lon;
+        kind = 'coord';
+      } else if (postalCoordsDb) {
+        const postal = extractPacketPostalCode(pkt);
+        if (postal) {
+          const hit = lookupPostalCoord(postalCoordsDb, postal.kind, postal.normalized);
+          if (hit) {
+            lat = hit.lat;
+            lon = hit.lon;
+            kind = 'postal';
+            postalLabel = postal.normalized;
+          }
+        }
+      }
+
+      if (lat === null || lon === null) continue;
+
       const resolved = aliasLookup.resolve(pkt.sourceLabel, pkt.protocol);
       const messageText =
         typeof pkt.details['Message Text'] === 'string' && pkt.details['Message Text'].trim().length > 0
@@ -4177,13 +4222,15 @@ export const App: React.FC = () => {
         sourceLabel: resolved?.alias ?? pkt.sourceLabel,
         rawSourceLabel: pkt.sourceLabel,
         summary: messageText,
-        lat: coord.lat,
-        lon: coord.lon,
+        lat,
+        lon,
+        kind,
+        postalLabel,
       });
       if (pings.length >= 30) break;
     }
     return pings;
-  }, [decodedPackets, sourceAliases]);
+  }, [decodedPackets, sourceAliases, postalCoordsDb]);
 
   return (
     <div className="app-shell">

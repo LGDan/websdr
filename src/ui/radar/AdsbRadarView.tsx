@@ -24,6 +24,8 @@ export interface RadarPacketPing {
   summary: string;
   lat: number;
   lon: number;
+  kind?: 'coord' | 'postal';
+  postalLabel?: string;
 }
 
 interface AdsbRadarViewProps {
@@ -734,6 +736,9 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
           const ageMs = Math.max(0, nowMs - ping.timestampMs);
           const isRecent = ageMs < PACKET_PING_CALLOUT_MS;
           const isFocus = ping.id === hoveredPingId || ping.id === selectedPingId;
+          const isPostal = ping.kind === 'postal';
+          const rgbPrimary = isPostal ? '167, 139, 250' : '52, 211, 153';
+          const rgbSecondary = isPostal ? '196, 181, 253' : '45, 212, 191';
           const fade = isRecent
             ? Math.max(0, 1 - Math.pow(ageMs / PACKET_PING_CALLOUT_MS, 2.2))
             : 0;
@@ -748,7 +753,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
             ctx.save();
             ctx.beginPath();
             ctx.arc(p.x, p.y, ringR, 0, Math.PI * 2);
-            ctx.strokeStyle = `rgba(52, 211, 153, ${ringAlpha.toFixed(3)})`;
+            ctx.strokeStyle = `rgba(${rgbPrimary}, ${ringAlpha.toFixed(3)})`;
             ctx.lineWidth = Math.max(1.2, 1.8 * dpr);
             ctx.stroke();
 
@@ -759,7 +764,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
               const ringAlpha2 = (1 - phase2) * fade * 0.55;
               ctx.beginPath();
               ctx.arc(p.x, p.y, ringR2, 0, Math.PI * 2);
-              ctx.strokeStyle = `rgba(45, 212, 191, ${ringAlpha2.toFixed(3)})`;
+              ctx.strokeStyle = `rgba(${rgbSecondary}, ${ringAlpha2.toFixed(3)})`;
               ctx.lineWidth = Math.max(1, 1.2 * dpr);
               ctx.stroke();
             }
@@ -772,8 +777,8 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
           const dotR = (isFocus ? 5.2 : isRecent ? 4.4 : 3.4) * dpr;
 
           const haloGrad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, dotR * 2.8);
-          haloGrad.addColorStop(0, `rgba(52, 211, 153, ${(0.55 * dotAlpha).toFixed(3)})`);
-          haloGrad.addColorStop(1, 'rgba(52, 211, 153, 0)');
+          haloGrad.addColorStop(0, `rgba(${rgbPrimary}, ${(0.55 * dotAlpha).toFixed(3)})`);
+          haloGrad.addColorStop(1, `rgba(${rgbPrimary}, 0)`);
           ctx.beginPath();
           ctx.arc(p.x, p.y, dotR * 2.8, 0, Math.PI * 2);
           ctx.fillStyle = haloGrad;
@@ -781,7 +786,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
 
           ctx.beginPath();
           ctx.arc(p.x, p.y, dotR, 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(52, 211, 153, ${dotAlpha.toFixed(3)})`;
+          ctx.fillStyle = `rgba(${rgbPrimary}, ${dotAlpha.toFixed(3)})`;
           ctx.fill();
           ctx.strokeStyle = isFocus ? '#ffffff' : '#040811';
           ctx.lineWidth = Math.max(1, 1.3 * dpr);
@@ -866,14 +871,21 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         ctx.font = `500 ${Math.round(10.5 * dpr)}px -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif`;
         const bodyLines = wrapBubbleText(ctx, entry.ping.summary, innerMaxW, 3);
 
+        const isPostal = entry.ping.kind === 'postal';
+        const borderRgb = isPostal ? '167, 139, 250' : '52, 211, 153';
+        const headerColor = isPostal ? '#ddd6fe' : '#6ee7b7';
+
         const protoText = entry.ping.protocol.toUpperCase();
         const ageSec = Math.floor(ageMs / 1000);
+        const approxPrefix = isPostal ? '~' : '';
         const distStr =
           unit === 'nm'
-            ? `${entry.rangeNm.toFixed(0)}nm`
-            : `${Math.round(entry.rangeNm * NM_TO_KM)}km`;
+            ? `${approxPrefix}${entry.rangeNm.toFixed(0)}nm`
+            : `${approxPrefix}${Math.round(entry.rangeNm * NM_TO_KM)}km`;
         const metaText = `${ageSec < 2 ? 'now' : `${ageSec}s`} · ${distStr}`;
-        const headerText = `${protoText} · ${entry.ping.sourceLabel}`;
+        const headerText = entry.ping.postalLabel
+          ? `${protoText} · ${entry.ping.sourceLabel} · ${entry.ping.postalLabel}`
+          : `${protoText} · ${entry.ping.sourceLabel}`;
 
         ctx.font = `700 ${Math.round(10 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
         const headerNeedW =
@@ -903,7 +915,9 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         ctx.fillStyle = 'rgba(7, 13, 24, 0.93)';
         ctx.fill();
         ctx.shadowColor = 'transparent';
-        ctx.strokeStyle = isFocus ? 'rgba(52, 211, 153, 0.95)' : 'rgba(52, 211, 153, 0.68)';
+        ctx.strokeStyle = isFocus
+          ? `rgba(${borderRgb}, 0.95)`
+          : `rgba(${borderRgb}, 0.68)`;
         ctx.lineWidth = Math.max(1, 1.2 * dpr);
         ctx.stroke();
 
@@ -933,7 +947,9 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
           ctx.lineTo(tailX, by + bubbleH + tailH);
           ctx.lineTo(tailX + tailHalfW, by + bubbleH);
         }
-        ctx.strokeStyle = isFocus ? 'rgba(52, 211, 153, 0.95)' : 'rgba(52, 211, 153, 0.68)';
+        ctx.strokeStyle = isFocus
+          ? `rgba(${borderRgb}, 0.95)`
+          : `rgba(${borderRgb}, 0.68)`;
         ctx.lineWidth = Math.max(1, 1.2 * dpr);
         ctx.stroke();
 
@@ -951,7 +967,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
           clippedHeader = `${clippedHeader.slice(0, -2)}…`;
         }
         ctx.textAlign = 'left';
-        ctx.fillStyle = '#6ee7b7';
+        ctx.fillStyle = headerColor;
         ctx.fillText(clippedHeader, bx + padX, by + padY);
 
         // Body lines
@@ -1299,9 +1315,14 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         <span>
           <i style={{ background: '#a78bfa' }} /> &gt;30k ft
         </span>
-        {packetPings.length > 0 && (
+        {packetPings.some((p) => p.kind !== 'postal') && (
           <span>
-            <i style={{ background: '#34d399', borderRadius: '50%' }} /> Packet
+            <i style={{ background: '#34d399', borderRadius: '50%' }} /> Coord
+          </span>
+        )}
+        {packetPings.some((p) => p.kind === 'postal') && (
+          <span>
+            <i style={{ background: '#a78bfa', borderRadius: '50%' }} /> Postal
           </span>
         )}
       </div>

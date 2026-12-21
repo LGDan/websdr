@@ -124,6 +124,12 @@ WebUSB requires a Chromium-based browser (Chrome, Edge, Brave, Opera, or Arc). F
 
 Radio reception laws vary by jurisdiction. This software is receive-only and intended for amateur radio, educational experimentation, and decoding unencrypted public/personal signals in compliance with local regulations.
 
+## Data Attribution
+
+- Offline airport & runway data derived from [OurAirports](https://ourairports.com/) (Public Domain).
+- Offline coastlines & country borders derived from [Natural Earth](https://www.naturalearthdata.com/) (Public Domain).
+- Offline UK postcode sector/district and US ZIP code centroids derived from [GeoNames](https://www.geonames.org/) (CC BY 4.0).
+
 ## License
 
 This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
