@@ -1,4 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BUILTIN_EXTRACTOR_RULES,
+  EXTRACTOR_CATEGORIES,
+  buildHighlightSegments,
+  extractPacketMatches,
+  type ExtractedMatch,
+  type ExtractorCategory,
+} from '../../decoders/packetExtractors';
 import type {
   AdsbAircraftState,
   BurstDiagnostic,
@@ -6,6 +14,28 @@ import type {
 } from '../../decoders/types';
 
 export type PacketConsoleVariant = 'docked' | 'full';
+
+const EXTRACTOR_PREFS_KEY = 'websdr.packetExtractors.v1';
+
+function loadExtractorPrefs(): Record<string, boolean> {
+  const defaults: Record<string, boolean> = {};
+  for (const rule of BUILTIN_EXTRACTOR_RULES) {
+    defaults[rule.id] = rule.defaultEnabled;
+  }
+  try {
+    const raw = localStorage.getItem(EXTRACTOR_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    for (const rule of BUILTIN_EXTRACTOR_RULES) {
+      if (typeof parsed[rule.id] === 'boolean') {
+        defaults[rule.id] = parsed[rule.id] as boolean;
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return defaults;
+}
 
 interface PacketConsoleProps {
   variant?: PacketConsoleVariant;
@@ -82,12 +112,70 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   onDockBottom,
 }) => {
   const isFull = variant === 'full';
-  const [view, setView] = useState<'packets' | 'aircraft' | 'bursts'>('packets');
+  const [view, setView] = useState<'packets' | 'extracted' | 'aircraft' | 'bursts'>('packets');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [protocolFilter, setProtocolFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [useRegex, setUseRegex] = useState<boolean>(false);
+  const [matchesOnly, setMatchesOnly] = useState<boolean>(false);
+  const [enabledRules, setEnabledRules] = useState<Record<string, boolean>>(() =>
+    loadExtractorPrefs(),
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(EXTRACTOR_PREFS_KEY, JSON.stringify(enabledRules));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [enabledRules]);
+
+  const activeRules = useMemo(
+    () => BUILTIN_EXTRACTOR_RULES.filter((r) => enabledRules[r.id] !== false),
+    [enabledRules],
+  );
+
+  const { matchesByPacketId, categoryCounts, extractedFeed } = useMemo(() => {
+    const map = new Map<string, ExtractedMatch[]>();
+    const counts: Record<ExtractorCategory, number> = {
+      date: 0,
+      time: 0,
+      coordinate: 0,
+      postal: 0,
+    };
+    const feed: Array<{ packet: DecodedPacket; match: ExtractedMatch }> = [];
+
+    for (const pkt of packets) {
+      const matches = extractPacketMatches(pkt, activeRules);
+      if (matches.length > 0) {
+        map.set(pkt.id, matches);
+        for (const m of matches) {
+          counts[m.category] += 1;
+          feed.push({ packet: pkt, match: m });
+        }
+      }
+    }
+    return { matchesByPacketId: map, categoryCounts: counts, extractedFeed: feed };
+  }, [packets, activeRules]);
+
+  const isCategoryEnabled = (cat: ExtractorCategory): boolean =>
+    BUILTIN_EXTRACTOR_RULES.some((r) => r.category === cat && enabledRules[r.id] !== false);
+
+  const toggleCategory = (cat: ExtractorCategory) => {
+    const currentlyOn = isCategoryEnabled(cat);
+    setEnabledRules((prev) => {
+      const next = { ...prev };
+      for (const r of BUILTIN_EXTRACTOR_RULES) {
+        if (r.category === cat) next[r.id] = !currentlyOn;
+      }
+      return next;
+    });
+  };
+
+  const toggleSingleRule = (ruleId: string) => {
+    setEnabledRules((prev) => ({ ...prev, [ruleId]: prev[ruleId] === false }));
+  };
 
   // Protocol breakdown counts for quick filter chips in full workbench mode
   const protocolCounts = useMemo(() => {
@@ -108,9 +196,11 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
         compiledRegex = new RegExp(q, 'i');
       } catch (err) {
         return {
-          filteredPackets: packets.filter(
-            (p) => protocolFilter === 'all' || p.protocol === protocolFilter,
-          ),
+          filteredPackets: packets.filter((p) => {
+            if (protocolFilter !== 'all' && p.protocol !== protocolFilter) return false;
+            if (matchesOnly && !matchesByPacketId.has(p.id)) return false;
+            return true;
+          }),
           regexError: err instanceof Error ? err.message : 'Invalid regex',
         };
       }
@@ -119,12 +209,13 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
     const qLower = q.toLowerCase();
     const out = packets.filter((pkt) => {
       if (protocolFilter !== 'all' && pkt.protocol !== protocolFilter) return false;
+      if (matchesOnly && !matchesByPacketId.has(pkt.id)) return false;
       if (q.length === 0) return true;
       const corpus = buildPacketSearchCorpus(pkt);
       return compiledRegex ? compiledRegex.test(corpus) : corpus.toLowerCase().includes(qLower);
     });
     return { filteredPackets: out, regexError: null as string | null };
-  }, [isFull, packets, protocolFilter, searchQuery, useRegex]);
+  }, [isFull, packets, protocolFilter, searchQuery, useRegex, matchesOnly, matchesByPacketId]);
 
   const selectedPacket = selectedId
     ? packets.find((p) => p.id === selectedId) ?? null
@@ -180,11 +271,35 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   const statusBadge = activeLabels.length > 0 ? `${activeLabels.join(' + ')} LIVE` : 'STANDBY';
   const anyActive = activeLabels.length > 0;
 
+  const renderHighlightedText = (text: string, sourceField: string): React.ReactNode => {
+    if (activeRules.length === 0 || !text) return text;
+    const segments = buildHighlightSegments(text, sourceField, activeRules);
+    if (segments.length === 1 && !segments[0].match) return text;
+    return segments.map((seg, idx) =>
+      seg.match ? (
+        <mark
+          key={`${idx}-${seg.match.start}`}
+          className={`pkt-hl pkt-hl-${seg.match.category}`}
+          title={
+            seg.match.normalized
+              ? `${seg.match.ruleName} → ${seg.match.normalized}`
+              : seg.match.ruleName
+          }
+        >
+          {seg.text}
+        </mark>
+      ) : (
+        <React.Fragment key={idx}>{seg.text}</React.Fragment>
+      ),
+    );
+  };
+
   const renderInspector = (pkt: DecodedPacket) => {
     const messageText =
       typeof pkt.details['Message Text'] === 'string' && pkt.details['Message Text'].length > 0
         ? pkt.details['Message Text']
         : null;
+    const extracted = matchesByPacketId.get(pkt.id) ?? [];
 
     return (
       <div className="packet-inspector">
@@ -230,17 +345,61 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
             )}
           </div>
         </div>
+        {extracted.length > 0 && (
+          <div className="inspector-extracted">
+            <span className="inspector-extracted-label">Extracted</span>
+            <div className="inspector-extracted-chips">
+              {extracted.map((m, idx) => {
+                const copyVal = m.normalized ?? m.value;
+                const key = `ext-${idx}-${m.value}`;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`extracted-pill cat-${m.category}`}
+                    title={`${m.ruleName} (${m.sourceField}) · Click to copy`}
+                    onClick={() => handleCopy(key, copyVal)}
+                  >
+                    <span className="extracted-pill-cat">
+                      {m.category === 'coordinate'
+                        ? 'COORD'
+                        : m.category === 'postal'
+                          ? 'POSTAL'
+                          : m.category === 'date'
+                            ? 'DATE'
+                            : 'TIME'}
+                    </span>
+                    <span className="mono">{copiedKey === key ? 'Copied' : m.value}</span>
+                    {m.normalized && copiedKey !== key && (
+                      <span className="extracted-pill-norm mono">→ {m.normalized}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="inspector-kv-grid">
           {Object.entries(pkt.details)
             .filter(([k]) => k !== 'Message Text')
             .map(([k, v]) => (
               <div key={k} className="inspector-kv">
                 <span>{k}</span>
-                <strong className="mono">{v === null ? '—' : String(v)}</strong>
+                <strong className="mono">
+                  {v === null
+                    ? '—'
+                    : typeof v === 'string'
+                      ? renderHighlightedText(v, k)
+                      : String(v)}
+                </strong>
               </div>
             ))}
         </div>
-        {messageText && <pre className="inspector-message-box">{messageText}</pre>}
+        {messageText && (
+          <pre className="inspector-message-box">
+            {renderHighlightedText(messageText, 'Message Text')}
+          </pre>
+        )}
         <div className="inspector-hex mono">{pkt.payloadHex}</div>
       </div>
     );
@@ -261,6 +420,14 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
               onClick={() => setView('packets')}
             >
               Packets ({isFull && filteredPackets.length !== packets.length ? `${filteredPackets.length}/${packets.length}` : packets.length})
+            </button>
+            <button
+              type="button"
+              className={`btn-tiny ${view === 'extracted' ? 'btn-play' : ''}`}
+              onClick={() => setView('extracted')}
+              title="View regex-extracted dates, times, coordinates, and postcodes/ZIPs across all packets"
+            >
+              Extracted ({extractedFeed.length})
             </button>
             <button
               type="button"
@@ -352,6 +519,35 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                 {formatProtocolLabel(proto)} ({count})
               </button>
             ))}
+          </div>
+
+          <div className="packet-extractor-chips" role="group" aria-label="Highlight extractors">
+            {EXTRACTOR_CATEGORIES.map((cat) => {
+              const on = isCategoryEnabled(cat.id);
+              const count = categoryCounts[cat.id];
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={`btn-chip extractor-chip cat-${cat.id} ${on ? 'active' : ''}`}
+                  onClick={() => toggleCategory(cat.id)}
+                  title={`${cat.label}: ${cat.description}`}
+                  aria-pressed={on}
+                >
+                  {cat.label}
+                  {count > 0 ? ` (${count})` : ''}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              className={`btn-chip ${matchesOnly ? 'active' : ''}`}
+              onClick={() => setMatchesOnly((m) => !m)}
+              title="Show only packets containing at least one extracted match"
+              aria-pressed={matchesOnly}
+            >
+              Matches Only
+            </button>
           </div>
 
           <div className="packet-search-group">
@@ -458,7 +654,9 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                             )}
                           </td>
                           <td className="mono">{pkt.sourceLabel}</td>
-                          <td className="summary-cell">{pkt.summary}</td>
+                          <td className="summary-cell">
+                            {renderHighlightedText(pkt.summary, 'Summary')}
+                          </td>
                         </tr>
                       );
                     })}
@@ -483,6 +681,89 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
               </aside>
             ) : (
               selectedPacket && renderInspector(selectedPacket)
+            )}
+          </div>
+        )}
+
+        {view === 'extracted' && (
+          <div className="extracted-view">
+            <div className="extractor-rules-bar">
+              {BUILTIN_EXTRACTOR_RULES.map((rule) => {
+                const checked = enabledRules[rule.id] !== false;
+                return (
+                  <label
+                    key={rule.id}
+                    className={`extractor-rule-pill cat-${rule.category} ${checked ? 'on' : 'off'}`}
+                    title={`${rule.description}\nPattern: /${rule.pattern}/${rule.flags}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleSingleRule(rule.id)}
+                    />
+                    <span>{rule.name}</span>
+                  </label>
+                );
+              })}
+            </div>
+
+            {extractedFeed.length === 0 ? (
+              <div className="packet-empty">
+                No dates, times, coordinates, or postcodes/ZIPs extracted yet. Enable decoders like{' '}
+                <strong>ACARS</strong>, <strong>APRS</strong>, <strong>ADS-B</strong>, or{' '}
+                <strong>Pager</strong> — matching values will highlight inline and appear here.
+              </div>
+            ) : (
+              <table className="packet-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Proto</th>
+                    <th>Type</th>
+                    <th>Extracted Match</th>
+                    <th>Normalized</th>
+                    <th>Field</th>
+                    <th>Source</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {extractedFeed.map(({ packet, match }, idx) => (
+                    <tr
+                      key={`${packet.id}-${match.ruleId}-${match.start}-${idx}`}
+                      className={packet.id === selectedId ? 'selected' : ''}
+                      onClick={() => {
+                        setSelectedId(packet.id);
+                        setView('packets');
+                      }}
+                      title="Click to inspect this packet"
+                    >
+                      <td className="mono">{formatTime(packet.timestampMs)}</td>
+                      <td>
+                        <span className={`proto-pill proto-${packet.protocol}`}>
+                          {formatProtocolLabel(packet.protocol)}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`extracted-cat-badge cat-${match.category}`}>
+                          {match.category === 'coordinate'
+                            ? 'COORD'
+                            : match.category === 'postal'
+                              ? 'POSTAL'
+                              : match.category === 'date'
+                                ? 'DATE'
+                                : 'TIME'}
+                        </span>
+                      </td>
+                      <td className="mono">
+                        <mark className={`pkt-hl pkt-hl-${match.category}`}>{match.value}</mark>
+                      </td>
+                      <td className="mono">{match.normalized ?? '—'}</td>
+                      <td className="device-meta">{match.sourceField}</td>
+                      <td className="mono">{packet.sourceLabel}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
           </div>
         )}
