@@ -66,6 +66,28 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
           <strong>WebSDR</strong>
           <span className="brand-sub">RTL-SDR WebUSB Receiver</span>
         </div>
+        {deviceInfo ? (
+          <div className="device-status-inline">
+            <span className="badge badge-live">
+              {deviceInfo.source === 'webusb' ? 'USB LIVE' : 'SIMULATOR'}
+            </span>
+            <span
+              className="device-meta device-tuner-name"
+              title={`${deviceInfo.name} — ${deviceInfo.tunerName}`}
+            >
+              {deviceInfo.tunerName}
+            </span>
+            {telemetry.samplesPerSecond > 0 && (
+              <span className="mono-pill">
+                {(telemetry.samplesPerSecond / 1_000_000).toFixed(2)} MSPS
+              </span>
+            )}
+          </div>
+        ) : (
+          <span className="device-meta device-idle-text">
+            {webUsbSupported ? 'Disconnected' : 'WebUSB unavailable'}
+          </span>
+        )}
       </div>
 
       <div className="device-actions">
@@ -81,7 +103,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
                   : 'WebUSB requires Chrome, Edge, Brave, or Arc on https:// or localhost'
               }
             >
-              {isConnecting ? 'Connecting…' : 'Connect RTL-SDR (WebUSB)'}
+              {isConnecting ? 'Connecting…' : 'Connect RTL-SDR'}
             </button>
             <button
               className="btn btn-secondary"
@@ -89,7 +111,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
               onClick={onConnectSynthetic}
               title="Run with simulated RF carriers to test waterfall, zoom, contrast, and tuning without hardware"
             >
-              Start Demo Simulator
+              Demo Simulator
             </button>
           </>
         ) : (
@@ -98,27 +120,28 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
               Disconnect
             </button>
             <button
-              className={`btn ${demodPlaying ? 'btn-stop-lg' : 'btn-play-lg'}`}
+              className={`btn btn-bar-audio ${demodPlaying ? 'btn-stop-lg' : 'btn-play-lg'}`}
               onClick={onToggleDemodPlay}
-              title="Play or stop audio demodulation independently of the waterfall"
+              title="Play or stop audio demodulation independently of the waterfall (P)"
             >
               {demodPlaying ? '■ Stop Audio' : '▶ Play Audio'}
             </button>
             <button
               className={`btn ${iqRecording ? 'btn-rec-active' : 'btn-secondary'}`}
               onClick={onToggleIqRecord}
-              title="Record up to 5s of 256 kSPS complex baseband I/Q around your current VFO and export as standard 16-bit Stereo I/Q WAV"
+              title="Record up to 5s of 256 kSPS complex baseband I/Q around your current VFO and export as standard 16-bit Stereo I/Q WAV (R)"
             >
               {iqRecording ? `■ Save IQ (${iqRecordElapsedSec.toFixed(1)}s)` : '● Rec IQ'}
             </button>
           </>
         )}
 
-        <label className="inline-control">
-          <span>Sample Rate</span>
+        <label className="inline-control" title="RTL-SDR ADC sample rate / visible RF span">
+          <span className="inline-control-label">Sample Rate</span>
           <select
             value={sampleRateHz}
             onChange={(e) => onChangeSampleRate(Number(e.target.value))}
+            aria-label="Sample rate"
           >
             {STANDARD_SAMPLE_RATES.map((rate) => (
               <option key={rate} value={rate}>
@@ -132,7 +155,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
           className="inline-control"
           title="Adapts quick-tune bands, multiplex presets, and frequency hints to your region without restricting any frequencies"
         >
-          <span>Region</span>
+          <span className="inline-control-label">Region</span>
           <select
             value={regionId}
             onChange={(e) => onChangeRegion(e.target.value as RegionId)}
@@ -145,7 +168,9 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
             ))}
           </select>
         </label>
+      </div>
 
+      <div className="device-bar-right">
         <div className="view-mode-switch" role="tablist" aria-label="Main display view">
           <button
             role="tab"
@@ -175,26 +200,6 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
           >
             ?
           </button>
-        )}
-      </div>
-
-      <div className="device-status">
-        {deviceInfo ? (
-          <>
-            <span className="badge badge-live">{deviceInfo.source === 'webusb' ? 'USB LIVE' : 'SIMULATOR'}</span>
-            <span className="device-meta" title={`${deviceInfo.name} — ${deviceInfo.tunerName}`}>
-              {deviceInfo.tunerName}
-            </span>
-            {telemetry.samplesPerSecond > 0 && (
-              <span className="mono-pill">
-                {(telemetry.samplesPerSecond / 1_000_000).toFixed(2)} MSPS
-              </span>
-            )}
-          </>
-        ) : (
-          <span className="device-meta">
-            {webUsbSupported ? 'No dongle connected' : 'WebUSB unavailable in this browser'}
-          </span>
         )}
       </div>
 

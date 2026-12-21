@@ -132,11 +132,47 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   const [glError, setGlError] = useState<string | null>(null);
   const [canvasTool, setCanvasTool] = useState<'tune' | 'pan'>('tune');
   const [spaceHeld, setSpaceHeld] = useState(false);
+  const [longPressMenu, setLongPressMenu] = useState<{
+    freqHz: number;
+    offsetHz: number;
+    xPx: number;
+    yPx: number;
+    containerWidth: number;
+    containerHeight: number;
+  } | null>(null);
 
   const wheelPanRef = useRef<{ lastCenterSendMs: number; accumHz: number }>({
     lastCenterSendMs: 0,
     accumHz: 0,
   });
+
+  // Multi-touch state (pinch-to-zoom + 2-finger pan + 420ms stationary long-press)
+  const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const longPressTimerRef = useRef<number | null>(null);
+  const suppressTouchUntilAllUpRef = useRef<boolean>(false);
+  const pendingTouchRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    offsetHz: number;
+    freqHz: number;
+  } | null>(null);
+  const pinchRef = useRef<{
+    startDist: number;
+    anchorU: number;
+    startZoom: number;
+    startCenterFreqHz: number;
+    lastSentCenterFreqHz: number;
+    lastCenterSendMs: number;
+    pendingCenterFreqHz: number | null;
+  } | null>(null);
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
 
   const callbacksRef = useRef({
     onChangeZoomPan,
@@ -153,6 +189,10 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLongPressMenu(null);
+        return;
+      }
       if (e.code !== 'Space' || e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target)) return;
       e.preventDefault();
@@ -167,6 +207,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
     return () => {
+      clearLongPressTimer();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
@@ -1041,7 +1082,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     return { offsetHz, u, width: rect.width, localX };
   };
 
-  const detectHitTarget = (clientX: number): DragMode => {
+  const detectHitTarget = (clientX: number, pointerType: string = 'mouse'): DragMode => {
     const rect = containerRef.current!.getBoundingClientRect();
     const localX = clientX - rect.left;
     const viewSpan = 1 / Math.max(1, display.zoom);
@@ -1052,7 +1093,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     const { lowHz, highHz } = getPassbandBoundsHz(vfoOffsetHz, bandwidthHz, modeMeta.sideband);
     const leftPx = toPx(lowHz);
     const rightPx = toPx(highHz);
-    const edgeTol = 7;
+    const edgeTol = pointerType === 'touch' ? 20 : 7;
 
     if (Math.abs(localX - leftPx) <= edgeTol && modeMeta.sideband !== 'upper') {
       return 'bw-left';
@@ -1064,6 +1105,152 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    setLongPressMenu(null);
+
+    // Touch-specific multi-touch handler (1-finger tap/drag/long-press, 2-finger pinch + pan)
+    if (e.pointerType === 'touch') {
+      e.preventDefault();
+      touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failure on synthetic pointers
+      }
+
+      // 2+ fingers active -> enter simultaneous pinch-zoom + 2-finger pan
+      if (touchPointersRef.current.size >= 2) {
+        clearLongPressTimer();
+        pendingTouchRef.current = null;
+        if (dragRef.current.mode !== 'none') {
+          dragRef.current.mode = 'none';
+          dragRef.current.pendingCenterFreqHz = null;
+        }
+        suppressTouchUntilAllUpRef.current = true;
+        setHoverInfo(null);
+
+        const pts = Array.from(touchPointersRef.current.values());
+        const p1 = pts[0];
+        const p2 = pts[1];
+        const rect = containerRef.current!.getBoundingClientRect();
+        const width = Math.max(1, rect.width);
+        const startDist = Math.max(12, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+        const startMidX = (p1.x + p2.x) * 0.5;
+        const startZoom = Math.max(1, display.zoom);
+        const startPan = clampPan(display.panNormalized, startZoom);
+        const startSpan = 1 / startZoom;
+        const startViewStart = 0.5 + startPan - startSpan * 0.5;
+        const startFrac = Math.max(0, Math.min(1, (startMidX - rect.left) / width));
+        const anchorU = startViewStart + startFrac * startSpan;
+
+        pinchRef.current = {
+          startDist,
+          anchorU,
+          startZoom,
+          startCenterFreqHz: centerFreqHz,
+          lastSentCenterFreqHz: centerFreqHz,
+          lastCenterSendMs: 0,
+          pendingCenterFreqHz: null,
+        };
+        return;
+      }
+
+      // Single finger down
+      suppressTouchUntilAllUpRef.current = false;
+
+      if (labelMode && onAddLabelAtFreq) {
+        const { offsetHz } = xToOffsetHz(e.clientX);
+        const halfFs = sampleRateHz * 0.49;
+        const clampedOffset = Math.round(Math.max(-halfFs, Math.min(halfFs, offsetHz)));
+        onAddLabelAtFreq(centerFreqHz + clampedOffset);
+        return;
+      }
+
+      if (pinMode) {
+        const { offsetHz } = xToOffsetHz(e.clientX);
+        const halfFs = sampleRateHz * 0.49;
+        const clampedOffset = Math.round(Math.max(-halfFs, Math.min(halfFs, offsetHz)));
+        onAddMonitorAtFreq(centerFreqHz + clampedOffset);
+        return;
+      }
+
+      if (canvasTool === 'pan') {
+        dragRef.current = {
+          mode: 'pan',
+          startX: e.clientX,
+          startPan: display.panNormalized,
+          startCenterFreqHz: centerFreqHz,
+          lastSentCenterFreqHz: centerFreqHz,
+          lastCenterSendMs: 0,
+          pendingCenterFreqHz: null,
+        };
+        return;
+      }
+
+      const target = detectHitTarget(e.clientX, 'touch');
+      if (target === 'bw-left' || target === 'bw-right') {
+        dragRef.current = {
+          mode: target,
+          startX: e.clientX,
+          startPan: display.panNormalized,
+          startCenterFreqHz: centerFreqHz,
+          lastSentCenterFreqHz: centerFreqHz,
+          lastCenterSendMs: 0,
+          pendingCenterFreqHz: null,
+        };
+        return;
+      }
+
+      // Single-finger in Tune mode: wait briefly to distinguish tap / drag-tune vs 420ms long-press pill
+      const rect = containerRef.current!.getBoundingClientRect();
+      const { offsetHz, u, width, localX } = xToOffsetHz(e.clientX);
+      const localY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      const halfFs = sampleRateHz * 0.49;
+      const clampedOffset = Math.round(Math.max(-halfFs, Math.min(halfFs, offsetHz)));
+      const freqHz = centerFreqHz + clampedOffset;
+
+      const bins = latestSpectrumRef.current;
+      let db: number | null = null;
+      if (bins && bins.length > 0 && u >= 0 && u <= 1) {
+        const idx = Math.max(0, Math.min(bins.length - 1, Math.round(u * (bins.length - 1))));
+        db = bins[idx];
+      }
+      setHoverInfo({ freqHz, db, x: localX });
+
+      pendingTouchRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        offsetHz: clampedOffset,
+        freqHz,
+      };
+
+      clearLongPressTimer();
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressTimerRef.current = null;
+        const pending = pendingTouchRef.current;
+        if (!pending) return;
+        pendingTouchRef.current = null;
+        suppressTouchUntilAllUpRef.current = true;
+        setHoverInfo(null);
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(12);
+          } catch {
+            // Ignore vibration permission errors
+          }
+        }
+        setLongPressMenu({
+          freqHz: pending.freqHz,
+          offsetHz: pending.offsetHz,
+          xPx: localX,
+          yPx: localY,
+          containerWidth: width,
+          containerHeight: rect.height,
+        });
+      }, 420);
+      return;
+    }
+
     // Middle-click (button 1), Shift+Left-Drag, Space+Left-Drag, or active Pan tool pans the FFT
     if (
       e.button === 1 ||
@@ -1106,7 +1293,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
 
     if (e.button !== 0) return;
 
-    const target = detectHitTarget(e.clientX);
+    const target = detectHitTarget(e.clientX, e.pointerType);
     dragRef.current = {
       mode: target,
       startX: e.clientX,
@@ -1126,6 +1313,73 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Handle active touch pointers (pinch + 2-finger pan, or pending 1-finger long-press cancellation)
+    if (e.pointerType === 'touch') {
+      if (touchPointersRef.current.has(e.pointerId)) {
+        touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      if (pinchRef.current && touchPointersRef.current.size >= 2) {
+        const pinch = pinchRef.current;
+        const pts = Array.from(touchPointersRef.current.values());
+        const p1 = pts[0];
+        const p2 = pts[1];
+        const rect = containerRef.current!.getBoundingClientRect();
+        const width = Math.max(1, rect.width);
+        const currDist = Math.max(12, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+        const currMidX = (p1.x + p2.x) * 0.5;
+        const scale = currDist / pinch.startDist;
+        const nextZoom = Math.max(1, Math.min(32, Number((pinch.startZoom * scale).toFixed(2))));
+        const nextSpan = 1 / nextZoom;
+        const currFrac = Math.max(0, Math.min(1, (currMidX - rect.left) / width));
+        const rawViewStart = pinch.anchorU - currFrac * nextSpan;
+        const rawPan = rawViewStart + nextSpan * 0.5 - 0.5;
+        const clampedPan = clampPan(rawPan, nextZoom);
+
+        onChangeZoomPan(nextZoom, clampedPan);
+
+        const overflowNorm = rawPan - clampedPan;
+        if (
+          onPanCenterFrequency &&
+          (Math.abs(overflowNorm) > 1e-5 || pinch.lastSentCenterFreqHz !== pinch.startCenterFreqHz)
+        ) {
+          const rawCenter = pinch.startCenterFreqHz + overflowNorm * sampleRateHz;
+          const targetCenter = Math.max(
+            500_000,
+            Math.min(1_750_000_000, Math.round(rawCenter / 1_000) * 1_000),
+          );
+          pinch.pendingCenterFreqHz = targetCenter;
+          const now = performance.now();
+          if (targetCenter !== pinch.lastSentCenterFreqHz && now - pinch.lastCenterSendMs >= 45) {
+            pinch.lastSentCenterFreqHz = targetCenter;
+            pinch.lastCenterSendMs = now;
+            onPanCenterFrequency(targetCenter);
+          }
+        }
+        return;
+      }
+
+      if (suppressTouchUntilAllUpRef.current) return;
+
+      const pending = pendingTouchRef.current;
+      if (pending && pending.pointerId === e.pointerId) {
+        const moved = Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY);
+        if (moved <= 8) return;
+        // Finger moved past stationary threshold -> cancel long-press and begin live VFO drag
+        clearLongPressTimer();
+        pendingTouchRef.current = null;
+        dragRef.current = {
+          mode: 'vfo',
+          startX: pending.startX,
+          startPan: display.panNormalized,
+          startCenterFreqHz: centerFreqHz,
+          lastSentCenterFreqHz: centerFreqHz,
+          lastCenterSendMs: 0,
+          pendingCenterFreqHz: null,
+        };
+      }
+    }
+
     const { offsetHz, u, width, localX } = xToOffsetHz(e.clientX);
 
     // Compute hover readout
@@ -1139,7 +1393,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
 
     const drag = dragRef.current;
     if (drag.mode === 'none') {
-      const hit = detectHitTarget(e.clientX);
+      const hit = detectHitTarget(e.clientX, e.pointerType);
       setCursorStyle(hit === 'bw-left' || hit === 'bw-right' ? 'ew-resize' : 'crosshair');
       return;
     }
@@ -1194,6 +1448,37 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      touchPointersRef.current.delete(e.pointerId);
+
+      // Flush & exit pinch if fewer than 2 fingers remain
+      if (pinchRef.current && touchPointersRef.current.size < 2) {
+        const pinch = pinchRef.current;
+        if (
+          onPanCenterFrequency &&
+          pinch.pendingCenterFreqHz !== null &&
+          pinch.pendingCenterFreqHz !== pinch.lastSentCenterFreqHz
+        ) {
+          onPanCenterFrequency(pinch.pendingCenterFreqHz);
+        }
+        pinchRef.current = null;
+      }
+
+      const pending = pendingTouchRef.current;
+      if (pending && pending.pointerId === e.pointerId) {
+        clearLongPressTimer();
+        pendingTouchRef.current = null;
+        if (e.type === 'pointerup' && !suppressTouchUntilAllUpRef.current) {
+          onTuneVfoOffset(pending.offsetHz);
+        }
+      }
+
+      if (touchPointersRef.current.size === 0) {
+        suppressTouchUntilAllUpRef.current = false;
+        setHoverInfo(null);
+      }
+    }
+
     const drag = dragRef.current;
     if (drag.mode !== 'none') {
       if (
@@ -1208,9 +1493,10 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
       drag.mode = 'none';
       drag.pendingCenterFreqHz = null;
       setCursorStyle('crosshair');
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
+    }
+
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
     }
   };
 
@@ -1384,6 +1670,87 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
         <canvas ref={waterfallOverlayRef} className="fill-canvas overlay-canvas" />
         {glError && <div className="gl-error-banner">WebGL2 error: {glError}</div>}
       </div>
+
+      {longPressMenu && (() => {
+        const pillWidth = onAddLabelAtFreq ? 248 : 192;
+        const left = Math.max(
+          8,
+          Math.min(longPressMenu.containerWidth - pillWidth - 8, longPressMenu.xPx - pillWidth * 0.5),
+        );
+        const top =
+          longPressMenu.yPx > 82
+            ? longPressMenu.yPx - 72
+            : Math.min(longPressMenu.containerHeight - 70, longPressMenu.yPx + 18);
+        const visSpanHz = sampleRateHz / Math.max(1, display.zoom);
+        const nearLabel = display.showLabels
+          ? findNearestVisibleLabel(labels, longPressMenu.freqHz, Math.max(8_000, visSpanHz * 0.025))
+          : null;
+        const matchedBands = display.showBandPlan
+          ? findBandsAtFrequency(longPressMenu.freqHz, regionId)
+          : [];
+        const hintText = nearLabel
+          ? nearLabel.name
+          : matchedBands.length > 0
+            ? matchedBands[matchedBands.length - 1].shortLabel
+            : null;
+        return (
+          <div
+            className="canvas-action-popover"
+            style={{ left: `${left}px`, top: `${Math.max(8, top)}px` }}
+            role="menu"
+            aria-label="Frequency quick actions"
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="canvas-action-head">
+              <span className="mono">{(longPressMenu.freqHz / 1_000_000).toFixed(4)} MHz</span>
+              {hintText && <span className="canvas-action-hint">{hintText}</span>}
+            </div>
+            <div className="canvas-action-btns">
+              <button
+                type="button"
+                className="canvas-action-btn pin"
+                onClick={() => {
+                  onAddMonitorAtFreq(longPressMenu.freqHz);
+                  setLongPressMenu(null);
+                }}
+              >
+                + Pin
+              </button>
+              {onAddLabelAtFreq && (
+                <button
+                  type="button"
+                  className="canvas-action-btn label"
+                  onClick={() => {
+                    onAddLabelAtFreq(longPressMenu.freqHz);
+                    setLongPressMenu(null);
+                  }}
+                >
+                  + Label
+                </button>
+              )}
+              <button
+                type="button"
+                className="canvas-action-btn tune"
+                onClick={() => {
+                  onTuneVfoOffset(longPressMenu.offsetHz);
+                  setLongPressMenu(null);
+                }}
+              >
+                Tune
+              </button>
+              <button
+                type="button"
+                className="canvas-action-btn close"
+                aria-label="Dismiss"
+                onClick={() => setLongPressMenu(null)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

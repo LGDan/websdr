@@ -57,6 +57,14 @@ const GROUPS: readonly { title: string; items: readonly ShortcutEntry[] }[] = [
       { keys: ['Esc'], label: 'Exit Pin / Label mode or close dialog' },
     ],
   },
+  {
+    title: 'Touchscreen Gestures',
+    items: [
+      { keys: ['Tap / Drag'], label: 'Tune VFO (or drag passband edges)' },
+      { keys: ['Pinch'], label: '2-finger zoom & pan simultaneously' },
+      { keys: ['Long-Press'], label: 'Open + Pin / + Label / Tune menu' },
+    ],
+  },
 ];
 
 export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose }) => {

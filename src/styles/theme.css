@@ -50,8 +50,8 @@ body,
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 16px;
-  padding: 8px 14px;
+  gap: 6px 12px;
+  padding: 7px 12px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -60,7 +60,8 @@ body,
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .status-dot {
@@ -69,6 +70,7 @@ body,
   border-radius: 50%;
   background: #475569;
   box-shadow: 0 0 0 2px rgba(71, 85, 105, 0.25);
+  flex-shrink: 0;
 }
 
 .status-dot.active {
@@ -80,6 +82,7 @@ body,
   display: flex;
   flex-direction: column;
   line-height: 1.15;
+  flex-shrink: 0;
 }
 
 .brand-title strong {
@@ -88,15 +91,50 @@ body,
 }
 
 .brand-sub {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-muted);
+}
+
+.device-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border);
+  min-width: 0;
+}
+
+.device-idle-text {
+  padding-left: 8px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.device-tuner-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
 }
 
 .device-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+}
+
+.device-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.inline-control-label {
+  white-space: nowrap;
 }
 
 .device-status {
@@ -352,11 +390,14 @@ body,
 /* -------------------------------------------------------------------------- */
 
 .waterfall-container {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   touch-action: none;
 }
 
@@ -4246,17 +4287,146 @@ input[type='number'] {
   gap: 8px;
 }
 
-/* Medium Laptops (<= 1180px): tighter top bar & slightly slimmer sidebar */
-@media (max-width: 1180px) and (min-width: 901px) {
-  .workspace-grid {
-    grid-template-columns: minmax(0, 1fr) 316px;
+/* Touch Long-Press Action Popover (+ Pin / + Label / Tune / Dismiss) */
+@keyframes canvas-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
   }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.canvas-action-popover {
+  position: absolute;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 7px;
+  border-radius: 8px;
+  background: rgba(7, 11, 19, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(8px);
+  animation: canvas-popover-in 0.12s ease-out;
+}
+
+.canvas-action-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #e2e8f0;
+  padding: 0 2px;
+}
+
+.canvas-action-hint {
+  font-size: 10px;
+  color: #7dd3fc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 115px;
+}
+
+.canvas-action-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.canvas-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: #131f35;
+  color: #f1f5f9;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.canvas-action-btn.pin {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+
+.canvas-action-btn.label {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+}
+
+.canvas-action-btn.tune {
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(34, 197, 94, 0.55);
+  color: #bbf7d0;
+}
+
+.canvas-action-btn.close {
+  width: 28px;
+  padding: 0;
+  color: #94a3b8;
+  font-size: 14px;
+}
+
+/* Wide-to-Medium Laptops: keep top bar compact with zero dead space */
+@media (max-width: 1380px) {
   .brand-sub {
     display: none;
   }
+}
+
+/* Compact 2-Row Top Bar below 1260px:
+   Row 1: Brand + Live Status (left)  |  Spectrum/Radar + ? (right)
+   Row 2: Connect/Disconnect · Audio · Rec IQ · Sample Rate · Region */
+@media (max-width: 1260px) {
   .device-bar {
-    gap: 8px 10px;
-    padding: 7px 10px;
+    gap: 6px 10px;
+    padding: 6px 10px;
+  }
+
+  .brand-group {
+    order: 1;
+  }
+
+  .device-bar-right {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .device-actions {
+    order: 3;
+    flex-basis: 100%;
+    padding-top: 5px;
+    border-top: 1px solid rgba(30, 45, 74, 0.7);
+  }
+
+  .error-strip {
+    order: 4;
+  }
+}
+
+@media (max-width: 1080px) {
+  .device-tuner-name {
+    display: none;
+  }
+}
+
+/* Medium Laptops (<= 1180px): slightly slimmer sidebar */
+@media (max-width: 1180px) and (min-width: 901px) {
+  .workspace-grid {
+    grid-template-columns: minmax(0, 1fr) 316px;
   }
 }
 
@@ -4290,17 +4460,12 @@ input[type='number'] {
   }
 
   .device-bar {
-    padding: 8px 10px;
-    gap: 8px 10px;
+    padding: 6px 10px;
+    gap: 6px 8px;
   }
 
-  .brand-sub {
+  .inline-control-label {
     display: none;
-  }
-
-  .device-status {
-    width: 100%;
-    justify-content: space-between;
   }
 
   .workspace-grid {
@@ -4348,8 +4513,17 @@ input[type='number'] {
 }
 
 @media (max-width: 560px) {
+  .btn-bar-audio {
+    display: none;
+  }
+
   .device-actions .btn {
-    padding: 7px 9px;
+    padding: 6px 8px;
+    font-size: 11.5px;
+  }
+
+  .device-actions select {
+    padding: 4px 6px;
     font-size: 11.5px;
   }
 
