@@ -25,6 +25,7 @@ interface DeviceBarProps {
   onChangeViewMode: (mode: MainViewMode) => void;
   onChangeSampleRate: (rateHz: number) => void;
   onChangeRegion: (regionId: RegionId) => void;
+  onOpenShortcuts?: () => void;
 }
 
 function formatSampleRate(hz: number): string {
@@ -53,6 +54,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   onChangeViewMode,
   onChangeSampleRate,
   onChangeRegion,
+  onOpenShortcuts,
 }) => {
   const isConnected = deviceInfo !== null;
 
@@ -163,6 +165,17 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
             {aircraftCount > 0 && <span className="tab-count">{aircraftCount}</span>}
           </button>
         </div>
+
+        {onOpenShortcuts && (
+          <button
+            className="btn-tiny btn-kbd-help"
+            onClick={onOpenShortcuts}
+            title="Keyboard shortcuts & touchpad gestures (?)"
+            aria-label="Open keyboard shortcuts help"
+          >
+            ?
+          </button>
+        )}
       </div>
 
       <div className="device-status">

@@ -130,6 +130,115 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   const [hoverInfo, setHoverInfo] = useState<{ freqHz: number; db: number | null; x: number } | null>(null);
   const [cursorStyle, setCursorStyle] = useState<string>('crosshair');
   const [glError, setGlError] = useState<string | null>(null);
+  const [canvasTool, setCanvasTool] = useState<'tune' | 'pan'>('tune');
+  const [spaceHeld, setSpaceHeld] = useState(false);
+
+  const wheelPanRef = useRef<{ lastCenterSendMs: number; accumHz: number }>({
+    lastCenterSendMs: 0,
+    accumHz: 0,
+  });
+
+  const callbacksRef = useRef({
+    onChangeZoomPan,
+    onPanCenterFrequency,
+  });
+  callbacksRef.current = { onChangeZoomPan, onPanCenterFrequency };
+
+  // Hold Spacebar anywhere outside text fields to hand-pan the spectrum/waterfall
+  useEffect(() => {
+    const isTypingTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isTypingTarget(e.target)) return;
+      e.preventDefault();
+      setSpaceHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false);
+    };
+    const onBlur = () => setSpaceHeld(false);
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  // Native non-passive wheel listener: supports Mac/Windows trackpad 2-finger horizontal pan,
+  // trackpad pinch-to-zoom (ctrlKey + deltaY), and standard mouse wheel zoom without triggering browser zoom.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const s = stateRef.current;
+      const rect = el.getBoundingClientRect();
+      const width = Math.max(1, rect.width);
+      const localX = Math.max(0, Math.min(width, e.clientX - rect.left));
+      const viewSpan = 1 / Math.max(1, s.display.zoom);
+      const pan = clampPan(s.display.panNormalized, s.display.zoom);
+      const viewStart = 0.5 + pan - viewSpan * 0.5;
+
+      // Two-finger horizontal swipe -> smooth pan (zoomed view first, then RF center overflow)
+      if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0.5) {
+        const deltaNorm = (e.deltaX / width) * viewSpan;
+        const maxPan = Math.max(0, 0.5 - viewSpan * 0.5);
+        const rawPan = pan + deltaNorm;
+        const clampedPan = Math.max(-maxPan, Math.min(maxPan, rawPan));
+
+        if (s.display.zoom > 1 && Math.abs(clampedPan - pan) > 1e-6) {
+          callbacksRef.current.onChangeZoomPan(s.display.zoom, clampedPan);
+        }
+
+        const overflowNorm = rawPan - clampedPan;
+        if (callbacksRef.current.onPanCenterFrequency && Math.abs(overflowNorm) > 1e-6) {
+          wheelPanRef.current.accumHz += overflowNorm * s.sampleRateHz;
+          const now = performance.now();
+          if (now - wheelPanRef.current.lastCenterSendMs >= 45) {
+            const stepHz = Math.round(wheelPanRef.current.accumHz / 1_000) * 1_000;
+            if (stepHz !== 0) {
+              wheelPanRef.current.accumHz -= stepHz;
+              wheelPanRef.current.lastCenterSendMs = now;
+              const targetCenter = Math.max(
+                500_000,
+                Math.min(1_750_000_000, s.centerFreqHz + stepHz),
+              );
+              callbacksRef.current.onPanCenterFrequency(targetCenter);
+            }
+          }
+        }
+        return;
+      }
+
+      // Vertical scroll or trackpad pinch (ctrlKey) -> smooth cursor-anchored zoom
+      const dy = e.deltaY;
+      if (dy === 0) return;
+      const sensitivity = e.ctrlKey ? 0.012 : e.deltaMode === 1 ? 0.12 : 0.0032;
+      const rawFactor = Math.exp(-dy * sensitivity);
+      const factor = Math.max(0.74, Math.min(1.35, rawFactor));
+      const nextZoom = Math.max(1, Math.min(32, Number((s.display.zoom * factor).toFixed(2))));
+
+      const u = viewStart + (localX / width) * viewSpan;
+      const nextSpan = 1 / nextZoom;
+      const fracX = localX / width;
+      const nextViewStart = u - fracX * nextSpan;
+      const nextPan = clampPan(nextViewStart + nextSpan * 0.5 - 0.5, nextZoom);
+      callbacksRef.current.onChangeZoomPan(nextZoom, nextPan);
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   const dragRef = useRef<{
     mode: DragMode;
@@ -955,8 +1064,11 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Middle-click (button 1) or Shift+Left-Drag pans the FFT left/right
-    if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+    // Middle-click (button 1), Shift+Left-Drag, Space+Left-Drag, or active Pan tool pans the FFT
+    if (
+      e.button === 1 ||
+      (e.button === 0 && (e.shiftKey || spaceHeld || (canvasTool === 'pan' && !pinMode && !labelMode)))
+    ) {
       e.preventDefault();
       dragRef.current = {
         mode: 'pan',
@@ -1102,25 +1214,37 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const { u, localX, width } = xToOffsetHz(e.clientX);
-    const factor = e.deltaY < 0 ? 1.25 : 0.8;
+  const stepZoomAnchored = (factor: number) => {
     const nextZoom = Math.max(1, Math.min(32, Number((display.zoom * factor).toFixed(2))));
-
-    // Keep frequency under the mouse cursor stationary while zooming
+    // Anchor zoom on the current VFO if visible, else center of view
+    const vfoU = vfoOffsetHz / Math.max(1, sampleRateHz) + 0.5;
+    const viewSpan = 1 / Math.max(1, display.zoom);
+    const pan = clampPan(display.panNormalized, display.zoom);
+    const viewStart = 0.5 + pan - viewSpan * 0.5;
+    const vfoInView = vfoU >= viewStart && vfoU <= viewStart + viewSpan;
+    const anchorU = vfoInView ? vfoU : 0.5 + pan;
+    const frac = (anchorU - viewStart) / viewSpan;
     const nextSpan = 1 / nextZoom;
-    const fracX = localX / Math.max(1, width);
-    const nextViewStart = u - fracX * nextSpan;
+    const nextViewStart = anchorU - frac * nextSpan;
     const nextPan = clampPan(nextViewStart + nextSpan * 0.5 - 0.5, nextZoom);
     onChangeZoomPan(nextZoom, nextPan);
   };
+
+  const panModeActive = spaceHeld || (canvasTool === 'pan' && !pinMode && !labelMode);
+  const resolvedCursor =
+    dragRef.current.mode === 'pan'
+      ? 'grabbing'
+      : pinMode || labelMode
+        ? 'cell'
+        : panModeActive
+          ? 'grab'
+          : cursorStyle;
 
   return (
     <div
       ref={containerRef}
       className={`waterfall-container ${pinMode ? 'pin-mode' : ''} ${labelMode ? 'label-mode' : ''}`}
-      style={{ cursor: pinMode || labelMode ? 'cell' : cursorStyle }}
+      style={{ cursor: resolvedCursor }}
       onContextMenu={(e) => e.preventDefault()}
       onMouseDown={(e) => {
         // Prevent browser middle-click autoscroll icon so middle-drag pans cleanly
@@ -1136,10 +1260,64 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
       onPointerLeave={() => {
         if (dragRef.current.mode === 'none') setHoverInfo(null);
       }}
-      onWheel={handleWheel}
     >
       <div className="spectrum-pane">
         <canvas ref={spectrumCanvasRef} className="fill-canvas" />
+        {/* Compact floating Tune / Pan / Zoom mini-bar for touchpad & touch ergonomics */}
+        <div
+          className="canvas-mini-bar"
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className={`canvas-mini-btn ${canvasTool === 'tune' && !spaceHeld ? 'active' : ''}`}
+            onClick={() => setCanvasTool('tune')}
+            title="Left-click/drag tunes VFO"
+          >
+            Tune
+          </button>
+          <button
+            type="button"
+            className={`canvas-mini-btn ${panModeActive ? 'active' : ''}`}
+            onClick={() => setCanvasTool((m) => (m === 'pan' ? 'tune' : 'pan'))}
+            title="Left-drag pans spectrum & RF center (or hold Space + Drag)"
+          >
+            Pan
+          </button>
+          <span className="canvas-mini-sep" />
+          <button
+            type="button"
+            className="canvas-mini-btn"
+            disabled={display.zoom <= 1}
+            onClick={() => stepZoomAnchored(0.75)}
+            title="Zoom out (-)"
+            aria-label="Zoom out"
+          >
+            −
+          </button>
+          <span className="canvas-zoom-readout">{display.zoom.toFixed(1)}×</span>
+          <button
+            type="button"
+            className="canvas-mini-btn"
+            disabled={display.zoom >= 32}
+            onClick={() => stepZoomAnchored(1.35)}
+            title="Zoom in (+)"
+            aria-label="Zoom in"
+          >
+            +
+          </button>
+          {display.zoom > 1 && (
+            <button
+              type="button"
+              className="canvas-mini-btn"
+              onClick={() => onChangeZoomPan(1, 0)}
+              title="Reset zoom to 1× (0)"
+            >
+              1×
+            </button>
+          )}
+        </div>
         {hoverInfo && (() => {
           const visSpanHz = sampleRateHz / Math.max(1, display.zoom);
           const nearLabel: FrequencyLabel | null = display.showLabels
@@ -1192,10 +1370,12 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
         })()}
         <div className="interaction-hint">
           {labelMode
-            ? 'LABEL MODE ACTIVE: Click anywhere on the spectrum to place a frequency label'
+            ? 'LABEL MODE ACTIVE: Click anywhere on the spectrum to place a frequency label (Esc to exit)'
             : pinMode
-              ? 'PIN MODE ACTIVE: Click anywhere to add a monitor point'
-              : `Click/Drag: Tune · Middle-Drag: Pan · Right-Click: Pin · Edge Drag: BW · Scroll: Zoom (${display.zoom.toFixed(1)}×)`}
+              ? 'PIN MODE ACTIVE: Click anywhere to add a monitor point (Esc to exit)'
+              : spaceHeld
+                ? 'HAND-PAN ACTIVE: Drag left/right to pan spectrum & RF center'
+                : 'Click: Tune · Space+Drag / 2-Finger Swipe: Pan · Pinch/Scroll: Zoom · Right-Click: Pin · ? Shortcuts'}
         </div>
       </div>
 

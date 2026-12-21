@@ -17,6 +17,7 @@ interface FrequencyPanelProps {
   muted: boolean;
   rds?: RdsSnapshot | null;
   isCurrentFavourited?: boolean;
+  freqInputRef?: React.RefObject<HTMLInputElement | null>;
   onSetTunedFrequency: (freqHz: number) => void;
   onRecenter: () => void;
   onQuickBookmark: () => void;
@@ -51,6 +52,7 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
   muted,
   rds = null,
   isCurrentFavourited = false,
+  freqInputRef,
   onSetTunedFrequency,
   onRecenter,
   onQuickBookmark,
@@ -63,6 +65,25 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
   const tunedFreqHz = centerFreqHz + vfoOffsetHz;
   const [inputVal, setInputVal] = useState(() => formatMhzInput(tunedFreqHz));
   const [editing, setEditing] = useState(false);
+  const [compact, setCompact] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('websdr.tunerCompact.v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleCompact = () => {
+    setCompact((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('websdr.tunerCompact.v1', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!editing) {
@@ -84,10 +105,14 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
     <section className="control-card pinned-tuner">
       <div className="freq-readout-row">
         <input
+          ref={freqInputRef}
           className="freq-input"
           type="text"
           value={inputVal}
-          onFocus={() => setEditing(true)}
+          onFocus={(e) => {
+            setEditing(true);
+            e.target.select();
+          }}
           onChange={(e) => setInputVal(e.target.value)}
           onBlur={commitFrequencyInput}
           onKeyDown={(e) => {
@@ -97,6 +122,7 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
             } else if (e.key === 'Escape') {
               setEditing(false);
               setInputVal(formatMhzInput(tunedFreqHz));
+              (e.target as HTMLInputElement).blur();
             }
           }}
           aria-label="Tuned frequency in MHz"
@@ -106,7 +132,7 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
           className="btn-tiny"
           onClick={onRecenter}
           disabled={vfoOffsetHz === 0}
-          title="Recenter RF center frequency on current VFO"
+          title="Recenter RF center frequency on current VFO (C)"
         >
           Center
         </button>
@@ -116,46 +142,59 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
           title={
             isCurrentFavourited
               ? 'Open Favourites (current frequency & mode saved)'
-              : 'Quick-save current frequency, mode, bandwidth, squelch, noise filter & monitor to Favourites'
+              : 'Quick-save current setup to Favourites (B)'
           }
           aria-label="Save current setup to Favourites"
         >
           {isCurrentFavourited ? '★' : '☆'}
         </button>
+        <button
+          className="btn-tiny btn-tuner-collapse"
+          onClick={toggleCompact}
+          title={compact ? 'Expand step & quick-band buttons' : 'Compact tuner (hide step & quick-band rows for more sidebar space)'}
+          aria-label={compact ? 'Expand tuner controls' : 'Compact tuner controls'}
+          aria-expanded={!compact}
+        >
+          {compact ? '▾' : '▴'}
+        </button>
       </div>
 
-      <div className="step-row">
-        {[-1_000_000, -100_000, -10_000, 10_000, 100_000, 1_000_000].map((step) => (
-          <button
-            key={step}
-            className="btn-tiny"
-            onClick={() => onSetTunedFrequency(Math.max(100_000, tunedFreqHz + step))}
-          >
-            {step > 0 ? '+' : ''}
-            {Math.abs(step) >= 1_000_000 ? `${step / 1_000_000}M` : `${step / 1_000}k`}
-          </button>
-        ))}
-      </div>
+      {!compact && (
+        <>
+          <div className="step-row">
+            {[-1_000_000, -100_000, -10_000, 10_000, 100_000, 1_000_000].map((step) => (
+              <button
+                key={step}
+                className="btn-tiny"
+                onClick={() => onSetTunedFrequency(Math.max(100_000, tunedFreqHz + step))}
+              >
+                {step > 0 ? '+' : ''}
+                {Math.abs(step) >= 1_000_000 ? `${step / 1_000_000}M` : `${step / 1_000}k`}
+              </button>
+            ))}
+          </div>
 
-      <div className="preset-row">
-        {quickBands.map((p) => (
-          <button
-            key={p.label}
-            className="btn-chip"
-            title={
-              p.title
-                ? `${p.title} (${(p.freqHz / 1_000_000).toFixed(3)} MHz ${p.mode})`
-                : `${(p.freqHz / 1_000_000).toFixed(3)} MHz (${p.mode})`
-            }
-            onClick={() => {
-              onSelectMode(p.mode);
-              onSetTunedFrequency(p.freqHz);
-            }}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
+          <div className="preset-row">
+            {quickBands.map((p) => (
+              <button
+                key={p.label}
+                className="btn-chip"
+                title={
+                  p.title
+                    ? `${p.title} (${(p.freqHz / 1_000_000).toFixed(3)} MHz ${p.mode})`
+                    : `${(p.freqHz / 1_000_000).toFixed(3)} MHz (${p.mode})`
+                }
+                onClick={() => {
+                  onSelectMode(p.mode);
+                  onSetTunedFrequency(p.freqHz);
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
 
       <div className="mode-grid">
         {modes.map((m) => (

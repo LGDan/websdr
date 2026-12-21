@@ -136,6 +136,7 @@ import { LabelsPanel } from './ui/controls/LabelsPanel';
 import { MonitorPanel } from './ui/controls/MonitorPanel';
 import { PacketConsole } from './ui/controls/PacketConsole';
 import { RdsPanel } from './ui/controls/RdsPanel';
+import { ShortcutsModal } from './ui/controls/ShortcutsModal';
 import { SignalDetectivePanel } from './ui/controls/SignalDetectivePanel';
 import type { SstvGalleryItem } from './ui/controls/SstvPanel';
 import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
@@ -419,6 +420,8 @@ export const App: React.FC = () => {
   const [labelMode, setLabelMode] = useState(false);
   const [highlightedLabelId, setHighlightedLabelId] = useState<string | null>(null);
   const [autoEditLabelId, setAutoEditLabelId] = useState<string | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const freqInputRef = useRef<HTMLInputElement | null>(null);
 
   // Protocol Decoder state (DAB + ADS-B 1090 + ACARS 131 + ISM 433 + LoRa 868)
   const [activeDecoder, setActiveDecoder] = useState<ActiveDecoderId>('dab');
@@ -3819,6 +3822,163 @@ export const App: React.FC = () => {
     [postToDecoder],
   );
 
+  // Global keyboard shortcuts (automatically paused while typing in inputs/selects)
+  const shortcutHandlersRef = useRef<{ onKeyDown: (e: KeyboardEvent) => void }>({
+    onKeyDown: () => {},
+  });
+  shortcutHandlersRef.current.onKeyDown = (e: KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey) return;
+
+    const target = e.target;
+    const isTyping =
+      target instanceof HTMLElement &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable);
+
+    if (e.key === 'Escape') {
+      if (shortcutsOpen) {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        return;
+      }
+      if (!isTyping && (pinMode || labelMode)) {
+        e.preventDefault();
+        setPinMode(false);
+        setLabelMode(false);
+      }
+      return;
+    }
+
+    if (isTyping) return;
+
+    const key = e.key;
+    const lower = key.toLowerCase();
+
+    if (key === '?') {
+      e.preventDefault();
+      setShortcutsOpen((prev) => !prev);
+      return;
+    }
+    if (shortcutsOpen) return;
+
+    const r = radioRef.current;
+    const d = displayRef.current;
+
+    if (lower === 'p') {
+      e.preventDefault();
+      void handleToggleDemodPlay();
+    } else if (lower === 'm') {
+      e.preventDefault();
+      handleToggleMute();
+    } else if (key === '[') {
+      e.preventDefault();
+      handleChangeVolume(Math.max(0, Number((r.volume - 0.05).toFixed(2))));
+    } else if (key === ']') {
+      e.preventDefault();
+      handleChangeVolume(Math.min(1, Number((r.volume + 0.05).toFixed(2))));
+    } else if (lower === 's') {
+      e.preventDefault();
+      handleToggleSquelch(!r.squelchEnabled);
+    } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      e.preventDefault();
+      const stepHz = e.shiftKey ? 100_000 : e.altKey ? 1_000 : 10_000;
+      const dir = key === 'ArrowRight' ? 1 : -1;
+      void handleSetTunedFrequency(Math.max(100_000, r.centerFreqHz + r.vfoOffsetHz + dir * stepHz));
+    } else if (key === 'ArrowUp' || key === 'ArrowDown') {
+      e.preventDefault();
+      const stepHz = e.shiftKey ? 1_000_000 : 100_000;
+      const dir = key === 'ArrowUp' ? 1 : -1;
+      handlePanCenterFrequency(r.centerFreqHz + dir * stepHz);
+    } else if (lower === 'c') {
+      e.preventDefault();
+      void handleRecenter();
+    } else if (lower === 'f') {
+      e.preventDefault();
+      freqInputRef.current?.focus();
+      freqInputRef.current?.select();
+    } else if (key === '1') {
+      e.preventDefault();
+      handleSelectMode('WFM');
+    } else if (key === '2') {
+      e.preventDefault();
+      handleSelectMode('NFM');
+    } else if (key === '3') {
+      e.preventDefault();
+      handleSelectMode('AM');
+    } else if (key === '4') {
+      e.preventDefault();
+      handleSelectMode('USB');
+    } else if (key === '5') {
+      e.preventDefault();
+      handleSelectMode('LSB');
+    } else if (key === ',' || key === '.') {
+      e.preventDefault();
+      const dir = key === '.' ? 1 : -1;
+      const bwStep =
+        effectiveModeMeta.maxBandwidthHz > 50_000
+          ? 5_000
+          : effectiveModeMeta.maxBandwidthHz > 8_000
+            ? 1_000
+            : 200;
+      const nextBw = Math.max(
+        effectiveModeMeta.minBandwidthHz,
+        Math.min(effectiveModeMeta.maxBandwidthHz, effectiveBandwidthHz + dir * bwStep),
+      );
+      if (activeBandwidthKind === 'ism') {
+        handleUpdateIsmConfig({
+          bandwidthHz: Math.max(10_000, Math.min(200_000, Math.round(nextBw / 1000) * 1000)),
+        });
+      } else if (activeBandwidthKind === 'lora') {
+        handleUpdateLoraConfig({
+          profile: 'custom',
+          bandwidthHz: dir > 0 ? 250_000 : 125_000,
+        });
+      } else {
+        handleChangeBandwidth(nextBw);
+      }
+    } else if (key === '+' || key === '=' || key === '-') {
+      e.preventDefault();
+      const factor = key === '-' ? 0.75 : 1.35;
+      const nextZoom = Math.max(1, Math.min(32, Number((d.zoom * factor).toFixed(2))));
+      const maxPan = Math.max(0, 0.5 - 0.5 / nextZoom);
+      handleChangeZoomPan(nextZoom, Math.max(-maxPan, Math.min(maxPan, d.panNormalized)));
+    } else if (key === '0') {
+      e.preventDefault();
+      handleChangeZoomPan(1, 0);
+    } else if (lower === 'a') {
+      e.preventDefault();
+      handleAutoRangeContrast();
+    } else if (lower === 'v') {
+      e.preventDefault();
+      setViewMode((m) => (m === 'spectrum' ? 'radar' : 'spectrum'));
+    } else if (lower === 'n') {
+      e.preventDefault();
+      handlePinCurrentVfo();
+    } else if (lower === 'l') {
+      e.preventDefault();
+      setActiveTab('labels');
+    } else if (lower === 'b') {
+      e.preventDefault();
+      handleQuickBookmarkCurrent();
+    } else if (lower === 'r') {
+      if (deviceInfo) {
+        e.preventDefault();
+        handleToggleIqRecord();
+      }
+    } else if (lower === 'k' || key === '`') {
+      e.preventDefault();
+      setConsoleOpen((o) => !o);
+    }
+  };
+
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => shortcutHandlersRef.current.onKeyDown(e);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, []);
+
   return (
     <div className="app-shell">
       <DeviceBar
@@ -3842,6 +4002,7 @@ export const App: React.FC = () => {
         onChangeViewMode={setViewMode}
         onChangeSampleRate={(rate) => void handleChangeSampleRate(rate)}
         onChangeRegion={setRegionId}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
       <main className="workspace-grid">
@@ -3969,6 +4130,7 @@ export const App: React.FC = () => {
             isCurrentFavourited={favourites.some(
               (f) => f.mode === radio.mode && Math.abs(f.tunedFreqHz - tunedFreqHz) <= 500,
             )}
+            freqInputRef={freqInputRef}
             onSetTunedFrequency={(f) => void handleSetTunedFrequency(f)}
             onRecenter={() => void handleRecenter()}
             onQuickBookmark={handleQuickBookmarkCurrent}
@@ -4492,6 +4654,7 @@ export const App: React.FC = () => {
           </div>
         </aside>
       </main>
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 };
