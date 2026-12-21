@@ -140,9 +140,11 @@ import { ShortcutsModal } from './ui/controls/ShortcutsModal';
 import { SignalDetectivePanel } from './ui/controls/SignalDetectivePanel';
 import type { SstvGalleryItem } from './ui/controls/SstvPanel';
 import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
-import { AdsbRadarView } from './ui/radar/AdsbRadarView';
+import { AdsbRadarView, type RadarPacketPing } from './ui/radar/AdsbRadarView';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
+import { extractPacketCoordinate } from './decoders/packetExtractors';
 import {
+  buildSourceAliasLookup,
   deleteSourceAlias,
   loadSourceAliases,
   mergeSourceAliases,
@@ -4156,6 +4158,33 @@ export const App: React.FC = () => {
 
   const showDockedConsole = consoleOpen && viewMode !== 'packets';
 
+  const radarPacketPings = useMemo<RadarPacketPing[]>(() => {
+    const aliasLookup = buildSourceAliasLookup(sourceAliases);
+    const pings: RadarPacketPing[] = [];
+    for (const pkt of decodedPackets) {
+      if (pkt.protocol === 'adsb') continue; // ADS-B aircraft already have dedicated radar blips
+      const coord = extractPacketCoordinate(pkt);
+      if (!coord) continue;
+      const resolved = aliasLookup.resolve(pkt.sourceLabel, pkt.protocol);
+      const messageText =
+        typeof pkt.details['Message Text'] === 'string' && pkt.details['Message Text'].trim().length > 0
+          ? pkt.details['Message Text'].trim()
+          : pkt.summary;
+      pings.push({
+        id: pkt.id,
+        timestampMs: pkt.timestampMs,
+        protocol: pkt.protocol,
+        sourceLabel: resolved?.alias ?? pkt.sourceLabel,
+        rawSourceLabel: pkt.sourceLabel,
+        summary: messageText,
+        lat: coord.lat,
+        lon: coord.lon,
+      });
+      if (pings.length >= 30) break;
+    }
+    return pings;
+  }, [decodedPackets, sourceAliases]);
+
   return (
     <div className="app-shell">
       <DeviceBar
@@ -4199,6 +4228,7 @@ export const App: React.FC = () => {
             {viewMode === 'radar' ? (
               <AdsbRadarView
                 aircraft={adsbAircraft}
+                packetPings={radarPacketPings}
                 rxPos={rxPos}
                 geoStatus={geoStatus}
                 geoError={geoError}

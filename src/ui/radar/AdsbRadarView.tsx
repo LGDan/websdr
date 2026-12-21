@@ -15,8 +15,20 @@ import {
 import { computeRangeBearingNm } from '../../decoders/adsb/adsbDissector';
 import type { AdsbAircraftState, GeoPoint } from '../../decoders/types';
 
+export interface RadarPacketPing {
+  id: string;
+  timestampMs: number;
+  protocol: string;
+  sourceLabel: string;
+  rawSourceLabel: string;
+  summary: string;
+  lat: number;
+  lon: number;
+}
+
 interface AdsbRadarViewProps {
   aircraft: readonly AdsbAircraftState[];
+  packetPings?: readonly RadarPacketPing[];
   rxPos: GeoPoint | null;
   geoStatus: 'idle' | 'locating' | 'ready' | 'error';
   geoError: string | null;
@@ -26,8 +38,87 @@ interface AdsbRadarViewProps {
   onQuickStartAdsb: () => void;
 }
 
-const RANGE_OPTIONS_NM = [10, 25, 50, 100, 150, 250] as const;
+const RANGE_OPTIONS_NM = [10, 25, 50, 100, 150, 250, 500] as const;
 const NM_TO_KM = 1.852;
+const PACKET_PING_CALLOUT_MS = 30_000;
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function wrapBubbleText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let current = '';
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      if (current) {
+        lines.push(current);
+        current = word;
+      } else {
+        // Hard-clip a single overlong token
+        let clipped = word;
+        while (clipped.length > 3 && ctx.measureText(`${clipped}…`).width > maxWidth) {
+          clipped = clipped.slice(0, -1);
+        }
+        lines.push(`${clipped}…`);
+        current = '';
+      }
+      if (lines.length === maxLines) {
+        let last = lines[maxLines - 1];
+        if (!last.endsWith('…')) {
+          while (last.length > 3 && ctx.measureText(`${last}…`).width > maxWidth) {
+            last = last.slice(0, -1);
+          }
+          lines[maxLines - 1] = `${last}…`;
+        }
+        return lines;
+      }
+    }
+  }
+  if (current) {
+    if (lines.length < maxLines) {
+      lines.push(current);
+    } else {
+      let last = lines[maxLines - 1];
+      while (last.length > 3 && ctx.measureText(`${last}…`).width > maxWidth) {
+        last = last.slice(0, -1);
+      }
+      lines[maxLines - 1] = `${last}…`;
+    }
+  }
+  return lines;
+}
 
 function altitudeColor(altFt: number | null): string {
   if (altFt === null) return '#cbd5e1';
@@ -66,8 +157,19 @@ interface ScreenAirport {
   y: number;
 }
 
+interface ScreenPacketPing {
+  ping: RadarPacketPing;
+  x: number;
+  y: number;
+  pxX: number;
+  pxY: number;
+  rangeNm: number;
+  bearingDeg: number;
+}
+
 export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
   aircraft,
+  packetPings = [],
   rxPos,
   geoStatus,
   geoError,
@@ -79,6 +181,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const blipsRef = useRef<ScreenBlip[]>([]);
   const airportsScreenRef = useRef<ScreenAirport[]>([]);
+  const pingsScreenRef = useRef<ScreenPacketPing[]>([]);
 
   const [rangeNm, setRangeNm] = useState<number>(50);
   const [unit, setUnit] = useState<'nm' | 'km'>('nm');
@@ -89,6 +192,8 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
   const [selectedIcao, setSelectedIcao] = useState<string | null>(null);
   const [hoveredIcao, setHoveredIcao] = useState<string | null>(null);
   const [hoveredAirport, setHoveredAirport] = useState<NearbyAirport | null>(null);
+  const [hoveredPingId, setHoveredPingId] = useState<string | null>(null);
+  const [selectedPingId, setSelectedPingId] = useState<string | null>(null);
   const [editingCoords, setEditingCoords] = useState(false);
   const [latInput, setLatInput] = useState('');
   const [lonInput, setLonInput] = useState('');
@@ -603,7 +708,90 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
       }
 
       blipsRef.current = screenBlips;
-      ctx.restore(); // remove scope clip before drawing outer bezel & compass rose
+
+      // 5b. Packet Coordinate Pings (dot + radiating pulse rings inside scope clip)
+      const screenPings: ScreenPacketPing[] = [];
+      let hasActivePulse = false;
+
+      if (project && packetPings.length > 0) {
+        // Draw oldest first so newest pings layer cleanly on top
+        for (let i = packetPings.length - 1; i >= 0; i--) {
+          const ping = packetPings[i];
+          const p = project(ping.lat, ping.lon);
+          if (p.rangeNm > rangeNm) continue;
+
+          const entry: ScreenPacketPing = {
+            ping,
+            x: p.x / dpr,
+            y: p.y / dpr,
+            pxX: p.x,
+            pxY: p.y,
+            rangeNm: p.rangeNm,
+            bearingDeg: p.bearingDeg,
+          };
+          screenPings.push(entry);
+
+          const ageMs = Math.max(0, nowMs - ping.timestampMs);
+          const isRecent = ageMs < PACKET_PING_CALLOUT_MS;
+          const isFocus = ping.id === hoveredPingId || ping.id === selectedPingId;
+          const fade = isRecent
+            ? Math.max(0, 1 - Math.pow(ageMs / PACKET_PING_CALLOUT_MS, 2.2))
+            : 0;
+
+          if (isRecent) {
+            hasActivePulse = true;
+            const pulseCycleMs = 2200;
+            const phase = (ageMs % pulseCycleMs) / pulseCycleMs;
+            const ringR = (5 + phase * 26) * dpr;
+            const ringAlpha = (1 - phase) * Math.max(0.22, fade) * 0.9;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, ringR, 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(52, 211, 153, ${ringAlpha.toFixed(3)})`;
+            ctx.lineWidth = Math.max(1.2, 1.8 * dpr);
+            ctx.stroke();
+
+            // Subtle secondary staggered pulse ring during the first 10s
+            if (ageMs < 10_000) {
+              const phase2 = (phase + 0.5) % 1;
+              const ringR2 = (5 + phase2 * 26) * dpr;
+              const ringAlpha2 = (1 - phase2) * fade * 0.55;
+              ctx.beginPath();
+              ctx.arc(p.x, p.y, ringR2, 0, Math.PI * 2);
+              ctx.strokeStyle = `rgba(45, 212, 191, ${ringAlpha2.toFixed(3)})`;
+              ctx.lineWidth = Math.max(1, 1.2 * dpr);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          // Map dot + halo
+          ctx.save();
+          const dotAlpha = isFocus ? 1 : isRecent ? 0.55 + 0.45 * fade : 0.62;
+          const dotR = (isFocus ? 5.2 : isRecent ? 4.4 : 3.4) * dpr;
+
+          const haloGrad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, dotR * 2.8);
+          haloGrad.addColorStop(0, `rgba(52, 211, 153, ${(0.55 * dotAlpha).toFixed(3)})`);
+          haloGrad.addColorStop(1, 'rgba(52, 211, 153, 0)');
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, dotR * 2.8, 0, Math.PI * 2);
+          ctx.fillStyle = haloGrad;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, dotR, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(52, 211, 153, ${dotAlpha.toFixed(3)})`;
+          ctx.fill();
+          ctx.strokeStyle = isFocus ? '#ffffff' : '#040811';
+          ctx.lineWidth = Math.max(1, 1.3 * dpr);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      pingsScreenRef.current = screenPings;
+
+      ctx.restore(); // remove scope clip before drawing outer bezel, compass rose, and speech bubbles
 
       // 6. Outer Bezel Ring + Compass Rose Ticks & Degree Labels
       ctx.beginPath();
@@ -653,6 +841,132 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         }
       }
       ctx.textBaseline = 'alphabetic';
+
+      // 7. Speech Bubble / Callout Overlays for Packet Coordinate Pings (fade over 30s, or on hover/select)
+      for (const entry of screenPings) {
+        const ageMs = Math.max(0, nowMs - entry.ping.timestampMs);
+        const isFocus = entry.ping.id === hoveredPingId || entry.ping.id === selectedPingId;
+        const fade =
+          ageMs < PACKET_PING_CALLOUT_MS
+            ? Math.max(0, 1 - Math.pow(ageMs / PACKET_PING_CALLOUT_MS, 2.2))
+            : 0;
+        const alpha = isFocus ? 1 : fade;
+        if (alpha <= 0.02) continue;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+
+        const padX = 9 * dpr;
+        const padY = 7 * dpr;
+        const maxBubbleW = Math.min(248 * dpr, w - 20 * dpr);
+        const innerMaxW = maxBubbleW - padX * 2;
+        const lineH = 13 * dpr;
+        const headerH = 15 * dpr;
+
+        ctx.font = `500 ${Math.round(10.5 * dpr)}px -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif`;
+        const bodyLines = wrapBubbleText(ctx, entry.ping.summary, innerMaxW, 3);
+
+        const protoText = entry.ping.protocol.toUpperCase();
+        const ageSec = Math.floor(ageMs / 1000);
+        const distStr =
+          unit === 'nm'
+            ? `${entry.rangeNm.toFixed(0)}nm`
+            : `${Math.round(entry.rangeNm * NM_TO_KM)}km`;
+        const metaText = `${ageSec < 2 ? 'now' : `${ageSec}s`} · ${distStr}`;
+        const headerText = `${protoText} · ${entry.ping.sourceLabel}`;
+
+        ctx.font = `700 ${Math.round(10 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        const headerNeedW =
+          ctx.measureText(headerText).width + ctx.measureText(metaText).width + 14 * dpr;
+        ctx.font = `500 ${Math.round(10.5 * dpr)}px -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif`;
+        let maxBodyW = 0;
+        for (const l of bodyLines) {
+          maxBodyW = Math.max(maxBodyW, ctx.measureText(l).width);
+        }
+
+        const bubbleW = Math.min(maxBubbleW, Math.max(135 * dpr, Math.max(headerNeedW, maxBodyW) + padX * 2));
+        const bubbleH = padY * 2 + headerH + bodyLines.length * lineH + (bodyLines.length > 0 ? 2 * dpr : 0);
+        const tailH = 7 * dpr;
+        const dotClear = 8 * dpr;
+
+        const placeBelow = entry.pxY - dotClear - tailH - bubbleH < 10 * dpr;
+        const bx = Math.max(10 * dpr, Math.min(w - bubbleW - 10 * dpr, entry.pxX - bubbleW * 0.5));
+        const by = placeBelow
+          ? Math.min(h - bubbleH - 10 * dpr, entry.pxY + dotClear + tailH)
+          : entry.pxY - dotClear - tailH - bubbleH;
+
+        // Soft drop shadow + rounded bubble background
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+        ctx.shadowBlur = 10 * dpr;
+        ctx.shadowOffsetY = 3 * dpr;
+        drawRoundedRectPath(ctx, bx, by, bubbleW, bubbleH, 7 * dpr);
+        ctx.fillStyle = 'rgba(7, 13, 24, 0.93)';
+        ctx.fill();
+        ctx.shadowColor = 'transparent';
+        ctx.strokeStyle = isFocus ? 'rgba(52, 211, 153, 0.95)' : 'rgba(52, 211, 153, 0.68)';
+        ctx.lineWidth = Math.max(1, 1.2 * dpr);
+        ctx.stroke();
+
+        // Speech bubble pointer triangle anchored to dot X
+        const tailX = Math.max(bx + 12 * dpr, Math.min(bx + bubbleW - 12 * dpr, entry.pxX));
+        const tailHalfW = 5.5 * dpr;
+        ctx.beginPath();
+        if (placeBelow) {
+          ctx.moveTo(tailX - tailHalfW, by + 0.5 * dpr);
+          ctx.lineTo(tailX, by - tailH);
+          ctx.lineTo(tailX + tailHalfW, by + 0.5 * dpr);
+        } else {
+          ctx.moveTo(tailX - tailHalfW, by + bubbleH - 0.5 * dpr);
+          ctx.lineTo(tailX, by + bubbleH + tailH);
+          ctx.lineTo(tailX + tailHalfW, by + bubbleH - 0.5 * dpr);
+        }
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(7, 13, 24, 0.93)';
+        ctx.fill();
+        ctx.beginPath();
+        if (placeBelow) {
+          ctx.moveTo(tailX - tailHalfW, by);
+          ctx.lineTo(tailX, by - tailH);
+          ctx.lineTo(tailX + tailHalfW, by);
+        } else {
+          ctx.moveTo(tailX - tailHalfW, by + bubbleH);
+          ctx.lineTo(tailX, by + bubbleH + tailH);
+          ctx.lineTo(tailX + tailHalfW, by + bubbleH);
+        }
+        ctx.strokeStyle = isFocus ? 'rgba(52, 211, 153, 0.95)' : 'rgba(52, 211, 153, 0.68)';
+        ctx.lineWidth = Math.max(1, 1.2 * dpr);
+        ctx.stroke();
+
+        // Header line (protocol + alias/source on left, age + distance on right)
+        ctx.textBaseline = 'top';
+        ctx.font = `700 ${Math.round(9.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
+        ctx.fillText(metaText, bx + bubbleW - padX, by + padY);
+
+        const metaW = ctx.measureText(metaText).width + 8 * dpr;
+        const maxHeaderW = Math.max(40 * dpr, bubbleW - padX * 2 - metaW);
+        let clippedHeader = headerText;
+        while (clippedHeader.length > 4 && ctx.measureText(clippedHeader).width > maxHeaderW) {
+          clippedHeader = `${clippedHeader.slice(0, -2)}…`;
+        }
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#6ee7b7';
+        ctx.fillText(clippedHeader, bx + padX, by + padY);
+
+        // Body lines
+        ctx.font = `500 ${Math.round(10.5 * dpr)}px -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif`;
+        ctx.fillStyle = '#e2e8f0';
+        for (let li = 0; li < bodyLines.length; li++) {
+          ctx.fillText(bodyLines[li], bx + padX, by + padY + headerH + 2 * dpr + li * lineH);
+        }
+
+        ctx.restore();
+      }
+
+      if (hasActivePulse) {
+        rafId = requestAnimationFrame(render);
+      }
     };
 
     const scheduleRender = () => {
@@ -675,11 +989,14 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
     };
   }, [
     aircraft,
+    packetPings,
     rxPos,
     rangeNm,
     unit,
     selectedIcao,
     hoveredIcao,
+    hoveredPingId,
+    selectedPingId,
     nearbyAirports,
     hoveredAirport,
     visibleGeo,
@@ -721,12 +1038,44 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
     return best;
   };
 
+  const findNearestPing = (clientX: number, clientY: number): ScreenPacketPing | null => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    let best: ScreenPacketPing | null = null;
+    let bestDist = 18;
+    for (const p of pingsScreenRef.current) {
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = p;
+      }
+    }
+    return best;
+  };
+
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const hitPing = findNearestPing(e.clientX, e.clientY);
+    if (hitPing) {
+      setSelectedPingId((prev) => (prev === hitPing.ping.id ? null : hitPing.ping.id));
+      setSelectedIcao(null);
+      return;
+    }
+    setSelectedPingId(null);
     const hit = findNearestBlip(e.clientX, e.clientY);
     setSelectedIcao(hit ? hit.ac.icao : null);
   };
 
   const handleCanvasMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const hitPing = findNearestPing(e.clientX, e.clientY);
+    setHoveredPingId(hitPing ? hitPing.ping.id : null);
+    if (hitPing) {
+      setHoveredIcao(null);
+      setHoveredAirport(null);
+      return;
+    }
     const hitAc = findNearestBlip(e.clientX, e.clientY);
     setHoveredIcao(hitAc ? hitAc.ac.icao : null);
     if (!hitAc) {
@@ -768,12 +1117,13 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
       <canvas
         ref={canvasRef}
         className="fill-canvas"
-        style={{ cursor: hoveredIcao || hoveredAirport ? 'pointer' : 'crosshair' }}
+        style={{ cursor: hoveredIcao || hoveredAirport || hoveredPingId ? 'pointer' : 'crosshair' }}
         onClick={handleCanvasClick}
         onMouseMove={handleCanvasMove}
         onMouseLeave={() => {
           setHoveredIcao(null);
           setHoveredAirport(null);
+          setHoveredPingId(null);
         }}
       />
 
@@ -949,6 +1299,11 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         <span>
           <i style={{ background: '#a78bfa' }} /> &gt;30k ft
         </span>
+        {packetPings.length > 0 && (
+          <span>
+            <i style={{ background: '#34d399', borderRadius: '50%' }} /> Packet
+          </span>
+        )}
       </div>
 
       {/* Bottom-Right HUD: Live Target & Airport Count / Hover Airport Tooltip */}
@@ -982,6 +1337,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
             <span className="mono">
               <strong className="accent-text">{plottedCount}</strong> plotted · {aircraft.length}{' '}
               aircraft{showAirports ? ` · ${nearbyAirports.length} airports` : ''}
+              {packetPings.length > 0 ? ` · ${packetPings.length} pkt coords` : ''}
             </span>
             <span className="device-meta">Click blip to inspect · Scroll: Range</span>
           </>

@@ -3,6 +3,7 @@ import {
   BUILTIN_EXTRACTOR_RULES,
   buildHighlightSegments,
   extractMatchesFromText,
+  extractPacketCoordinate,
   extractPacketMatches,
 } from '../src/decoders/packetExtractors';
 import type { DecodedPacket } from '../src/decoders/types';
@@ -155,5 +156,26 @@ describe('Packet Regex Data Extractors', () => {
       (m) => m.category === 'postal',
     );
     expect(falseHits).toEqual([]);
+  });
+
+  it('returns numeric lat/lon coordinates for plotting packet pings on the radar', () => {
+    const birdPager = makePacket({
+      protocol: 'pocsag',
+      summary:
+        "4U..Flints Grey Phal Connah's Quay off Wepre Riverside car park on River Dee at 3.50pm c53.2217,-3.0514",
+    });
+    const coord = extractPacketCoordinate(birdPager);
+    expect(coord).not.toBeNull();
+    expect(coord!.lat).toBeCloseTo(53.2217, 4);
+    expect(coord!.lon).toBeCloseTo(-3.0514, 4);
+
+    const acarsPkt = makePacket({
+      protocol: 'acars',
+      details: { 'Message Text': '02XALHREGLL15128N00027WB136975/ARINC' },
+    });
+    const acarsCoord = extractPacketCoordinate(acarsPkt);
+    expect(acarsCoord).not.toBeNull();
+    expect(acarsCoord!.lat).toBeCloseTo(51 + 28 / 60, 4);
+    expect(acarsCoord!.lon).toBeCloseTo(-(27 / 60), 4);
   });
 });

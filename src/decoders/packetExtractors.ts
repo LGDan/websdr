@@ -45,7 +45,10 @@ export interface PacketExtractorRule {
   flags: string;
   defaultEnabled: boolean;
   /** Optional semantic validator & human normalizer to suppress false positives. */
-  validate?: (match: RegExpExecArray) => { normalized?: string } | null;
+  validate?: (match: RegExpExecArray) => {
+    normalized?: string;
+    coord?: { lat: number; lon: number };
+  } | null;
 }
 
 export interface ExtractedMatch {
@@ -55,6 +58,7 @@ export interface ExtractedMatch {
   sourceField: string;
   value: string;
   normalized?: string;
+  coord?: { lat: number; lon: number };
   start: number;
   end: number;
 }
@@ -283,7 +287,7 @@ export const BUILTIN_EXTRACTOR_RULES: readonly PacketExtractorRule[] = [
       if (latAbs > 90 || lonAbs > 180) return null;
       const lat = latHem === 'S' ? -latAbs : latAbs;
       const lon = lonHem === 'W' ? -lonAbs : lonAbs;
-      return { normalized: formatLatLon(lat, lon) };
+      return { normalized: formatLatLon(lat, lon), coord: { lat, lon } };
     },
   },
   {
@@ -304,7 +308,7 @@ export const BUILTIN_EXTRACTOR_RULES: readonly PacketExtractorRule[] = [
       }
       const lat = latHem === 'S' ? -latAbs : latAbs;
       const lon = lonHem === 'W' ? -lonAbs : lonAbs;
-      return { normalized: formatLatLon(lat, lon) };
+      return { normalized: formatLatLon(lat, lon), coord: { lat, lon } };
     },
   },
   {
@@ -320,7 +324,7 @@ export const BUILTIN_EXTRACTOR_RULES: readonly PacketExtractorRule[] = [
       const lon = Number(m[2]);
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
       if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
-      return { normalized: formatLatLon(lat, lon) };
+      return { normalized: formatLatLon(lat, lon), coord: { lat, lon } };
     },
   },
   {
@@ -345,7 +349,7 @@ export const BUILTIN_EXTRACTOR_RULES: readonly PacketExtractorRule[] = [
       if (latAbs > 90 || lonAbs > 180) return null;
       const lat = latHem === 'S' ? -latAbs : latAbs;
       const lon = lonHem === 'W' ? -lonAbs : lonAbs;
-      return { normalized: formatLatLon(lat, lon) };
+      return { normalized: formatLatLon(lat, lon), coord: { lat, lon } };
     },
   },
 
@@ -424,10 +428,12 @@ export function extractMatchesFromText(
       }
 
       let normalized: string | undefined;
+      let coord: { lat: number; lon: number } | undefined;
       if (rule.validate) {
         const res = rule.validate(exec);
         if (res === null) continue;
         normalized = res.normalized;
+        coord = res.coord;
       }
 
       candidates.push({
@@ -437,6 +443,7 @@ export function extractMatchesFromText(
         sourceField,
         value: raw,
         normalized: normalized && normalized !== raw ? normalized : undefined,
+        coord,
         start: exec.index,
         end: exec.index + raw.length,
       });
@@ -531,4 +538,28 @@ export function extractPacketMatches(
   }
 
   return all;
+}
+
+const COORDINATE_RULES: readonly PacketExtractorRule[] = BUILTIN_EXTRACTOR_RULES.filter(
+  (r) => r.category === 'coordinate',
+);
+
+/**
+ * Extract the first valid geographic coordinate (lat, lon) from a decoded packet's text fields.
+ */
+export function extractPacketCoordinate(
+  packet: DecodedPacket,
+): { lat: number; lon: number; raw: string; normalized: string } | null {
+  const matches = extractPacketMatches(packet, COORDINATE_RULES);
+  for (const m of matches) {
+    if (m.coord) {
+      return {
+        lat: m.coord.lat,
+        lon: m.coord.lon,
+        raw: m.value,
+        normalized: m.normalized ?? m.value,
+      };
+    }
+  }
+  return null;
 }
