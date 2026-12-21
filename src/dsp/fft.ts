@@ -65,6 +65,7 @@ export class ComplexFft {
     iqInterleaved: Float32Array,
     sampleOffset: number,
     outDb: Float32Array,
+    outLinearPower?: Float32Array,
   ): void {
     const n = this.size;
     const re = this.re;
@@ -110,7 +111,7 @@ export class ComplexFft {
       }
     }
 
-    // Convert to FFT-shifted dBFS
+    // Convert to FFT-shifted dBFS (and optional linear power for radiometry)
     const norm = 1 / (n * this.windowCoherentGain);
     const normSq = norm * norm;
     const halfN = n >> 1;
@@ -120,6 +121,7 @@ export class ComplexFft {
       // Shift DC from bin 0 to bin N/2
       const src = (i + halfN) & (n - 1);
       const p = (re[src] * re[src] + im[src] * im[src]) * normSq;
+      if (outLinearPower) outLinearPower[i] = p;
       outDb[i] = 10 * Math.log10(p + floorPower);
     }
   }

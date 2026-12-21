@@ -25,6 +25,7 @@ import type {
 import type { MonitorEvaluation } from '../sdr/monitorScanner';
 import type { IqRecordingPayload } from './iqRecorder';
 import type { DspPipelineConfig } from './pipeline';
+import type { RadiometerConfig, RadiometerSnapshot } from './radiometer';
 
 export interface WorkerMonitorJump {
   vfoOffsetHz: number;
@@ -47,6 +48,10 @@ export type DspWorkerInbound =
   | { type: 'resetMonitor' }
   | { type: 'startIqRecord'; maxDurationSec?: number; purpose?: 'download' | 'analyze' }
   | { type: 'stopIqRecord' }
+  | { type: 'setRadiometer'; partial: Partial<RadiometerConfig> }
+  | { type: 'captureRadiometerRef' }
+  | { type: 'clearRadiometerRef' }
+  | { type: 'resetRadiometer' }
   | { type: 'resetNoiseProfile' }
   | { type: 'resetRds' }
   | { type: 'reset' };
@@ -95,6 +100,7 @@ export type DspWorkerOutbound =
     }
   | { type: 'iqRecordingReady'; recording: IqRecordingPayload; purpose: 'download' | 'analyze' }
   | { type: 'telemetry'; telemetry: DspTelemetry }
+  | { type: 'radiometer'; snapshot: RadiometerSnapshot }
   | {
       type: 'monitorUpdate';
       evaluation: MonitorEvaluation;

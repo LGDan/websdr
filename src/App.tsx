@@ -141,6 +141,19 @@ import { SignalDetectivePanel } from './ui/controls/SignalDetectivePanel';
 import type { SstvGalleryItem } from './ui/controls/SstvPanel';
 import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { AdsbRadarView, type RadarPacketPing } from './ui/radar/AdsbRadarView';
+import {
+  AstronomyView,
+  resampleSpectrumToVelocityProfile,
+  type AstroScanSlice,
+} from './ui/astro/AstronomyView';
+import {
+  ASTRO_PRESETS,
+  HI_REST_FREQ_HZ,
+  computeSkyPointing,
+  type AstroPresetId,
+} from './astro/astroMath';
+import type { RadiometerConfig, RadiometerSnapshot } from './dsp/radiometer';
+import type { AstroSimConfig } from './sdr/sources/syntheticSource';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
 import {
   extractPacketCoordinate,
@@ -457,6 +470,51 @@ export const App: React.FC = () => {
   const [postalCoordsDb, setPostalCoordsDb] = useState<PostalCoordsDb | null>(null);
   const [radarHeightPx, setRadarHeightPx] = useState<number | null>(() => loadSavedRadarHeight());
   const [radarResizing, setRadarResizing] = useState(false);
+
+  // Radio Astronomy Integrator & Drift-Scan Imager state
+  const [astroPresetId, setAstroPresetId] = useState<AstroPresetId>('hi21');
+  const [astroCustomRestMHz, setAstroCustomRestMHz] = useState<string>('1420.4058');
+  const [astroDishAzDeg, setAstroDishAzDeg] = useState<number>(180);
+  const [astroDishElDeg, setAstroDishElDeg] = useState<number>(55);
+  const [radiometerConfig, setRadiometerConfig] = useState<RadiometerConfig>({
+    enabled: false,
+    integrationSec: 1,
+    polyFlatten: true,
+    tSysKelvin: 80,
+  });
+  const [radiometerSnapshot, setRadiometerSnapshot] = useState<RadiometerSnapshot | null>(null);
+  const [astroScanRecording, setAstroScanRecording] = useState<boolean>(false);
+  const [astroScanSlices, setAstroScanSlices] = useState<AstroScanSlice[]>([]);
+  const [astroSimConfig, setAstroSimConfig] = useState<AstroSimConfig>({
+    enabled: false,
+    mode: 'hi21',
+    latDeg: 51.5,
+    lonDeg: -0.1,
+    azDeg: 180,
+    elDeg: 55,
+    speedMultiplier: 900,
+    injectRfi: false,
+    coldLoad: false,
+  });
+  const astroSliceIdRef = useRef<number>(1);
+  const astroStateRef = useRef({
+    presetId: astroPresetId,
+    customRestMHz: astroCustomRestMHz,
+    dishAzDeg: astroDishAzDeg,
+    dishElDeg: astroDishElDeg,
+    rxPos,
+    scanRecording: astroScanRecording,
+    simEnabled: astroSimConfig.enabled,
+  });
+  astroStateRef.current = {
+    presetId: astroPresetId,
+    customRestMHz: astroCustomRestMHz,
+    dishAzDeg: astroDishAzDeg,
+    dishElDeg: astroDishElDeg,
+    rxPos,
+    scanRecording: astroScanRecording,
+    simEnabled: astroSimConfig.enabled,
+  };
 
   // Lazily load offline UK postcode sector/district & US ZIP coordinates when Radar view opens
   useEffect(() => {
@@ -1243,6 +1301,53 @@ export const App: React.FC = () => {
           } satisfies DecoderWorkerInbound,
           transfers,
         );
+      } else if (msg.type === 'radiometer') {
+        const snap = msg.snapshot;
+        setRadiometerSnapshot(snap);
+        const as = astroStateRef.current;
+        if (snap.sliceComplete && as.scanRecording) {
+          const presetObj =
+            ASTRO_PRESETS.find((p) => p.id === as.presetId) ?? ASTRO_PRESETS[0];
+          const restHz =
+            as.presetId === 'custom'
+              ? (() => {
+                  const v = Number.parseFloat(as.customRestMHz);
+                  return Number.isFinite(v) && v > 1 ? v * 1_000_000 : HI_REST_FREQ_HZ;
+                })()
+              : presetObj.restFreqHz;
+          const src = sourceRef.current;
+          const utcMs =
+            src instanceof SyntheticIqSource && as.simEnabled
+              ? src.getAstroSimUtcMs()
+              : Date.now();
+          const lat = as.rxPos?.lat ?? 51.5;
+          const lon = as.rxPos?.lon ?? -0.1;
+          const pointing = computeSkyPointing(as.dishElDeg, as.dishAzDeg, lat, lon, utcMs);
+          const velSpan = presetObj.velocitySpanKmS || 180;
+          const { profile, peakDb, peakVelKmS } = resampleSpectrumToVelocityProfile(
+            snap.calibratedDb,
+            snap.centerFreqHz,
+            snap.sampleRateHz,
+            restHz,
+            pointing.vLsrCorrKmS,
+            velSpan,
+          );
+          const slice: AstroScanSlice = {
+            id: astroSliceIdRef.current++,
+            utcMs,
+            pointing,
+            velProfileDb: profile,
+            velSpanKmS: velSpan,
+            continuumDb: snap.continuumDb,
+            continuumKelvin: snap.continuumKelvin,
+            peakDb,
+            peakVelKmS,
+            frames: snap.framesIntegrated,
+          };
+          setAstroScanSlices((prev) =>
+            prev.length >= 720 ? [...prev.slice(prev.length - 719), slice] : [...prev, slice],
+          );
+        }
       } else if (msg.type === 'iqRecordingStatus') {
         if (detectiveCapturingRef.current) {
           setDetectiveElapsedSec(msg.elapsedSec);
@@ -1676,6 +1781,154 @@ export const App: React.FC = () => {
       setIsConnecting(false);
     }
   }, [attachAndStartSource]);
+
+  // Keep DSP worker radiometer enabled whenever Astronomy view is open or a drift-scan is recording
+  const radiometerShouldRun = viewMode === 'astronomy' || astroScanRecording;
+  useEffect(() => {
+    setRadiometerConfig((prev) =>
+      prev.enabled === radiometerShouldRun ? prev : { ...prev, enabled: radiometerShouldRun },
+    );
+    postToWorker({
+      type: 'setRadiometer',
+      partial: {
+        enabled: radiometerShouldRun,
+        integrationSec: radiometerConfig.integrationSec,
+        polyFlatten: radiometerConfig.polyFlatten,
+        tSysKelvin: radiometerConfig.tSysKelvin,
+      },
+    });
+  }, [
+    radiometerShouldRun,
+    radiometerConfig.integrationSec,
+    radiometerConfig.polyFlatten,
+    radiometerConfig.tSysKelvin,
+    postToWorker,
+  ]);
+
+  const handleUpdateRadiometer = useCallback(
+    (partial: Partial<RadiometerConfig>) => {
+      setRadiometerConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({ type: 'setRadiometer', partial: next });
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleUpdateAstroSim = useCallback(
+    (partial: Partial<AstroSimConfig>) => {
+      setAstroSimConfig((prev) => {
+        const next: AstroSimConfig = {
+          ...prev,
+          ...partial,
+          latDeg: rxPos?.lat ?? prev.latDeg,
+          lonDeg: rxPos?.lon ?? prev.lonDeg,
+        };
+        if (sourceRef.current instanceof SyntheticIqSource) {
+          sourceRef.current.setAstroSimConfig(next);
+        }
+        return next;
+      });
+    },
+    [rxPos],
+  );
+
+  const handleChangeAstroDishPointing = useCallback((azDeg: number, elDeg: number) => {
+    const clampedAz = ((azDeg % 360) + 360) % 360;
+    const clampedEl = Math.max(0, Math.min(90, elDeg));
+    setAstroDishAzDeg(clampedAz);
+    setAstroDishElDeg(clampedEl);
+    setAstroSimConfig((prev) => {
+      const next = { ...prev, azDeg: clampedAz, elDeg: clampedEl };
+      if (sourceRef.current instanceof SyntheticIqSource) {
+        sourceRef.current.setAstroSimConfig(next);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleTuneAstroPreset = useCallback(
+    async (presetId: AstroPresetId, targetCenterHz: number) => {
+      setAstroPresetId(presetId);
+      const simMode: 'hi21' | 'continuum' = presetId === 'continuum' ? 'continuum' : 'hi21';
+      handleUpdateAstroSim({ mode: simMode });
+      try {
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(targetCenterHz);
+        }
+        setRadio((prev) => ({ ...prev, centerFreqHz: targetCenterHz, vfoOffsetHz: 0 }));
+        postToWorker({
+          type: 'config',
+          partial: { centerFreqHz: targetCenterHz, vfoOffsetHz: 0 },
+        });
+        postToWorker({ type: 'resetRadiometer' });
+        setClearSignal((n) => n + 1);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [handleUpdateAstroSim, postToWorker],
+  );
+
+  const handleLaunchMilkyWaySim = useCallback(async () => {
+    setErrorMessage(null);
+    setIsConnecting(true);
+    try {
+      const targetFreqHz = 1_420_406_000;
+      const simCfg: AstroSimConfig = {
+        enabled: true,
+        mode: astroPresetId === 'continuum' ? 'continuum' : 'hi21',
+        latDeg: rxPos?.lat ?? 51.5,
+        lonDeg: rxPos?.lon ?? -0.1,
+        azDeg: astroDishAzDeg,
+        elDeg: astroDishElDeg,
+        speedMultiplier: astroSimConfig.speedMultiplier || 900,
+        injectRfi: astroSimConfig.injectRfi,
+        coldLoad: false,
+      };
+      setAstroSimConfig(simCfg);
+      setRadio((prev) => ({
+        ...prev,
+        centerFreqHz: targetFreqHz,
+        vfoOffsetHz: 0,
+        demodPlaying: false,
+      }));
+      const source = new SyntheticIqSource();
+      source.setAstroSimConfig(simCfg);
+      await attachAndStartSource(source);
+      await source.setCenterFrequency(targetFreqHz);
+      postToWorker({
+        type: 'config',
+        partial: { centerFreqHz: targetFreqHz, vfoOffsetHz: 0, demodPlaying: false },
+      });
+      postToWorker({
+        type: 'setRadiometer',
+        partial: {
+          enabled: true,
+          integrationSec: radiometerConfig.integrationSec > 0 ? radiometerConfig.integrationSec : 2,
+          polyFlatten: true,
+          tSysKelvin: 80,
+        },
+      });
+      setAstroScanSlices([]);
+      setAstroScanRecording(true);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsConnecting(false);
+    }
+  }, [
+    astroPresetId,
+    rxPos,
+    astroDishAzDeg,
+    astroDishElDeg,
+    astroSimConfig.speedMultiplier,
+    astroSimConfig.injectRfi,
+    radiometerConfig.integrationSec,
+    attachAndStartSource,
+    postToWorker,
+  ]);
 
   // ---------------------------------------------------------------------------
   // Radio Control Handlers
@@ -4092,7 +4345,15 @@ export const App: React.FC = () => {
       handleAutoRangeContrast();
     } else if (lower === 'v') {
       e.preventDefault();
-      setViewMode((m) => (m === 'spectrum' ? 'radar' : m === 'radar' ? 'packets' : 'spectrum'));
+      setViewMode((m) =>
+        m === 'spectrum'
+          ? 'radar'
+          : m === 'radar'
+            ? 'packets'
+            : m === 'packets'
+              ? 'astronomy'
+              : 'spectrum',
+      );
     } else if (lower === 'n') {
       e.preventDefault();
       handlePinCurrentVfo();
@@ -4242,6 +4503,7 @@ export const App: React.FC = () => {
         viewMode={viewMode}
         aircraftCount={adsbAircraft.length}
         packetCount={decodedPackets.length}
+        astroScanning={astroScanRecording}
         sampleRateHz={radio.sampleRateHz}
         regionId={regionId}
         telemetry={telemetry}
@@ -4270,7 +4532,7 @@ export const App: React.FC = () => {
         >
           <div
             ref={radarWrapRef}
-            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${viewMode === 'packets' ? 'is-packets' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
+            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${viewMode === 'packets' ? 'is-packets' : ''} ${viewMode === 'astronomy' ? 'is-astronomy' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
           >
             {viewMode === 'radar' ? (
               <AdsbRadarView
@@ -4292,6 +4554,39 @@ export const App: React.FC = () => {
                   setViewMode('spectrum');
                   setConsoleOpen(true);
                 }}
+              />
+            ) : viewMode === 'astronomy' ? (
+              <AstronomyView
+                isConnected={deviceInfo !== null}
+                isSyntheticSource={deviceInfo?.source === 'synthetic'}
+                centerFreqHz={radio.centerFreqHz}
+                sampleRateHz={radio.sampleRateHz}
+                rxPos={rxPos}
+                radiometerConfig={radiometerConfig}
+                radiometerSnapshot={radiometerSnapshot}
+                astroSimConfig={astroSimConfig}
+                getSimUtcMs={() =>
+                  sourceRef.current instanceof SyntheticIqSource
+                    ? sourceRef.current.getAstroSimUtcMs()
+                    : Date.now()
+                }
+                scanRecording={astroScanRecording}
+                scanSlices={astroScanSlices}
+                onLaunchMilkyWaySim={() => void handleLaunchMilkyWaySim()}
+                onTunePreset={(id, freq) => void handleTuneAstroPreset(id, freq)}
+                onUpdateRadiometer={handleUpdateRadiometer}
+                onCaptureReference={() => postToWorker({ type: 'captureRadiometerRef' })}
+                onClearReference={() => postToWorker({ type: 'clearRadiometerRef' })}
+                onResetIntegration={() => postToWorker({ type: 'resetRadiometer' })}
+                onUpdateAstroSim={handleUpdateAstroSim}
+                onToggleScanRecording={() => setAstroScanRecording((r) => !r)}
+                onClearScan={() => setAstroScanSlices([])}
+                presetId={astroPresetId}
+                customRestFreqMHz={astroCustomRestMHz}
+                onChangeCustomRestFreqMHz={setAstroCustomRestMHz}
+                dishAzDeg={astroDishAzDeg}
+                dishElDeg={astroDishElDeg}
+                onChangeDishPointing={handleChangeAstroDishPointing}
               />
             ) : (
               <SpectrumWaterfall

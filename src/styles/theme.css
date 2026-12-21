@@ -1917,6 +1917,376 @@ input[type='number'] {
   z-index: 4;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Radio Astronomy Integrator & 2D Drift-Scan View                            */
+/* -------------------------------------------------------------------------- */
+
+.astro-viewport {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: #04070f;
+}
+
+.astro-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 6px 12px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.astro-toolbar-sub {
+  background: #090f1d;
+  padding: 5px 12px;
+}
+
+.astro-title {
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  color: #f8fafc;
+}
+
+.astro-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.astro-sim-pill {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(167, 139, 250, 0.1);
+  border: 1px solid rgba(167, 139, 250, 0.35);
+}
+
+.astro-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #ddd6fe;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.astro-check input {
+  margin: 0;
+  accent-color: #a78bfa;
+}
+
+.astro-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.astro-num-input {
+  width: 54px;
+  height: 23px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.astro-sky-hud {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(7, 11, 19, 0.78);
+  border: 1px solid var(--border);
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+
+.astro-gal-coord {
+  color: #7dd3fc;
+}
+
+.astro-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.astro-spec-pane {
+  flex: 44 1 0;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.astro-img-pane {
+  flex: 56 1 0;
+}
+
+.astro-pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 12px;
+  background: rgba(13, 20, 36, 0.88);
+  border-bottom: 1px solid rgba(30, 45, 74, 0.7);
+  flex-shrink: 0;
+}
+
+.astro-pane-head .btn-chip.active {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #e0f2fe;
+}
+
+.astro-stats-readout {
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+
+.astro-canvas-wrap {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 120px;
+}
+
+.astro-load-banner {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  padding: 5px 11px;
+  border-radius: 5px;
+  background: rgba(120, 53, 15, 0.88);
+  border: 1px solid rgba(251, 191, 36, 0.7);
+  color: #fef3c7;
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.astro-guide-modal {
+  width: min(740px, 100%);
+}
+
+.astro-guide-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.astro-guide-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  border-radius: 7px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--text-primary);
+}
+
+.astro-guide-card h3 {
+  margin: 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+}
+
+.astro-guide-card p {
+  margin: 0;
+  color: #cbd5e1;
+}
+
+.astro-guide-card ul,
+.astro-guide-card ol {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #cbd5e1;
+}
+
+.astro-guide-card code {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(30, 41, 59, 0.85);
+  color: #7dd3fc;
+}
+
+.astro-guide-colorbar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.astro-guide-gradient {
+  height: 12px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(
+    90deg,
+    rgb(4, 4, 16) 0%,
+    rgb(66, 10, 104) 25%,
+    rgb(165, 44, 96) 50%,
+    rgb(237, 105, 37) 75%,
+    rgb(251, 193, 39) 92%,
+    rgb(252, 255, 164) 100%
+  );
+}
+
+.astro-guide-cb-labels {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* 3D Earth / Dish Beam / Sun / Milky Way Sky Pointing Modal */
+.astro-sky-modal {
+  width: min(820px, 100%);
+}
+
+.astro-sky-stage {
+  position: relative;
+  width: 100%;
+  height: min(56dvh, 460px);
+  min-height: 280px;
+  background: #02040a;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+
+.astro-sky-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.astro-sky-canvas:active {
+  cursor: grabbing;
+}
+
+.astro-sky-legend {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: rgba(7, 13, 24, 0.84);
+  border: 1px solid var(--border);
+  font-size: 10px;
+  color: #cbd5e1;
+  pointer-events: none;
+}
+
+.astro-sky-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.astro-sky-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.astro-sky-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--bg-card);
+  border-top: 1px solid var(--border);
+}
+
+.astro-sky-sliders {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 640px) {
+  .astro-sky-sliders {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+}
+
+.astro-slider-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.astro-slider-field span {
+  display: flex;
+  justify-content: space-between;
+}
+
+.astro-slider-field strong {
+  color: #e2e8f0;
+}
+
+.astro-slider-field input[type='range'] {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.astro-sky-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.astro-sky-telemetry strong {
+  color: #e2e8f0;
+}
+
+.astro-in-mw {
+  color: #fde68a;
+}
+
+.astro-in-mw strong {
+  color: #fbbf24;
+}
+
 .packet-empty {
   padding: 18px 14px;
   color: var(--text-muted);
@@ -5265,6 +5635,10 @@ input[type='number'] {
 
   .waterfall-flex-wrap.is-packets {
     height: clamp(420px, 64dvh, 660px);
+  }
+
+  .waterfall-flex-wrap.is-astronomy {
+    height: clamp(500px, 74dvh, 760px);
   }
 
   .radar-resize-handle {

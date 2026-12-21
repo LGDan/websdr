@@ -12,6 +12,7 @@ let lastParallelIdsKey = '';
 let lastRecStatusPostMs = 0;
 let currentRecPurpose: 'download' | 'analyze' = 'download';
 let lastDabStatusPostMs = 0;
+let lastRadiometerPostMs = 0;
 let sampleCounter = 0;
 let rateWindowStartMs = performance.now();
 let measuredSps = 0;
@@ -124,6 +125,47 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         );
       }
       currentRecPurpose = 'download';
+      break;
+    }
+
+    case 'setRadiometer': {
+      pipeline?.configureRadiometer(msg.partial);
+      break;
+    }
+
+    case 'captureRadiometerRef': {
+      if (!pipeline) return;
+      pipeline.captureRadiometerReference();
+      const snap = pipeline.getRadiometerSnapshot(performance.now());
+      if (snap) {
+        const transfers: Transferable[] = [
+          snap.calibratedDb.buffer,
+          snap.rawIntegratedDb.buffer,
+          snap.instantDb.buffer,
+        ];
+        if (snap.referenceDb) transfers.push(snap.referenceDb.buffer);
+        postOutbound({ type: 'radiometer', snapshot: snap }, transfers);
+      }
+      break;
+    }
+
+    case 'clearRadiometerRef': {
+      if (!pipeline) return;
+      pipeline.clearRadiometerReference();
+      const snap = pipeline.getRadiometerSnapshot(performance.now());
+      if (snap) {
+        const transfers: Transferable[] = [
+          snap.calibratedDb.buffer,
+          snap.rawIntegratedDb.buffer,
+          snap.instantDb.buffer,
+        ];
+        postOutbound({ type: 'radiometer', snapshot: snap }, transfers);
+      }
+      break;
+    }
+
+    case 'resetRadiometer': {
+      pipeline?.resetRadiometer(performance.now());
       break;
     }
 
@@ -357,6 +399,30 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
       } else if (pipeline.iqRecordingStatus.recording && now - lastRecStatusPostMs >= 100) {
         lastRecStatusPostMs = now;
         postOutbound({ type: 'iqRecordingStatus', ...pipeline.iqRecordingStatus });
+      }
+
+      if (result.radiometerSlice) {
+        lastRadiometerPostMs = now;
+        const snap = result.radiometerSlice;
+        const transfers: Transferable[] = [
+          snap.calibratedDb.buffer,
+          snap.rawIntegratedDb.buffer,
+          snap.instantDb.buffer,
+        ];
+        if (snap.referenceDb) transfers.push(snap.referenceDb.buffer);
+        postOutbound({ type: 'radiometer', snapshot: snap }, transfers);
+      } else if (pipeline.isRadiometerEnabled && now - lastRadiometerPostMs >= 220) {
+        const snap = pipeline.getRadiometerSnapshot(now);
+        if (snap) {
+          lastRadiometerPostMs = now;
+          const transfers: Transferable[] = [
+            snap.calibratedDb.buffer,
+            snap.rawIntegratedDb.buffer,
+            snap.instantDb.buffer,
+          ];
+          if (snap.referenceDb) transfers.push(snap.referenceDb.buffer);
+          postOutbound({ type: 'radiometer', snapshot: snap }, transfers);
+        }
       }
 
       if (now - lastTelemetryPostMs >= TELEMETRY_MIN_INTERVAL_MS) {

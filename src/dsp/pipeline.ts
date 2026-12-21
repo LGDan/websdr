@@ -57,6 +57,11 @@ import { PreTriggerIqRingBuffer } from './iqRingBuffer';
 import { ComplexNco } from './nco';
 import { ParallelMonitorTapBank } from './parallelMonitorBank';
 import type { WorkerMonitorJump } from './protocol';
+import {
+  RadiometerIntegrator,
+  type RadiometerConfig,
+  type RadiometerSnapshot,
+} from './radiometer';
 import { RnnoiseDenoiser, type RnnoiseStateLike } from './rnnoiseDenoiser';
 import {
   AdaptiveNotchFilter,
@@ -136,6 +141,7 @@ export interface DspProcessResult {
   pagerEvents: PagerRawEvent[];
   dabResult: DabPhyStepResult | null;
   completedRecording: IqRecordingPayload | null;
+  radiometerSlice: RadiometerSnapshot | null;
   monitorUpdate: {
     evaluation: MonitorEvaluation;
     jumped?: WorkerMonitorJump;
@@ -174,9 +180,11 @@ export class DspPipeline {
   private fft: ComplexFft;
   private rawSpectrumDb: Float32Array;
   private smoothedSpectrumDb: Float32Array;
+  private linearPowerScratch: Float32Array;
   private hasSmoothedSpectrum = false;
   private fftRing: Float32Array;
   private fftRingCount = 0;
+  private radiometer: RadiometerIntegrator;
 
   private nco = new ComplexNco();
   private decimator: ChannelDecimator;
@@ -276,6 +284,8 @@ export class DspPipeline {
     this.fft = new ComplexFft(this.config.fftSize);
     this.rawSpectrumDb = new Float32Array(this.config.fftSize);
     this.smoothedSpectrumDb = new Float32Array(this.config.fftSize);
+    this.linearPowerScratch = new Float32Array(this.config.fftSize);
+    this.radiometer = new RadiometerIntegrator(this.config.fftSize);
     this.monitorSliceDb = new Float32Array(this.config.fftSize);
     this.monitorMaxDb = new Float32Array(this.config.fftSize);
     this.fftRing = new Float32Array(this.config.fftSize * 2);
@@ -321,6 +331,8 @@ export class DspPipeline {
       this.fft = new ComplexFft(this.config.fftSize);
       this.rawSpectrumDb = new Float32Array(this.config.fftSize);
       this.smoothedSpectrumDb = new Float32Array(this.config.fftSize);
+      this.linearPowerScratch = new Float32Array(this.config.fftSize);
+      this.radiometer.resize(this.config.fftSize);
       this.monitorSliceDb = new Float32Array(this.config.fftSize);
       this.monitorMaxDb = new Float32Array(this.config.fftSize);
       this.fftRing = new Float32Array(this.config.fftSize * 2);
@@ -548,6 +560,31 @@ export class DspPipeline {
     this.monitorEngine.reset();
     this.preTriggerRing.clear();
     this.parallelBank.reset();
+    this.radiometer.resetIntegration();
+  }
+
+  public configureRadiometer(partial: Partial<RadiometerConfig>): void {
+    this.radiometer.configure(partial);
+  }
+
+  public captureRadiometerReference(): boolean {
+    return this.radiometer.captureReference();
+  }
+
+  public clearRadiometerReference(): void {
+    this.radiometer.clearReference();
+  }
+
+  public resetRadiometer(nowMs: number = performance.now()): void {
+    this.radiometer.resetIntegration(nowMs);
+  }
+
+  public getRadiometerSnapshot(nowMs: number = performance.now()): RadiometerSnapshot | null {
+    return this.radiometer.buildSnapshot(nowMs, false);
+  }
+
+  get isRadiometerEnabled(): boolean {
+    return this.radiometer.isEnabled;
   }
 
   public setMonitorState(
@@ -1055,6 +1092,7 @@ export class DspPipeline {
         pagerEvents: [],
         dabResult: null,
         completedRecording: null,
+        radiometerSlice: null,
         monitorUpdate: null,
         telemetry: this.buildTelemetry(samplesPerSecond),
       };
@@ -1092,6 +1130,30 @@ export class DspPipeline {
 
     // 2. Spectrum / Waterfall FFT Branch (always active while streaming)
     const spectrumDb = this.computeSpectrum(f32, numComplex);
+
+    // 2a. Full-duty-cycle Linear-Power Radiometer Integration (Radio Astronomy mode)
+    let radiometerSlice: RadiometerSnapshot | null = null;
+    if (this.radiometer.isEnabled) {
+      const fftSize = this.fft.size;
+      const numBlocks = Math.floor(numComplex / fftSize);
+      for (let b = 0; b < numBlocks; b++) {
+        this.fft.computePowerSpectrumDb(
+          f32,
+          b * fftSize,
+          this.monitorSliceDb,
+          this.linearPowerScratch,
+        );
+        this.radiometer.accumulateFrame(
+          this.linearPowerScratch,
+          this.config.sampleRateHz,
+          this.config.centerFreqHz,
+          nowMs,
+        );
+      }
+      if (this.radiometer.isSliceReady(nowMs)) {
+        radiometerSlice = this.radiometer.buildSnapshot(nowMs, true);
+      }
+    }
 
     // 2b. In-Worker Auto-Monitor (runs BEFORE VFO Audio & Decoders -> zero Main Thread round-trip!)
     //     When a new channel or peak triggers, re-tune synchronously and replay up to 150 ms of
@@ -1350,6 +1412,7 @@ export class DspPipeline {
       pagerEvents: vfoAcc.pagerEvents,
       dabResult,
       completedRecording,
+      radiometerSlice,
       monitorUpdate,
       telemetry: this.buildTelemetry(samplesPerSecond),
     };
