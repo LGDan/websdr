@@ -1833,6 +1833,90 @@ input[type='number'] {
   gap: 4px;
 }
 
+/* Animated Horizontal Scrolling Packet Arrival Timeline (Packets View Only) */
+.packet-timeline {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  background: #060b14;
+  border-bottom: 1px solid var(--border);
+}
+
+.packet-timeline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 12px;
+  background: rgba(13, 20, 36, 0.9);
+  border-bottom: 1px solid rgba(30, 45, 74, 0.65);
+}
+
+.packet-timeline-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.packet-timeline-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+
+.packet-timeline-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.packet-timeline-windows {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.packet-timeline-controls .btn-chip.active {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #e0f2fe;
+}
+
+.packet-timeline-stage {
+  position: relative;
+  width: 100%;
+  height: 64px;
+  overflow: hidden;
+  user-select: none;
+}
+
+.packet-timeline-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.packet-timeline-tooltip {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(7, 13, 24, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #e2e8f0;
+  font-size: 10px;
+  white-space: nowrap;
+  z-index: 4;
+}
+
 .packet-empty {
   padding: 18px 14px;
   color: var(--text-muted);
@@ -1872,7 +1956,8 @@ input[type='number'] {
 }
 
 .packet-table tbody tr.selected {
-  background: rgba(56, 189, 248, 0.16);
+  background: rgba(56, 189, 248, 0.18);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .summary-cell {

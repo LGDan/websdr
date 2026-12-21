@@ -22,6 +22,7 @@ import {
   type SourceAliasColor,
   type SourceAliasDraft,
 } from '../../sdr/sourceAliasesStore';
+import { PacketTimeline } from './PacketTimeline';
 
 export type PacketConsoleVariant = 'docked' | 'full';
 
@@ -166,6 +167,27 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   const [confirmClearAliases, setConfirmClearAliases] = useState(false);
   const aliasFileInputRef = useRef<HTMLInputElement | null>(null);
   const mgrAliasInputRef = useRef<HTMLInputElement | null>(null);
+  const streamPaneRef = useRef<HTMLDivElement | null>(null);
+
+  const handleSelectPacketFromTimeline = (id: string | null) => {
+    setInlineAliasOpen(false);
+    setSelectedId(id);
+    if (!id) return;
+    if (view !== 'packets') {
+      setView('packets');
+    }
+    requestAnimationFrame(() => {
+      const container = streamPaneRef.current;
+      if (!container) return;
+      const rows = container.querySelectorAll<HTMLTableRowElement>('tr[data-pkt-id]');
+      for (const row of rows) {
+        if (row.dataset.pktId === id) {
+          row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          break;
+        }
+      }
+    });
+  };
 
   const aliasLookup = useMemo(() => buildSourceAliasLookup(sourceAliases), [sourceAliases]);
 
@@ -820,6 +842,17 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
         </div>
       </div>
 
+      {isFull && (
+        <PacketTimeline
+          packets={filteredPackets}
+          selectedId={selectedId}
+          onSelectPacket={handleSelectPacketFromTimeline}
+          resolveSourceName={(pkt) =>
+            aliasLookup.resolve(pkt.sourceLabel, pkt.protocol)?.alias ?? pkt.sourceLabel
+          }
+        />
+      )}
+
       {isFull && view === 'packets' && (
         <div className="packet-toolbar">
           <div className="packet-filter-chips" role="group" aria-label="Filter by protocol">
@@ -916,7 +949,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
       <div className={`packet-console-body ${isFull && view === 'packets' ? 'is-workbench' : ''}`}>
         {view === 'packets' && (
           <div className={isFull ? 'packet-workbench' : 'packet-docked-stack'}>
-            <div className={isFull ? 'packet-stream-pane' : ''}>
+            <div ref={streamPaneRef} className={isFull ? 'packet-stream-pane' : ''}>
               {packets.length === 0 ? (
                 <div className="packet-empty">
                   No decoded packets yet. Tune to <strong>1090 MHz (ADS-B)</strong>,{' '}
@@ -951,6 +984,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                       return (
                         <tr
                           key={pkt.id}
+                          data-pkt-id={pkt.id}
                           className={isSel ? 'selected' : ''}
                           onClick={() => {
                             setInlineAliasOpen(false);
