@@ -43,7 +43,7 @@ const GROUPS: readonly { title: string; items: readonly ShortcutEntry[] }[] = [
       { keys: ['2-Finger', 'Swipe'], label: 'Touchpad horizontal pan' },
       { keys: ['+', '-', '0'], label: 'Zoom in / out / reset 1× (or Pinch)' },
       { keys: ['A'], label: 'Auto-range waterfall contrast' },
-      { keys: ['V'], label: 'Toggle Spectrum ↔ Radar view' },
+      { keys: ['V'], label: 'Cycle Spectrum → Radar → Packets view' },
     ],
   },
   {

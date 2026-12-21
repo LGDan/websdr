@@ -2,7 +2,7 @@ import React from 'react';
 import { REGION_PROFILES, type RegionId } from '../../data/regionProfiles';
 import { STANDARD_SAMPLE_RATES, type DeviceInfo, type DspTelemetry } from '../../types/sdr';
 
-export type MainViewMode = 'spectrum' | 'radar';
+export type MainViewMode = 'spectrum' | 'radar' | 'packets';
 
 interface DeviceBarProps {
   webUsbSupported: boolean;
@@ -11,6 +11,7 @@ interface DeviceBarProps {
   demodPlaying: boolean;
   viewMode: MainViewMode;
   aircraftCount: number;
+  packetCount: number;
   sampleRateHz: number;
   regionId: RegionId;
   telemetry: DspTelemetry;
@@ -40,6 +41,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   demodPlaying,
   viewMode,
   aircraftCount,
+  packetCount,
   sampleRateHz,
   regionId,
   telemetry,
@@ -188,6 +190,15 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
           >
             Radar
             {aircraftCount > 0 && <span className="tab-count">{aircraftCount}</span>}
+          </button>
+          <button
+            role="tab"
+            aria-selected={viewMode === 'packets'}
+            className={`view-mode-btn ${viewMode === 'packets' ? 'active' : ''}`}
+            onClick={() => onChangeViewMode('packets')}
+          >
+            Packets
+            {packetCount > 0 && <span className="tab-count">{packetCount}</span>}
           </button>
         </div>
 

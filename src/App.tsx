@@ -4030,7 +4030,7 @@ export const App: React.FC = () => {
       handleAutoRangeContrast();
     } else if (lower === 'v') {
       e.preventDefault();
-      setViewMode((m) => (m === 'spectrum' ? 'radar' : 'spectrum'));
+      setViewMode((m) => (m === 'spectrum' ? 'radar' : m === 'radar' ? 'packets' : 'spectrum'));
     } else if (lower === 'n') {
       e.preventDefault();
       handlePinCurrentVfo();
@@ -4047,7 +4047,12 @@ export const App: React.FC = () => {
       }
     } else if (lower === 'k' || key === '`') {
       e.preventDefault();
-      setConsoleOpen((o) => !o);
+      if (viewMode === 'packets') {
+        setViewMode('spectrum');
+        setConsoleOpen(true);
+      } else {
+        setConsoleOpen((o) => !o);
+      }
     }
   };
 
@@ -4056,6 +4061,56 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', listener);
     return () => window.removeEventListener('keydown', listener);
   }, []);
+
+  const handleClearAllPackets = () => {
+    setDecodedPackets([]);
+    setAdsbAircraft([]);
+    setBurstLogs([]);
+    setBurstsDetected(0);
+    setDmrState(null);
+    setTetraState(null);
+    setMpt1327State(null);
+    setVdl2State(null);
+    setAprsState(null);
+    setTpmsState(null);
+    setGeoState(null);
+    setPagerState(null);
+    postToDecoder({ type: 'clearAdsb' });
+    postToDecoder({ type: 'clearDmr' });
+    postToDecoder({ type: 'clearTetra' });
+    postToDecoder({ type: 'clearMpt1327' });
+    postToDecoder({ type: 'clearVdl2' });
+    postToDecoder({ type: 'clearAprs' });
+    postToDecoder({ type: 'clearTpms' });
+    postToDecoder({ type: 'clearGeo' });
+    postToDecoder({ type: 'clearPager' });
+  };
+
+  const sharedPacketConsoleProps = {
+    packets: decodedPackets,
+    aircraft: adsbAircraft,
+    burstLogs,
+    burstsDetected,
+    loraEnabled: loraConfig.enabled,
+    adsbEnabled: adsbConfig.enabled,
+    acarsEnabled: acarsConfig.enabled,
+    vdl2Enabled: vdl2Config.enabled,
+    aprsEnabled: aprsConfig.enabled,
+    tpmsEnabled: tpmsConfig.enabled,
+    geoEnabled: geoConfig.enabled,
+    ismEnabled: ismConfig.enabled,
+    dmrEnabled: dmrConfig.enabled,
+    tetraEnabled: tetraConfig.enabled,
+    mpt1327Enabled: mpt1327Config.enabled,
+    pagerEnabled: pagerConfig.enabled,
+    sstvEnabled: sstvConfig.enabled,
+    lrptEnabled: lrptConfig.enabled,
+    onClearPackets: handleClearAllPackets,
+    onExportBurst: handleExportBurst,
+    hasSavedBurst: (id: string) => savedBurstsRef.current.has(id),
+  };
+
+  const showDockedConsole = consoleOpen && viewMode !== 'packets';
 
   return (
     <div className="app-shell">
@@ -4066,6 +4121,7 @@ export const App: React.FC = () => {
         demodPlaying={radio.demodPlaying}
         viewMode={viewMode}
         aircraftCount={adsbAircraft.length}
+        packetCount={decodedPackets.length}
         sampleRateHz={radio.sampleRateHz}
         regionId={regionId}
         telemetry={telemetry}
@@ -4085,7 +4141,7 @@ export const App: React.FC = () => {
 
       <main className="workspace-grid">
         <section
-          className={`visual-column ${consoleOpen ? 'has-console' : ''} ${viewMode === 'radar' ? 'is-radar-mode' : ''}`}
+          className={`visual-column ${showDockedConsole ? 'has-console' : ''} ${viewMode === 'radar' ? 'is-radar-mode' : ''} ${viewMode === 'packets' ? 'is-packets-mode' : ''}`}
           style={
             viewMode === 'radar' && radarHeightPx !== null
               ? ({ '--radar-height': `${radarHeightPx}px` } as React.CSSProperties)
@@ -4094,7 +4150,7 @@ export const App: React.FC = () => {
         >
           <div
             ref={radarWrapRef}
-            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
+            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${viewMode === 'packets' ? 'is-packets' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
           >
             {viewMode === 'radar' ? (
               <AdsbRadarView
@@ -4106,6 +4162,15 @@ export const App: React.FC = () => {
                 onRequestGeolocation={handleRequestGeolocation}
                 onSetManualLocation={handleSetManualLocation}
                 onQuickStartAdsb={() => void handleTuneAdsb1090()}
+              />
+            ) : viewMode === 'packets' ? (
+              <PacketConsole
+                {...sharedPacketConsoleProps}
+                variant="full"
+                onDockBottom={() => {
+                  setViewMode('spectrum');
+                  setConsoleOpen(true);
+                }}
               />
             ) : (
               <SpectrumWaterfall
@@ -4171,51 +4236,11 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {consoleOpen && (
+          {showDockedConsole && (
             <PacketConsole
-              packets={decodedPackets}
-              aircraft={adsbAircraft}
-              burstLogs={burstLogs}
-              burstsDetected={burstsDetected}
-              loraEnabled={loraConfig.enabled}
-              adsbEnabled={adsbConfig.enabled}
-              acarsEnabled={acarsConfig.enabled}
-              vdl2Enabled={vdl2Config.enabled}
-              aprsEnabled={aprsConfig.enabled}
-              tpmsEnabled={tpmsConfig.enabled}
-              geoEnabled={geoConfig.enabled}
-              ismEnabled={ismConfig.enabled}
-              dmrEnabled={dmrConfig.enabled}
-              tetraEnabled={tetraConfig.enabled}
-              mpt1327Enabled={mpt1327Config.enabled}
-              pagerEnabled={pagerConfig.enabled}
-              sstvEnabled={sstvConfig.enabled}
-              lrptEnabled={lrptConfig.enabled}
-              onClearPackets={() => {
-                setDecodedPackets([]);
-                setAdsbAircraft([]);
-                setBurstLogs([]);
-                setBurstsDetected(0);
-                setDmrState(null);
-                setTetraState(null);
-                setMpt1327State(null);
-                setVdl2State(null);
-                setAprsState(null);
-                setTpmsState(null);
-                setGeoState(null);
-                setPagerState(null);
-                postToDecoder({ type: 'clearAdsb' });
-                postToDecoder({ type: 'clearDmr' });
-                postToDecoder({ type: 'clearTetra' });
-                postToDecoder({ type: 'clearMpt1327' });
-                postToDecoder({ type: 'clearVdl2' });
-                postToDecoder({ type: 'clearAprs' });
-                postToDecoder({ type: 'clearTpms' });
-                postToDecoder({ type: 'clearGeo' });
-                postToDecoder({ type: 'clearPager' });
-              }}
-              onExportBurst={handleExportBurst}
-              hasSavedBurst={(id) => savedBurstsRef.current.has(id)}
+              {...sharedPacketConsoleProps}
+              variant="docked"
+              onExpandFull={() => setViewMode('packets')}
               onClose={() => setConsoleOpen(false)}
             />
           )}
