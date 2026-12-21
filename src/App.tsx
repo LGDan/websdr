@@ -142,6 +142,15 @@ import type { SstvGalleryItem } from './ui/controls/SstvPanel';
 import { VoiceClarityPanel } from './ui/controls/VoiceClarityPanel';
 import { AdsbRadarView } from './ui/radar/AdsbRadarView';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
+import {
+  deleteSourceAlias,
+  loadSourceAliases,
+  mergeSourceAliases,
+  saveSourceAliases,
+  upsertSourceAlias,
+  type SourceAlias,
+  type SourceAliasDraft,
+} from './sdr/sourceAliasesStore';
 
 type SidebarTab = 'audio' | 'favourites' | 'labels' | 'monitor' | 'rf' | 'decoders' | 'tune';
 
@@ -434,8 +443,38 @@ export const App: React.FC = () => {
   const [highlightedLabelId, setHighlightedLabelId] = useState<string | null>(null);
   const [autoEditLabelId, setAutoEditLabelId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [sourceAliases, setSourceAliases] = useState<SourceAlias[]>(() => loadSourceAliases());
   const [radarHeightPx, setRadarHeightPx] = useState<number | null>(() => loadSavedRadarHeight());
   const [radarResizing, setRadarResizing] = useState(false);
+
+  useEffect(() => {
+    saveSourceAliases(sourceAliases);
+  }, [sourceAliases]);
+
+  const handleUpsertSourceAlias = useCallback((draft: SourceAliasDraft) => {
+    setSourceAliases((prev) => upsertSourceAlias(prev, draft));
+  }, []);
+
+  const handleDeleteSourceAlias = useCallback((id: string) => {
+    setSourceAliases((prev) => deleteSourceAlias(prev, id));
+  }, []);
+
+  const handleImportSourceAliases = useCallback(
+    (incoming: readonly SourceAlias[], mode: 'merge' | 'replace') => {
+      let stats = { added: 0, updated: 0 };
+      setSourceAliases((prev) => {
+        const res = mergeSourceAliases(prev, incoming, mode);
+        stats = { added: res.added, updated: res.updated };
+        return res.aliases;
+      });
+      return stats;
+    },
+    [],
+  );
+
+  const handleClearSourceAliases = useCallback(() => {
+    setSourceAliases([]);
+  }, []);
   const freqInputRef = useRef<HTMLInputElement | null>(null);
   const radarWrapRef = useRef<HTMLDivElement | null>(null);
   const radarResizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
@@ -4108,6 +4147,11 @@ export const App: React.FC = () => {
     onClearPackets: handleClearAllPackets,
     onExportBurst: handleExportBurst,
     hasSavedBurst: (id: string) => savedBurstsRef.current.has(id),
+    sourceAliases,
+    onUpsertSourceAlias: handleUpsertSourceAlias,
+    onDeleteSourceAlias: handleDeleteSourceAlias,
+    onImportSourceAliases: handleImportSourceAliases,
+    onClearSourceAliases: handleClearSourceAliases,
   };
 
   const showDockedConsole = consoleOpen && viewMode !== 'packets';

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BUILTIN_EXTRACTOR_RULES,
   EXTRACTOR_CATEGORIES,
@@ -12,6 +12,16 @@ import type {
   BurstDiagnostic,
   DecodedPacket,
 } from '../../decoders/types';
+import {
+  SOURCE_ALIAS_COLORS,
+  SOURCE_ALIAS_PROTOCOLS,
+  buildSourceAliasLookup,
+  parseSourceAliasesImport,
+  serializeSourceAliases,
+  type SourceAlias,
+  type SourceAliasColor,
+  type SourceAliasDraft,
+} from '../../sdr/sourceAliasesStore';
 
 export type PacketConsoleVariant = 'docked' | 'full';
 
@@ -60,6 +70,14 @@ interface PacketConsoleProps {
   onClearPackets: () => void;
   onExportBurst: (burstId: string) => void;
   hasSavedBurst: (burstId: string) => boolean;
+  sourceAliases?: readonly SourceAlias[];
+  onUpsertSourceAlias?: (draft: SourceAliasDraft) => void;
+  onDeleteSourceAlias?: (id: string) => void;
+  onImportSourceAliases?: (
+    incoming: readonly SourceAlias[],
+    mode: 'merge' | 'replace',
+  ) => { added: number; updated: number };
+  onClearSourceAliases?: () => void;
   onClose?: () => void;
   onExpandFull?: () => void;
   onDockBottom?: () => void;
@@ -74,14 +92,15 @@ function formatProtocolLabel(protocol: string): string {
   return protocol === 'adsb' ? 'ADS-B' : protocol.toUpperCase();
 }
 
-function buildPacketSearchCorpus(pkt: DecodedPacket): string {
+function buildPacketSearchCorpus(pkt: DecodedPacket, resolvedAlias: SourceAlias | null): string {
   const detailParts: string[] = [];
   for (const [k, v] of Object.entries(pkt.details)) {
     if (v !== null && v !== undefined) {
       detailParts.push(`${k}:${String(v)}`);
     }
   }
-  return `${pkt.protocol} ${pkt.sourceLabel} ${pkt.summary} ${pkt.payloadHex} ${detailParts.join(' ')}`;
+  const aliasPart = resolvedAlias ? ` ${resolvedAlias.alias} ${resolvedAlias.notes}` : '';
+  return `${pkt.protocol} ${pkt.sourceLabel}${aliasPart} ${pkt.summary} ${pkt.payloadHex} ${detailParts.join(' ')}`;
 }
 
 export const PacketConsole: React.FC<PacketConsoleProps> = ({
@@ -107,12 +126,17 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   onClearPackets,
   onExportBurst,
   hasSavedBurst,
+  sourceAliases = [],
+  onUpsertSourceAlias,
+  onDeleteSourceAlias,
+  onImportSourceAliases,
+  onClearSourceAliases,
   onClose,
   onExpandFull,
   onDockBottom,
 }) => {
   const isFull = variant === 'full';
-  const [view, setView] = useState<'packets' | 'extracted' | 'aircraft' | 'bursts'>('packets');
+  const [view, setView] = useState<'packets' | 'extracted' | 'aliases' | 'aircraft' | 'bursts'>('packets');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [protocolFilter, setProtocolFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -122,6 +146,59 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
     loadExtractorPrefs(),
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Quick inline alias editor inside Packet Inspector
+  const [inlineAliasOpen, setInlineAliasOpen] = useState(false);
+  const [inlineAliasName, setInlineAliasName] = useState('');
+  const [inlineAliasScope, setInlineAliasScope] = useState<string>('all');
+  const [inlineAliasColor, setInlineAliasColor] = useState<SourceAliasColor>('cyan');
+  const [inlineAliasNotes, setInlineAliasNotes] = useState('');
+
+  // Aliases Manager tab state
+  const [mgrEditId, setMgrEditId] = useState<string | undefined>(undefined);
+  const [mgrSourceKey, setMgrSourceKey] = useState('');
+  const [mgrAliasName, setMgrAliasName] = useState('');
+  const [mgrProtocol, setMgrProtocol] = useState('all');
+  const [mgrColor, setMgrColor] = useState<SourceAliasColor>('cyan');
+  const [mgrNotes, setMgrNotes] = useState('');
+  const [mgrFilter, setMgrFilter] = useState('');
+  const [mgrStatus, setMgrStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [confirmClearAliases, setConfirmClearAliases] = useState(false);
+  const aliasFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mgrAliasInputRef = useRef<HTMLInputElement | null>(null);
+
+  const aliasLookup = useMemo(() => buildSourceAliasLookup(sourceAliases), [sourceAliases]);
+
+  // Unique unaliased sources currently visible in packet buffer for 1-click quick-pick
+  const recentUnaliasedSources = useMemo(() => {
+    const seen = new Map<string, { sourceLabel: string; protocol: string; count: number }>();
+    for (const pkt of packets) {
+      if (!pkt.sourceLabel) continue;
+      if (aliasLookup.resolve(pkt.sourceLabel, pkt.protocol)) continue;
+      const key = `${pkt.protocol}|${pkt.sourceLabel.trim().toLowerCase()}`;
+      const existing = seen.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        seen.set(key, { sourceLabel: pkt.sourceLabel, protocol: pkt.protocol, count: 1 });
+      }
+    }
+    return Array.from(seen.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12);
+  }, [packets, aliasLookup]);
+
+  const filteredAliases = useMemo(() => {
+    const q = mgrFilter.trim().toLowerCase();
+    if (!q) return sourceAliases;
+    return sourceAliases.filter(
+      (a) =>
+        a.alias.toLowerCase().includes(q) ||
+        a.sourceKey.toLowerCase().includes(q) ||
+        a.protocol.toLowerCase().includes(q) ||
+        a.notes.toLowerCase().includes(q),
+    );
+  }, [sourceAliases, mgrFilter]);
 
   useEffect(() => {
     try {
@@ -211,11 +288,21 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
       if (protocolFilter !== 'all' && pkt.protocol !== protocolFilter) return false;
       if (matchesOnly && !matchesByPacketId.has(pkt.id)) return false;
       if (q.length === 0) return true;
-      const corpus = buildPacketSearchCorpus(pkt);
+      const resolved = aliasLookup.resolve(pkt.sourceLabel, pkt.protocol);
+      const corpus = buildPacketSearchCorpus(pkt, resolved);
       return compiledRegex ? compiledRegex.test(corpus) : corpus.toLowerCase().includes(qLower);
     });
     return { filteredPackets: out, regexError: null as string | null };
-  }, [isFull, packets, protocolFilter, searchQuery, useRegex, matchesOnly, matchesByPacketId]);
+  }, [
+    isFull,
+    packets,
+    protocolFilter,
+    searchQuery,
+    useRegex,
+    matchesOnly,
+    matchesByPacketId,
+    aliasLookup,
+  ]);
 
   const selectedPacket = selectedId
     ? packets.find((p) => p.id === selectedId) ?? null
@@ -230,19 +317,23 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   };
 
   const handleExportPacketsJson = () => {
-    const payload = filteredPackets.map((p) => ({
-      id: p.id,
-      timestamp: new Date(p.timestampMs).toISOString(),
-      protocol: p.protocol,
-      freqHz: p.freqHz,
-      snrDb: p.snrDb,
-      cfoHz: p.cfoHz,
-      crcValid: p.crcValid,
-      source: p.sourceLabel,
-      summary: p.summary,
-      details: p.details,
-      payloadHex: p.payloadHex,
-    }));
+    const payload = filteredPackets.map((p) => {
+      const resolved = aliasLookup.resolve(p.sourceLabel, p.protocol);
+      return {
+        id: p.id,
+        timestamp: new Date(p.timestampMs).toISOString(),
+        protocol: p.protocol,
+        freqHz: p.freqHz,
+        snrDb: p.snrDb,
+        cfoHz: p.cfoHz,
+        crcValid: p.crcValid,
+        source: p.sourceLabel,
+        sourceAlias: resolved?.alias ?? null,
+        summary: p.summary,
+        details: p.details,
+        payloadHex: p.payloadHex,
+      };
+    });
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -250,6 +341,127 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
     a.download = `websdr-packets-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const openInlineAliasForPacket = (pkt: DecodedPacket) => {
+    const existing = aliasLookup.resolve(pkt.sourceLabel, pkt.protocol);
+    setSelectedId(pkt.id);
+    setInlineAliasName(existing?.alias ?? '');
+    setInlineAliasScope(existing?.protocol ?? pkt.protocol);
+    setInlineAliasColor(existing?.color ?? 'cyan');
+    setInlineAliasNotes(existing?.notes ?? '');
+    setInlineAliasOpen(true);
+  };
+
+  const handleSaveInlineAlias = (e: React.FormEvent, pkt: DecodedPacket) => {
+    e.preventDefault();
+    if (!onUpsertSourceAlias || !inlineAliasName.trim()) return;
+    const existing = aliasLookup.resolve(pkt.sourceLabel, pkt.protocol);
+    onUpsertSourceAlias({
+      id: existing && existing.protocol === inlineAliasScope ? existing.id : undefined,
+      sourceKey: pkt.sourceLabel,
+      protocol: inlineAliasScope,
+      alias: inlineAliasName.trim(),
+      notes: inlineAliasNotes.trim(),
+      color: inlineAliasColor,
+    });
+    setInlineAliasOpen(false);
+  };
+
+  const resetManagerForm = () => {
+    setMgrEditId(undefined);
+    setMgrSourceKey('');
+    setMgrAliasName('');
+    setMgrProtocol('all');
+    setMgrColor('cyan');
+    setMgrNotes('');
+  };
+
+  const handleSaveManagerAlias = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpsertSourceAlias || !mgrSourceKey.trim() || !mgrAliasName.trim()) return;
+    onUpsertSourceAlias({
+      id: mgrEditId,
+      sourceKey: mgrSourceKey.trim(),
+      protocol: mgrProtocol,
+      alias: mgrAliasName.trim(),
+      notes: mgrNotes.trim(),
+      color: mgrColor,
+    });
+    setMgrStatus({
+      kind: 'ok',
+      text: mgrEditId ? `Updated "${mgrAliasName.trim()}"` : `Saved "${mgrAliasName.trim()}"`,
+    });
+    resetManagerForm();
+  };
+
+  const handleExportAliasesJson = () => {
+    const json = serializeSourceAliases(sourceAliases);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `websdr-source-aliases-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportAliasesFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportSourceAliases) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const parsed = parseSourceAliasesImport(text);
+      if (!parsed.ok) {
+        setMgrStatus({ kind: 'err', text: parsed.error });
+        return;
+      }
+      const stats = onImportSourceAliases(parsed.aliases, 'merge');
+      setMgrStatus({
+        kind: 'ok',
+        text: `Imported ${parsed.aliases.length} alias${parsed.aliases.length === 1 ? '' : 'es'} (${stats.added} new, ${stats.updated} updated)`,
+      });
+    };
+    reader.onerror = () => setMgrStatus({ kind: 'err', text: 'Failed to read file' });
+    reader.readAsText(file);
+  };
+
+  const renderSourceCell = (pkt: DecodedPacket) => {
+    const resolved = aliasLookup.resolve(pkt.sourceLabel, pkt.protocol);
+    return (
+      <span className="source-cell-wrap">
+        {resolved ? (
+          <span
+            className={`source-alias-badge color-${resolved.color}`}
+            title={`Alias for ${pkt.sourceLabel}${resolved.notes ? ` · ${resolved.notes}` : ''}`}
+          >
+            {resolved.alias}
+          </span>
+        ) : (
+          <span>{pkt.sourceLabel}</span>
+        )}
+        {onUpsertSourceAlias && pkt.sourceLabel && (
+          <button
+            type="button"
+            className="source-alias-edit-btn"
+            title={
+              resolved
+                ? `Edit alias for ${pkt.sourceLabel}`
+                : `Alias / rename ${pkt.sourceLabel}`
+            }
+            aria-label={`Alias source ${pkt.sourceLabel}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              openInlineAliasForPacket(pkt);
+            }}
+          >
+            ✎
+          </button>
+        )}
+      </span>
+    );
   };
 
   const latestSavedBurst = burstLogs.find((b) => hasSavedBurst(b.burstId));
@@ -300,6 +512,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
         ? pkt.details['Message Text']
         : null;
     const extracted = matchesByPacketId.get(pkt.id) ?? [];
+    const resolvedAlias = aliasLookup.resolve(pkt.sourceLabel, pkt.protocol);
 
     return (
       <div className="packet-inspector">
@@ -345,6 +558,106 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
             )}
           </div>
         </div>
+        {onUpsertSourceAlias && pkt.sourceLabel && (
+          <div className="inspector-source-bar">
+            <div className="inspector-source-row">
+              <span className="inspector-extracted-label">Source</span>
+              {resolvedAlias ? (
+                <>
+                  <span className={`source-alias-badge color-${resolvedAlias.color}`}>
+                    {resolvedAlias.alias}
+                  </span>
+                  <span className="mono device-meta">({pkt.sourceLabel})</span>
+                </>
+              ) : (
+                <span className="mono">{pkt.sourceLabel}</span>
+              )}
+              <button
+                type="button"
+                className="btn-tiny"
+                style={{ marginLeft: 'auto' }}
+                onClick={() =>
+                  inlineAliasOpen ? setInlineAliasOpen(false) : openInlineAliasForPacket(pkt)
+                }
+              >
+                {inlineAliasOpen ? 'Cancel' : resolvedAlias ? 'Edit Alias' : '+ Alias Source'}
+              </button>
+            </div>
+            {resolvedAlias?.notes && !inlineAliasOpen && (
+              <div className="inspector-alias-notes">{resolvedAlias.notes}</div>
+            )}
+            {inlineAliasOpen && (
+              <form
+                className="alias-inline-form"
+                onSubmit={(e) => handleSaveInlineAlias(e, pkt)}
+              >
+                <div className="alias-form-row">
+                  <input
+                    type="text"
+                    className="alias-input"
+                    value={inlineAliasName}
+                    onChange={(e) => setInlineAliasName(e.target.value)}
+                    placeholder={`Friendly name for ${pkt.sourceLabel}…`}
+                    aria-label="Source alias name"
+                    autoFocus
+                  />
+                  <select
+                    className="alias-select"
+                    value={inlineAliasScope}
+                    onChange={(e) => setInlineAliasScope(e.target.value)}
+                    aria-label="Alias protocol scope"
+                  >
+                    <option value={pkt.protocol}>{formatProtocolLabel(pkt.protocol)} only</option>
+                    <option value="all">All protocols</option>
+                  </select>
+                </div>
+                <div className="alias-form-row">
+                  <input
+                    type="text"
+                    className="alias-input"
+                    value={inlineAliasNotes}
+                    onChange={(e) => setInlineAliasNotes(e.target.value)}
+                    placeholder="Optional notes…"
+                    aria-label="Source alias notes"
+                  />
+                  <div className="alias-color-row" role="group" aria-label="Badge color">
+                    {SOURCE_ALIAS_COLORS.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={`alias-color-dot ${inlineAliasColor === c.id ? 'active' : ''}`}
+                        style={{ background: c.swatch }}
+                        title={c.label}
+                        onClick={() => setInlineAliasColor(c.id)}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="alias-form-actions">
+                  <button
+                    type="submit"
+                    className="btn-tiny btn-play"
+                    disabled={!inlineAliasName.trim()}
+                  >
+                    Save Alias
+                  </button>
+                  {resolvedAlias && onDeleteSourceAlias && (
+                    <button
+                      type="button"
+                      className="btn-tiny btn-stop"
+                      onClick={() => {
+                        onDeleteSourceAlias(resolvedAlias.id);
+                        setInlineAliasOpen(false);
+                      }}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
+          </div>
+        )}
         {extracted.length > 0 && (
           <div className="inspector-extracted">
             <span className="inspector-extracted-label">Extracted</span>
@@ -428,6 +741,14 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
               title="View regex-extracted dates, times, coordinates, and postcodes/ZIPs across all packets"
             >
               Extracted ({extractedFeed.length})
+            </button>
+            <button
+              type="button"
+              className={`btn-tiny ${view === 'aliases' ? 'btn-play' : ''}`}
+              onClick={() => setView('aliases')}
+              title="Rename / alias known packet sources and import/export your alias list"
+            >
+              Aliases ({sourceAliases.length})
             </button>
             <button
               type="button"
@@ -631,7 +952,10 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                         <tr
                           key={pkt.id}
                           className={isSel ? 'selected' : ''}
-                          onClick={() => setSelectedId(isSel ? null : pkt.id)}
+                          onClick={() => {
+                            setInlineAliasOpen(false);
+                            setSelectedId(isSel ? null : pkt.id);
+                          }}
                         >
                           <td className="mono">{formatTime(pkt.timestampMs)}</td>
                           <td>
@@ -653,7 +977,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                               <span className="crc-pill bad">BAD</span>
                             )}
                           </td>
-                          <td className="mono">{pkt.sourceLabel}</td>
+                          <td className="mono">{renderSourceCell(pkt)}</td>
                           <td className="summary-cell">
                             {renderHighlightedText(pkt.summary, 'Summary')}
                           </td>
@@ -759,7 +1083,249 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                       </td>
                       <td className="mono">{match.normalized ?? '—'}</td>
                       <td className="device-meta">{match.sourceField}</td>
-                      <td className="mono">{packet.sourceLabel}</td>
+                      <td className="mono">{renderSourceCell(packet)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {view === 'aliases' && (
+          <div className="aliases-manager">
+            <form className="aliases-editor-bar" onSubmit={handleSaveManagerAlias}>
+              <input
+                type="text"
+                className="alias-input mono"
+                value={mgrSourceKey}
+                onChange={(e) => setMgrSourceKey(e.target.value)}
+                placeholder="Raw source"
+                aria-label="Raw source identifier"
+              />
+              <input
+                ref={mgrAliasInputRef}
+                type="text"
+                className="alias-input"
+                value={mgrAliasName}
+                onChange={(e) => setMgrAliasName(e.target.value)}
+                placeholder="Alias name"
+                aria-label="Human readable alias"
+              />
+              <select
+                className="alias-select"
+                value={mgrProtocol}
+                onChange={(e) => setMgrProtocol(e.target.value)}
+                aria-label="Protocol scope"
+              >
+                {SOURCE_ALIAS_PROTOCOLS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                className="alias-input"
+                value={mgrNotes}
+                onChange={(e) => setMgrNotes(e.target.value)}
+                placeholder="Notes (optional)"
+                aria-label="Alias notes"
+              />
+              <div className="alias-color-row" role="group" aria-label="Alias badge color">
+                {SOURCE_ALIAS_COLORS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`alias-color-dot ${mgrColor === c.id ? 'active' : ''}`}
+                    style={{ background: c.swatch }}
+                    title={c.label}
+                    onClick={() => setMgrColor(c.id)}
+                  />
+                ))}
+              </div>
+              <button
+                type="submit"
+                className="btn-tiny btn-play"
+                disabled={!mgrSourceKey.trim() || !mgrAliasName.trim() || !onUpsertSourceAlias}
+              >
+                {mgrEditId ? 'Update' : '+ Add Alias'}
+              </button>
+              {mgrEditId && (
+                <button type="button" className="btn-tiny" onClick={resetManagerForm}>
+                  Cancel
+                </button>
+              )}
+            </form>
+
+            {recentUnaliasedSources.length > 0 && (
+              <div className="aliases-quickpick-bar">
+                <span className="inspector-extracted-label">Seen Sources:</span>
+                {recentUnaliasedSources.map((s) => (
+                  <button
+                    key={`${s.protocol}-${s.sourceLabel}`}
+                    type="button"
+                    className="btn-chip"
+                    title={`Prefill raw source "${s.sourceLabel}" (${formatProtocolLabel(s.protocol)})`}
+                    onClick={() => {
+                      setMgrEditId(undefined);
+                      setMgrSourceKey(s.sourceLabel);
+                      setMgrProtocol(s.protocol);
+                      mgrAliasInputRef.current?.focus();
+                    }}
+                  >
+                    + {s.sourceLabel} ({s.count})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="aliases-toolbar">
+              <input
+                type="text"
+                className="packet-search-input"
+                value={mgrFilter}
+                onChange={(e) => setMgrFilter(e.target.value)}
+                placeholder="Filter saved aliases…"
+                aria-label="Filter saved aliases"
+              />
+              <div className="aliases-io-actions">
+                <input
+                  ref={aliasFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  style={{ display: 'none' }}
+                  onChange={handleImportAliasesFile}
+                />
+                {onImportSourceAliases && (
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={() => aliasFileInputRef.current?.click()}
+                    title="Import aliases JSON bundle or simple key/value map"
+                  >
+                    Import JSON
+                  </button>
+                )}
+                {sourceAliases.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={handleExportAliasesJson}
+                    title="Export your saved source aliases to JSON for backup or sharing"
+                  >
+                    Export JSON
+                  </button>
+                )}
+                {sourceAliases.length > 0 && onClearSourceAliases && (
+                  confirmClearAliases ? (
+                    <button
+                      type="button"
+                      className="btn-tiny btn-stop"
+                      onClick={() => {
+                        onClearSourceAliases();
+                        setConfirmClearAliases(false);
+                        setMgrStatus({ kind: 'ok', text: 'Cleared all source aliases' });
+                      }}
+                    >
+                      Confirm Clear?
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-tiny"
+                      onClick={() => setConfirmClearAliases(true)}
+                    >
+                      Clear All
+                    </button>
+                  )
+                )}
+              </div>
+              {mgrStatus && (
+                <span className={`aliases-status ${mgrStatus.kind}`}>{mgrStatus.text}</span>
+              )}
+            </div>
+
+            {filteredAliases.length === 0 ? (
+              <div className="packet-empty">
+                {sourceAliases.length === 0 ? (
+                  <>
+                    No saved source aliases yet. Click the <strong>✎</strong> icon beside any
+                    source in the Packets table, pick one from <strong>Seen Sources</strong> above,
+                    or import a JSON list. Saved automatically to your browser.
+                  </>
+                ) : (
+                  <>No saved aliases match &ldquo;{mgrFilter}&rdquo;.</>
+                )}
+              </div>
+            ) : (
+              <table className="packet-table">
+                <thead>
+                  <tr>
+                    <th>Alias</th>
+                    <th>Raw Source</th>
+                    <th>Protocol</th>
+                    <th>Notes</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredAliases.map((a) => (
+                    <tr key={a.id}>
+                      <td>
+                        <span className={`source-alias-badge color-${a.color}`}>{a.alias}</span>
+                      </td>
+                      <td className="mono">{a.sourceKey}</td>
+                      <td>
+                        <span className="device-meta mono">
+                          {a.protocol === 'all' ? 'ALL' : formatProtocolLabel(a.protocol)}
+                        </span>
+                      </td>
+                      <td className="summary-cell device-meta">{a.notes || '—'}</td>
+                      <td>
+                        <div className="alias-row-actions">
+                          {isFull && (
+                            <button
+                              type="button"
+                              className="btn-tiny"
+                              title="Filter packet stream to this source"
+                              onClick={() => {
+                                setUseRegex(false);
+                                setSearchQuery(a.sourceKey);
+                                setProtocolFilter(a.protocol === 'all' ? 'all' : a.protocol);
+                                setView('packets');
+                              }}
+                            >
+                              Filter
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn-tiny"
+                            onClick={() => {
+                              setMgrEditId(a.id);
+                              setMgrSourceKey(a.sourceKey);
+                              setMgrAliasName(a.alias);
+                              setMgrProtocol(a.protocol);
+                              setMgrColor(a.color);
+                              setMgrNotes(a.notes);
+                              mgrAliasInputRef.current?.focus();
+                            }}
+                          >
+                            Edit
+                          </button>
+                          {onDeleteSourceAlias && (
+                            <button
+                              type="button"
+                              className="btn-tiny btn-stop"
+                              aria-label={`Delete alias ${a.alias}`}
+                              onClick={() => onDeleteSourceAlias(a.id)}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
