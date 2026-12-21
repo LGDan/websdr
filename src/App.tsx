@@ -284,7 +284,20 @@ const MONITOR_STORAGE_KEY = 'websdr.monitor.v1';
 const RX_LOCATION_STORAGE_KEY = 'websdr.rxLocation.v1';
 const REGION_STORAGE_KEY = 'websdr.region.v1';
 const AUDIO_STORAGE_KEY = 'websdr.audio.v1';
+const RADAR_HEIGHT_STORAGE_KEY = 'websdr.radarHeightPx.v1';
 const MAX_SAVED_BURSTS = 12;
+
+function loadSavedRadarHeight(): number | null {
+  try {
+    const raw = localStorage.getItem(RADAR_HEIGHT_STORAGE_KEY);
+    if (!raw) return null;
+    const val = Number(raw);
+    if (Number.isFinite(val) && val >= 240 && val <= 1200) return Math.round(val);
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function loadSavedRegion(): RegionId {
   try {
@@ -421,7 +434,72 @@ export const App: React.FC = () => {
   const [highlightedLabelId, setHighlightedLabelId] = useState<string | null>(null);
   const [autoEditLabelId, setAutoEditLabelId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [radarHeightPx, setRadarHeightPx] = useState<number | null>(() => loadSavedRadarHeight());
+  const [radarResizing, setRadarResizing] = useState(false);
   const freqInputRef = useRef<HTMLInputElement | null>(null);
+  const radarWrapRef = useRef<HTMLDivElement | null>(null);
+  const radarResizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
+
+  useEffect(() => {
+    try {
+      if (radarHeightPx === null) {
+        localStorage.removeItem(RADAR_HEIGHT_STORAGE_KEY);
+      } else {
+        localStorage.setItem(RADAR_HEIGHT_STORAGE_KEY, String(radarHeightPx));
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [radarHeightPx]);
+
+  const clampRadarHeight = (rawPx: number): number => {
+    const maxHeight = Math.min(
+      1200,
+      Math.max(760, Math.round(window.innerHeight * 0.92), Math.round(window.innerWidth * 1.05)),
+    );
+    return Math.round(Math.max(240, Math.min(maxHeight, rawPx)));
+  };
+
+  const handleRadarResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType !== 'touch') return;
+    e.preventDefault();
+    const currentH =
+      radarWrapRef.current?.getBoundingClientRect().height ?? radarHeightPx ?? 420;
+    radarResizeRef.current = { startY: e.clientY, startHeight: currentH };
+    setRadarResizing(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture error
+    }
+  };
+
+  const handleRadarResizePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = radarResizeRef.current;
+    if (!drag) return;
+    setRadarHeightPx(clampRadarHeight(drag.startHeight + (e.clientY - drag.startY)));
+  };
+
+  const handleRadarResizePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!radarResizeRef.current) return;
+    radarResizeRef.current = null;
+    setRadarResizing(false);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  const handleRadarResizeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const base = radarWrapRef.current?.getBoundingClientRect().height ?? radarHeightPx ?? 420;
+      const step = e.shiftKey ? 64 : 24;
+      setRadarHeightPx(clampRadarHeight(base + (e.key === 'ArrowDown' ? step : -step)));
+    } else if (e.key === '0' || e.key === 'Enter') {
+      e.preventDefault();
+      setRadarHeightPx(null);
+    }
+  };
 
   // Protocol Decoder state (DAB + ADS-B 1090 + ACARS 131 + ISM 433 + LoRa 868)
   const [activeDecoder, setActiveDecoder] = useState<ActiveDecoderId>('dab');
@@ -4006,8 +4084,18 @@ export const App: React.FC = () => {
       />
 
       <main className="workspace-grid">
-        <section className="visual-column">
-          <div className="waterfall-flex-wrap">
+        <section
+          className={`visual-column ${consoleOpen ? 'has-console' : ''} ${viewMode === 'radar' ? 'is-radar-mode' : ''}`}
+          style={
+            viewMode === 'radar' && radarHeightPx !== null
+              ? ({ '--radar-height': `${radarHeightPx}px` } as React.CSSProperties)
+              : undefined
+          }
+        >
+          <div
+            ref={radarWrapRef}
+            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
+          >
             {viewMode === 'radar' ? (
               <AdsbRadarView
                 aircraft={adsbAircraft}
@@ -4060,6 +4148,28 @@ export const App: React.FC = () => {
               />
             )}
           </div>
+
+          {viewMode === 'radar' && (
+            <div
+              className={`radar-resize-handle ${radarResizing ? 'dragging' : ''}`}
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize radar height"
+              tabIndex={0}
+              title="Drag vertically to resize radar · Double-click to reset height"
+              onPointerDown={handleRadarResizePointerDown}
+              onPointerMove={handleRadarResizePointerMove}
+              onPointerUp={handleRadarResizePointerUp}
+              onPointerCancel={handleRadarResizePointerUp}
+              onDoubleClick={() => setRadarHeightPx(null)}
+              onKeyDown={handleRadarResizeKeyDown}
+            >
+              <span className="radar-resize-grip" aria-hidden="true" />
+              {radarResizing && radarHeightPx !== null && (
+                <span className="radar-resize-readout mono">{radarHeightPx} px</span>
+              )}
+            </div>
+          )}
 
           {consoleOpen && (
             <PacketConsole

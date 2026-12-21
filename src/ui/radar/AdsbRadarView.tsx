@@ -655,16 +655,23 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
       ctx.textBaseline = 'alphabetic';
     };
 
-    rafId = requestAnimationFrame(render);
-    const interval = setInterval(() => {
+    const scheduleRender = () => {
+      cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(render);
-    }, 500);
-    window.addEventListener('resize', render);
+    };
+
+    scheduleRender();
+    const interval = setInterval(scheduleRender, 500);
+    window.addEventListener('resize', scheduleRender);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleRender) : null;
+    resizeObserver?.observe(canvas);
 
     return () => {
       cancelAnimationFrame(rafId);
       clearInterval(interval);
-      window.removeEventListener('resize', render);
+      window.removeEventListener('resize', scheduleRender);
+      resizeObserver?.disconnect();
     };
   }, [
     aircraft,

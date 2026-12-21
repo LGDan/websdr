@@ -185,6 +185,76 @@ body,
   flex-direction: column;
 }
 
+@media (min-width: 901px) {
+  .visual-column.has-console .waterfall-flex-wrap.is-radar.has-custom-height {
+    flex: none;
+    height: clamp(240px, var(--radar-height), calc(100% - 130px));
+  }
+
+  .visual-column.has-console.is-radar-mode .packet-console {
+    flex: 1 1 140px;
+    height: auto;
+    min-height: 120px;
+  }
+}
+
+/* Vertical Resize Grab Handle under Radar View */
+.radar-resize-handle {
+  display: none;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  height: 14px;
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.visual-column.has-console .radar-resize-handle {
+  display: flex;
+}
+
+.radar-resize-handle:hover,
+.radar-resize-handle:focus-visible,
+.radar-resize-handle.dragging {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.55);
+  outline: none;
+}
+
+.radar-resize-grip {
+  width: 48px;
+  height: 4px;
+  border-radius: 999px;
+  background: #475569;
+  transition: background 0.14s ease, width 0.14s ease;
+}
+
+.radar-resize-handle:hover .radar-resize-grip,
+.radar-resize-handle:focus-visible .radar-resize-grip,
+.radar-resize-handle.dragging .radar-resize-grip {
+  width: 64px;
+  background: var(--accent);
+}
+
+.radar-resize-readout {
+  position: absolute;
+  right: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(7, 11, 19, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+  font-size: 10px;
+  pointer-events: none;
+}
+
 .controls-sidebar {
   display: flex;
   flex-direction: column;
@@ -4483,6 +4553,20 @@ input[type='number'] {
   .waterfall-flex-wrap {
     flex: none;
     height: clamp(290px, 48dvh, 460px);
+  }
+
+  .waterfall-flex-wrap.is-radar {
+    height: var(--radar-height, clamp(340px, 58dvh, 560px));
+  }
+
+  .radar-resize-handle {
+    display: flex;
+    height: 22px;
+  }
+
+  .visual-column.has-console.is-radar-mode .packet-console {
+    flex: none;
+    height: 230px;
   }
 
   .controls-sidebar {
