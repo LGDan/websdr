@@ -6,14 +6,19 @@ interface PacketTimelineProps {
   selectedId: string | null;
   onSelectPacket: (id: string | null) => void;
   resolveSourceName?: (pkt: DecodedPacket) => string;
+  windowIdx?: number;
+  onChangeWindowIdx?: (idx: number) => void;
+  hideWindowControls?: boolean;
 }
 
-const WINDOW_OPTIONS = [
+export const TIMELINE_WINDOW_OPTIONS = [
   { label: '1m', ms: 60_000, tickMs: 10_000, showSec: true },
   { label: '5m', ms: 5 * 60_000, tickMs: 60_000, showSec: false },
   { label: '15m', ms: 15 * 60_000, tickMs: 3 * 60_000, showSec: false },
   { label: '30m', ms: 30 * 60_000, tickMs: 5 * 60_000, showSec: false },
 ] as const;
+
+const WINDOW_OPTIONS = TIMELINE_WINDOW_OPTIONS;
 
 const PROTOCOL_COLORS: Record<string, string> = {
   adsb: '#c084fc',
@@ -59,10 +64,18 @@ export const PacketTimeline: React.FC<PacketTimelineProps> = ({
   selectedId,
   onSelectPacket,
   resolveSourceName,
+  windowIdx: controlledWindowIdx,
+  onChangeWindowIdx,
+  hideWindowControls = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderedTicksRef = useRef<RenderedTick[]>([]);
-  const [windowIdx, setWindowIdx] = useState<number>(1); // Default 5m
+  const [internalWindowIdx, setInternalWindowIdx] = useState<number>(1); // Default 5m
+  const windowIdx = controlledWindowIdx ?? internalWindowIdx;
+  const setWindowIdx = (idx: number) => {
+    if (onChangeWindowIdx) onChangeWindowIdx(idx);
+    else setInternalWindowIdx(idx);
+  };
   const [paused, setPaused] = useState<boolean>(false);
   const pausedAtRef = useRef<number>(Date.now());
   const [hoveredPkt, setHoveredPkt] = useState<{
@@ -390,18 +403,20 @@ export const PacketTimeline: React.FC<PacketTimelineProps> = ({
           </span>
         </div>
         <div className="packet-timeline-controls">
-          <div className="packet-timeline-windows" role="group" aria-label="Timeline window">
-            {WINDOW_OPTIONS.map((opt, idx) => (
-              <button
-                key={opt.label}
-                type="button"
-                className={`btn-chip ${windowIdx === idx ? 'active' : ''}`}
-                onClick={() => setWindowIdx(idx)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          {!hideWindowControls && (
+            <div className="packet-timeline-windows" role="group" aria-label="Timeline window">
+              {WINDOW_OPTIONS.map((opt, idx) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  className={`btn-chip ${windowIdx === idx ? 'active' : ''}`}
+                  onClick={() => setWindowIdx(idx)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             className={`btn-chip ${paused ? 'active' : ''}`}

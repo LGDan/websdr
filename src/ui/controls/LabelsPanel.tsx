@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import {
   exportLabelsJson,
   formatDefaultLabelName,
@@ -21,6 +22,7 @@ interface LabelsPanelProps {
   spanMinHz: number;
   spanMaxHz: number;
   autoEditLabelId: string | null;
+  isMobile?: boolean;
   onClearAutoEdit: () => void;
   onToggleShowOnFft: (show: boolean) => void;
   onToggleLabelMode: () => void;
@@ -79,6 +81,7 @@ export const LabelsPanel: React.FC<LabelsPanelProps> = ({
   spanMinHz,
   spanMaxHz,
   autoEditLabelId,
+  isMobile = false,
   onClearAutoEdit,
   onToggleShowOnFft,
   onToggleLabelMode,
@@ -114,6 +117,8 @@ export const LabelsPanel: React.FC<LabelsPanelProps> = ({
   const [editColor, setEditColor] = useState<LabelColor>('cyan');
 
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [mobileAddOpen, setMobileAddOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Follow live VFO frequency in the add form unless the user manually typed a custom frequency
@@ -135,9 +140,10 @@ export const LabelsPanel: React.FC<LabelsPanelProps> = ({
       setEditNotes(target.notes);
       setEditCategory(target.category);
       setEditColor(target.color);
+      if (isMobile) setMobileAddOpen(true);
     }
     onClearAutoEdit();
-  }, [autoEditLabelId, labels, onClearAutoEdit]);
+  }, [autoEditLabelId, labels, onClearAutoEdit, isMobile]);
 
   const isInSpan = (lbl: FrequencyLabel): boolean => {
     const halfBw = lbl.bandwidthHz ? lbl.bandwidthHz * 0.5 : 0;
@@ -272,18 +278,490 @@ export const LabelsPanel: React.FC<LabelsPanelProps> = ({
     }
   };
 
+  const activeLabelFilterCount =
+    (searchQuery.trim().length > 0 ? 1 : 0) +
+    (categoryFilter !== 'all' ? 1 : 0) +
+    (scope === 'inSpan' ? 1 : 0);
+
+  if (isMobile) {
+    const isEditingMobile = editingId !== null;
+    return (
+      <div className="m-sheet-list-shell">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,application/json"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void handleImportFile(file);
+            e.target.value = '';
+          }}
+        />
+
+        {/* Compact 1-line Labels Toolbar: Show on FFT switch + Tap-to-Place */}
+        <div className="m-lbl-top-strip">
+          <ToggleSwitch
+            checked={showLabelsOnFft}
+            onChange={onToggleShowOnFft}
+            label="Show on FFT"
+            variant="accent"
+          />
+          <button
+            type="button"
+            className={`m-lbl-pin-chip ${labelMode ? 'active' : ''}`}
+            onClick={onToggleLabelMode}
+          >
+            {labelMode ? '● Tap FFT…' : '+ Tap FFT'}
+          </button>
+          <span className="m-lbl-count mono">{labels.length}</span>
+        </div>
+
+        {activeLabelFilterCount > 0 && (
+          <div className="m-pkt-active-filters" style={{ padding: '0 0 6px' }}>
+            {scope === 'inSpan' && (
+              <button
+                type="button"
+                className="m-active-filter-chip"
+                onClick={() => setScope('all')}
+              >
+                In Span ({inSpanCount}) ×
+              </button>
+            )}
+            {categoryFilter !== 'all' && (
+              <button
+                type="button"
+                className="m-active-filter-chip"
+                onClick={() => setCategoryFilter('all')}
+              >
+                {getCategoryMeta(categoryFilter).label} ×
+              </button>
+            )}
+            {searchQuery.trim().length > 0 && (
+              <button
+                type="button"
+                className="m-active-filter-chip"
+                onClick={() => setSearchQuery('')}
+              >
+                &ldquo;{searchQuery.trim()}&rdquo; ×
+              </button>
+            )}
+          </div>
+        )}
+
+        {feedback && (
+          <div
+            className={`m-alias-status-banner ${feedback.kind === 'err' ? 'err' : ''}`}
+            style={{ margin: '0 0 8px' }}
+          >
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              className="m-error-close"
+              onClick={() => setFeedback(null)}
+              aria-label="Dismiss message"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {labels.length === 0 ? (
+          <div className="packet-empty">
+            No frequency labels yet. Tap <strong>+ Add Label</strong> below, or long-press anywhere
+            on the waterfall.
+          </div>
+        ) : filteredLabels.length === 0 ? (
+          <div className="packet-empty">No labels match the current filter.</div>
+        ) : (
+          <div className="m-compact-list">
+            {filteredLabels.map((lbl) => {
+              const pal = LABEL_COLOR_PALETTES[lbl.color];
+              const catMeta = getCategoryMeta(lbl.category);
+              const inSpan = isInSpan(lbl);
+              const subParts = [catMeta.label];
+              if (lbl.bandwidthHz) subParts.push(formatBwKhz(lbl.bandwidthHz));
+              if (lbl.notes) subParts.push(lbl.notes);
+              return (
+                <div
+                  key={lbl.id}
+                  className={`m-compact-row m-lbl-row ${!lbl.visible ? 'dimmed' : ''}`}
+                  style={{ borderLeftColor: pal.swatch }}
+                  onClick={() => onInspectFrequency(lbl.freqHz)}
+                  onMouseEnter={() => onHighlightLabel(lbl.id)}
+                  onMouseLeave={() => onHighlightLabel(null)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onInspectFrequency(lbl.freqHz);
+                    }
+                  }}
+                >
+                  <div
+                    className="m-lbl-vis-wrap"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={lbl.visible}
+                      onChange={(e) => onUpdateLabel(lbl.id, { visible: e.target.checked })}
+                      aria-label={`Show ${lbl.name} on FFT`}
+                    />
+                  </div>
+                  <div className="m-compact-row-main">
+                    <div className="m-compact-row-top">
+                      <span className="m-compact-name">{lbl.name}</span>
+                      {inSpan && <span className="m-lbl-inspan-dot" title="In current span" />}
+                      <span className="m-compact-freq mono">{formatFreqMhz(lbl.freqHz)}</span>
+                    </div>
+                    <div className="m-compact-sub">{subParts.join(' · ')}</div>
+                  </div>
+                  <div
+                    className="m-compact-actions"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      className="m-compact-ico-btn"
+                      aria-label={`Edit ${lbl.name}`}
+                      onClick={() => {
+                        startEdit(lbl);
+                        setMobileAddOpen(true);
+                      }}
+                    >
+                      ✎
+                    </button>
+                    <button
+                      type="button"
+                      className="m-compact-ico-btn danger"
+                      aria-label={`Delete ${lbl.name}`}
+                      onClick={() => onDeleteLabel(lbl.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Separate Floating Filter & Add Label Buttons */}
+        <div className="m-sheet-fab-row">
+          <button
+            type="button"
+            className={`m-alias-filter-fab ${activeLabelFilterCount > 0 ? 'has-active' : ''}`}
+            onClick={() => setMobileFilterOpen(true)}
+          >
+            <span>⚡ Filter</span>
+            {activeLabelFilterCount > 0 && (
+              <span className="m-pkt-filter-badge">{activeLabelFilterCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className="m-alias-add-fab"
+            onClick={() => {
+              setEditingId(null);
+              setFreqTouched(false);
+              setFreqMhzText((vfoFreqHz / 1_000_000).toFixed(4));
+              setName('');
+              setNotes('');
+              setBwKhzText('');
+              setMobileAddOpen(true);
+            }}
+          >
+            + Add Label
+          </button>
+        </div>
+
+        {/* Mobile Labels Filter & Bulk Tools Sheet */}
+        {mobileFilterOpen && (
+          <div
+            className="m-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Filter frequency labels"
+            onClick={() => setMobileFilterOpen(false)}
+          >
+            <div className="m-filter-sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="m-sheet-grabber-row">
+                <span className="m-sheet-grabber" />
+              </div>
+              <div className="m-modal-header">
+                <h2>Filter Labels</h2>
+                <div className="m-filter-head-actions">
+                  <button
+                    type="button"
+                    className="m-pill-done-btn"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setCategoryFilter('all');
+                      setScope('all');
+                    }}
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    className="m-pill-apply-btn"
+                    onClick={() => setMobileFilterOpen(false)}
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+
+              <input
+                type="text"
+                className="m-filter-search-input"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search name, MHz, notes…"
+                aria-label="Filter labels"
+              />
+
+              <div className="m-card-eyebrow">SPAN SCOPE</div>
+              <div className="m-seg-grid cols-3" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                <button
+                  type="button"
+                  className={`m-seg-pill ${scope === 'all' ? 'active' : ''}`}
+                  onClick={() => setScope('all')}
+                >
+                  All ({labels.length})
+                </button>
+                <button
+                  type="button"
+                  className={`m-seg-pill ${scope === 'inSpan' ? 'active' : ''}`}
+                  onClick={() => setScope('inSpan')}
+                >
+                  In Span ({inSpanCount})
+                </button>
+              </div>
+
+              <div className="m-card-eyebrow">CATEGORY</div>
+              <div className="m-region-grid">
+                <button
+                  type="button"
+                  className={`m-seg-pill ${categoryFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => setCategoryFilter('all')}
+                >
+                  All
+                </button>
+                {LABEL_CATEGORIES.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`m-seg-pill ${categoryFilter === c.id ? 'active' : ''}`}
+                    onClick={() => setCategoryFilter(c.id)}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="m-card-eyebrow" style={{ marginTop: 6 }}>
+                VISIBILITY &amp; BACKUP
+              </div>
+              <div className="m-alias-io-row">
+                {filteredLabels.length > 0 && (
+                  <button
+                    type="button"
+                    className="m-btn secondary"
+                    onClick={() =>
+                      onBulkSetVisible(
+                        filteredLabels.map((l) => l.id),
+                        !allFilteredVisible,
+                      )
+                    }
+                  >
+                    {allFilteredVisible ? 'Hide Shown' : 'Show All'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="m-btn secondary"
+                  onClick={() => {
+                    setMobileFilterOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  Import JSON
+                </button>
+                <button
+                  type="button"
+                  className="m-btn secondary"
+                  disabled={labels.length === 0}
+                  onClick={handleExport}
+                >
+                  Export JSON
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Add / Edit Label Sheet */}
+        {mobileAddOpen && (
+          <div
+            className="m-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={isEditingMobile ? 'Edit frequency label' : 'Add frequency label'}
+            onClick={() => {
+              setMobileAddOpen(false);
+              setEditingId(null);
+            }}
+          >
+            <form
+              className="m-filter-sheet"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (isEditingMobile && editingId) {
+                  commitEdit(editingId);
+                } else {
+                  handleAdd();
+                }
+                setMobileAddOpen(false);
+              }}
+            >
+              <div className="m-sheet-grabber-row">
+                <span className="m-sheet-grabber" />
+              </div>
+              <div className="m-modal-header">
+                <h2>{isEditingMobile ? 'Edit Label' : 'New Frequency Label'}</h2>
+                <button
+                  type="button"
+                  className="m-pill-done-btn"
+                  onClick={() => {
+                    setMobileAddOpen(false);
+                    setEditingId(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+
+              <div className="m-card-eyebrow">LABEL NAME</div>
+              <input
+                type="text"
+                className="m-filter-search-input"
+                maxLength={64}
+                value={isEditingMobile ? editName : name}
+                onChange={(e) => (isEditingMobile ? setEditName(e.target.value) : setName(e.target.value))}
+                placeholder="Label name"
+                autoFocus
+              />
+
+              <div className="m-lbl-form-pair">
+                <div>
+                  <div className="m-card-eyebrow" style={{ marginBottom: 6 }}>
+                    FREQ (MHz)
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    className="m-filter-search-input mono"
+                    value={isEditingMobile ? editFreqMhz : freqMhzText}
+                    onChange={(e) => {
+                      if (isEditingMobile) {
+                        setEditFreqMhz(e.target.value);
+                      } else {
+                        setFreqMhzText(e.target.value);
+                        setFreqTouched(true);
+                      }
+                    }}
+                  />
+                </div>
+                <div>
+                  <div className="m-card-eyebrow" style={{ marginBottom: 6 }}>
+                    BW (kHz, opt)
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    className="m-filter-search-input mono"
+                    placeholder={`${Math.round(vfoBandwidthHz / 1000)}`}
+                    value={isEditingMobile ? editBwKhz : bwKhzText}
+                    onChange={(e) =>
+                      isEditingMobile ? setEditBwKhz(e.target.value) : setBwKhzText(e.target.value)
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="m-card-eyebrow">CATEGORY</div>
+              <div className="m-region-grid">
+                {LABEL_CATEGORIES.map((c) => {
+                  const cur = isEditingMobile ? editCategory : category;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`m-seg-pill ${cur === c.id ? 'active' : ''}`}
+                      onClick={() =>
+                        isEditingMobile ? setEditCategory(c.id) : setCategory(c.id)
+                      }
+                    >
+                      {c.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="m-card-eyebrow">NOTES (OPTIONAL)</div>
+              <input
+                type="text"
+                className="m-filter-search-input"
+                maxLength={160}
+                value={isEditingMobile ? editNotes : notes}
+                onChange={(e) => (isEditingMobile ? setEditNotes(e.target.value) : setNotes(e.target.value))}
+                placeholder="Optional notes…"
+              />
+
+              <div className="m-card-eyebrow">COLOR</div>
+              <div className="m-alias-color-row">
+                {LABEL_COLOR_LIST.map((pal) => {
+                  const cur = isEditingMobile ? editColor : color;
+                  return (
+                    <button
+                      key={pal.id}
+                      type="button"
+                      className={`m-alias-color-swatch ${cur === pal.id ? 'active' : ''}`}
+                      style={{ background: pal.swatch }}
+                      aria-label={pal.label}
+                      onClick={() => (isEditingMobile ? setEditColor(pal.id) : setColor(pal.id))}
+                    />
+                  );
+                })}
+              </div>
+
+              <button type="submit" className="m-keypad-tune-cta" style={{ marginTop: 4 }}>
+                {isEditingMobile ? 'Save Label' : '+ Add Label'}
+              </button>
+            </form>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <section className="control-card fav-card">
       <div className="card-header">
         <h3>Frequency Labels</h3>
         <div className="header-actions">
-          <button
-            className={`btn-tiny ${showLabelsOnFft ? 'btn-play' : ''}`}
-            onClick={() => onToggleShowOnFft(!showLabelsOnFft)}
+          <ToggleSwitch
+            checked={showLabelsOnFft}
+            onChange={onToggleShowOnFft}
+            label="FFT"
+            variant="accent"
+            ariaLabel="Show frequency labels on FFT"
             title="Show or hide all user frequency labels on the FFT spectrum and waterfall"
-          >
-            {showLabelsOnFft ? 'FFT On' : 'FFT Off'}
-          </button>
+          />
           <button
             className="btn-tiny"
             onClick={handleExport}

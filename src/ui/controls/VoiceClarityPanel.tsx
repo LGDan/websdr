@@ -1,4 +1,5 @@
 import React from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import type { DenoiseEngine, RnnoiseStatus } from '../../types/sdr';
 
 interface VoiceClarityPanelProps {
@@ -86,14 +87,16 @@ export const VoiceClarityPanel: React.FC<VoiceClarityPanelProps> = ({
           >
             Voice Preset
           </button>
-          <button
-            className={`btn-tiny ${bypass ? 'btn-warn' : anyEnabled ? 'btn-play' : ''}`}
+          <ToggleSwitch
+            checked={bypass}
             disabled={!anyEnabled && !bypass}
-            onClick={onToggleBypass}
+            onChange={() => onToggleBypass()}
+            onLabel="Raw"
+            offLabel="Bypass"
+            variant="warn"
+            ariaLabel="A/B Bypass voice clarity processing"
             title="Instantly A/B compare processed audio vs raw unprocessed audio"
-          >
-            {bypass ? 'Bypassed (Raw)' : 'A/B Bypass'}
-          </button>
+          />
         </div>
       </div>
 

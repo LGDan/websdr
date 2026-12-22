@@ -36,6 +36,10 @@ interface AdsbRadarViewProps {
   geoError: string | null;
   adsbEnabled: boolean;
   isMobile?: boolean;
+  mobileListOpen?: boolean;
+  onChangeMobileListOpen?: (open: boolean) => void;
+  focusTarget?: { lat: number; lon: number; pingId?: string; nonce: number } | null;
+  onRangeChange?: (rangeNm: number) => void;
   onRequestGeolocation: () => void;
   onSetManualLocation: (pos: GeoPoint) => void;
   onQuickStartAdsb: () => void;
@@ -178,14 +182,36 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
   geoError,
   adsbEnabled,
   isMobile = false,
+  mobileListOpen: controlledListOpen,
+  onChangeMobileListOpen,
+  focusTarget = null,
+  onRangeChange,
   onRequestGeolocation,
   onSetManualLocation,
   onQuickStartAdsb,
 }) => {
-  const [mobileListOpen, setMobileListOpen] = useState(false);
+  const [internalListOpen, setInternalListOpen] = useState(false);
+  const mobileListOpen = controlledListOpen ?? internalListOpen;
+  const setMobileListOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(mobileListOpen) : next;
+    if (onChangeMobileListOpen) onChangeMobileListOpen(resolved);
+    else setInternalListOpen(resolved);
+  };
   const [mobileLayersOpen, setMobileLayersOpen] = useState(false);
+  const [showRings, setShowRings] = useState(true);
+  const [panOffsetCss, setPanOffsetCss] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
   const radarTouchRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const radarPinchRef = useRef<{ startDist: number; startRangeIdx: number } | null>(null);
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startPanX: number;
+    startPanY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const blipsRef = useRef<ScreenBlip[]>([]);
   const airportsScreenRef = useRef<ScreenAirport[]>([]);
@@ -206,6 +232,50 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
   const [latInput, setLatInput] = useState('');
   const [lonInput, setLonInput] = useState('');
 
+  useEffect(() => {
+    onRangeChange?.(rangeNm);
+  }, [rangeNm, onRangeChange]);
+
+  // Smoothly pan & select when jumping from Packet Inspector ("Open on Map →")
+  useEffect(() => {
+    if (!focusTarget || !rxPos) return;
+    if (focusTarget.pingId) {
+      setSelectedPingId(focusTarget.pingId);
+      setSelectedIcao(null);
+    }
+    const canvas = canvasRef.current;
+    const rect = canvas?.getBoundingClientRect();
+    const minSide = rect ? Math.max(180, Math.min(rect.width, rect.height)) : 360;
+    const { rangeNm: dist, bearingDeg } = computeRangeBearingNm(
+      rxPos.lat,
+      rxPos.lon,
+      focusTarget.lat,
+      focusTarget.lon,
+    );
+    // Pick a comfortable zoom range if target is far away
+    let nextRange = rangeNm;
+    if (dist > rangeNm * 1.4) {
+      const fit = RANGE_OPTIONS_NM.find((r) => r >= dist * 0.85) ?? 500;
+      nextRange = fit;
+      setRangeNm(fit);
+    }
+    const radiusCss = minSide * 0.44;
+    const brgRad = (bearingDeg * Math.PI) / 180;
+    const dxCss = (dist / nextRange) * radiusCss * Math.sin(brgRad);
+    const dyCss = -(dist / nextRange) * radiusCss * Math.cos(brgRad);
+    setPanOffsetCss({ x: -dxCss, y: -dyCss });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTarget?.nonce]);
+
+  const updateRangeKeepPan = (nextRangeNm: number) => {
+    setRangeNm((prev) => {
+      if (prev === nextRangeNm) return prev;
+      const ratio = prev / nextRangeNm;
+      setPanOffsetCss((p) => ({ x: p.x * ratio, y: p.y * ratio }));
+      return nextRangeNm;
+    });
+  };
+
   // Lazily load local offline OurAirports & Natural Earth datasets when Radar mounts
   useEffect(() => {
     let alive = true;
@@ -220,21 +290,24 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
     };
   }, []);
 
+  // Approximate pan offset in NM (quantized so panning doesn't thrash memoized geo lookups)
+  const panBucketsNm = Math.ceil(Math.hypot(panOffsetCss.x, panOffsetCss.y) / 140) * rangeNm;
+  const openMapQueryNm = Math.min(1800, Math.ceil(rangeNm * 2.4 + panBucketsNm));
+
   const nearbyAirports = useMemo(() => {
     if (!showAirports || !rxPos || allAirports.length === 0) return [];
-    // Show medium + large up to 150 nm; at 250 nm show large airports only to keep scope crisp
-    return findNearbyAirports(allAirports, rxPos, rangeNm, rangeNm <= 150);
-  }, [showAirports, rxPos, allAirports, rangeNm]);
+    return findNearbyAirports(allAirports, rxPos, openMapQueryNm, rangeNm <= 150);
+  }, [showAirports, rxPos, allAirports, openMapQueryNm, rangeNm]);
 
   const visibleGeo = useMemo(() => {
     if (!showBorders || !rxPos || !worldGeo) return null;
-    const bounds = computeGeoBounds(rxPos, rangeNm);
+    const bounds = computeGeoBounds(rxPos, openMapQueryNm);
     return {
       bounds,
       coastlines: filterVisiblePolylines(worldGeo.coastlines, bounds),
       borders: filterVisiblePolylines(worldGeo.borders, bounds),
     };
-  }, [showBorders, rxPos, worldGeo, rangeNm]);
+  }, [showBorders, rxPos, worldGeo, openMapQueryNm]);
 
   // Auto-request browser geolocation once when Radar opens and no receiver position is set yet
   const autoRequestedRef = useRef(false);
@@ -279,30 +352,27 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      const cx = w * 0.5;
-      const cy = h * 0.5;
-      const margin = Math.round(34 * dpr);
-      const radius = Math.max(40 * dpr, Math.min(cx, cy) - margin);
+      const cx = w * 0.5 + panOffsetCss.x * dpr;
+      const cy = h * 0.5 + panOffsetCss.y * dpr;
+      const radius = Math.max(90 * dpr, Math.min(w, h) * 0.44);
+      const pxPerNm = radius / rangeNm;
+      const maxCornerDistPx = Math.max(
+        Math.hypot(cx, cy),
+        Math.hypot(w - cx, cy),
+        Math.hypot(cx, h - cy),
+        Math.hypot(w - cx, h - cy),
+      );
+      const maxVisibleNm = maxCornerDistPx / Math.max(1e-6, pxPerNm);
 
-      // 1. Deep slate background + circular scope glow
-      ctx.fillStyle = '#040811';
+      // 1. Full-bleed dark tactical map backdrop (NO circular clip hole!)
+      const mapBg = ctx.createLinearGradient(0, 0, 0, h);
+      mapBg.addColorStop(0, '#061120');
+      mapBg.addColorStop(0.5, '#071526');
+      mapBg.addColorStop(1, '#040b16');
+      ctx.fillStyle = mapBg;
       ctx.fillRect(0, 0, w, h);
 
-      const scopeGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-      scopeGrad.addColorStop(0, '#0c1829');
-      scopeGrad.addColorStop(0.7, '#08111e');
-      scopeGrad.addColorStop(1, '#050b15');
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.fillStyle = scopeGrad;
-      ctx.fill();
-
-      // 2. Azimuth spokes (every 30 deg) & clipped scope layers
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.clip();
-
+      // Subtle map coordinate graticule spanning the full viewport
       const project = rxPos
         ? (lat: number, lon: number) => {
             const { rangeNm: dist, bearingDeg } = computeRangeBearingNm(
@@ -322,7 +392,53 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
           }
         : null;
 
-      // 2a. Coastlines & Country Land Borders (Natural Earth 1:50m)
+      if (project && rxPos) {
+        const gridStepDeg =
+          rangeNm <= 25 ? 0.5 : rangeNm <= 100 ? 1 : rangeNm <= 250 ? 2 : 5;
+        const latSpanDeg = Math.min(75, (maxVisibleNm / 60) * 1.15);
+        const cosLat = Math.max(0.2, Math.cos((rxPos.lat * Math.PI) / 180));
+        const lonSpanDeg = Math.min(170, latSpanDeg / cosLat);
+        const latStart = Math.floor((rxPos.lat - latSpanDeg) / gridStepDeg) * gridStepDeg;
+        const latEnd = Math.ceil((rxPos.lat + latSpanDeg) / gridStepDeg) * gridStepDeg;
+        const lonStart = Math.floor((rxPos.lon - lonSpanDeg) / gridStepDeg) * gridStepDeg;
+        const lonEnd = Math.ceil((rxPos.lon + lonSpanDeg) / gridStepDeg) * gridStepDeg;
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.06)';
+        ctx.lineWidth = Math.max(0.8, 0.9 * dpr);
+        for (let lat = latStart; lat <= latEnd; lat += gridStepDeg) {
+          if (lat < -85 || lat > 85) continue;
+          ctx.beginPath();
+          let first = true;
+          for (let lon = lonStart; lon <= lonEnd; lon += Math.max(gridStepDeg, 1)) {
+            const p = project(lat, lon);
+            if (first) {
+              ctx.moveTo(p.x, p.y);
+              first = false;
+            } else {
+              ctx.lineTo(p.x, p.y);
+            }
+          }
+          ctx.stroke();
+        }
+        for (let lon = lonStart; lon <= lonEnd; lon += gridStepDeg) {
+          ctx.beginPath();
+          let first = true;
+          for (let lat = Math.max(-85, latStart); lat <= Math.min(85, latEnd); lat += Math.max(gridStepDeg, 1)) {
+            const p = project(lat, lon);
+            if (first) {
+              ctx.moveTo(p.x, p.y);
+              first = false;
+            } else {
+              ctx.lineTo(p.x, p.y);
+            }
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 2a. Coastlines & Country Land Borders (Natural Earth 1:50m) across full viewport
       if (project && visibleGeo) {
         const { minLat, maxLat, minLon, maxLon } = visibleGeo.bounds;
 
@@ -379,8 +495,8 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         ctx.lineCap = 'round';
 
         if (visibleGeo.coastlines.length > 0) {
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
-          ctx.lineWidth = Math.max(1, 1.15 * dpr);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.36)';
+          ctx.lineWidth = Math.max(1.1, 1.25 * dpr);
           ctx.setLineDash([]);
           strokeGeoPolylines(visibleGeo.coastlines);
         }
@@ -396,48 +512,39 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         ctx.restore();
       }
 
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.10)';
-      ctx.lineWidth = Math.max(1, 0.8 * dpr);
-      for (let deg = 0; deg < 360; deg += 30) {
-        const rad = ((deg - 90) * Math.PI) / 180;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + Math.cos(rad) * radius, cy + Math.sin(rad) * radius);
-        ctx.stroke();
-      }
+      // 3. Optional Subtle Concentric Range Rings Centered on RX (Open Map Overlay)
+      if (showRings) {
+        const ringStepNm = rangeNm / 4;
+        const maxRings = Math.min(12, Math.max(4, Math.ceil(maxVisibleNm / ringStepNm)));
+        ctx.save();
+        ctx.font = `${Math.round(9.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textAlign = 'center';
+        ctx.setLineDash([4 * dpr, 5 * dpr]);
+        for (let r = 1; r <= maxRings; r++) {
+          const rr = (radius * r) / 4;
+          ctx.beginPath();
+          ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+          ctx.strokeStyle =
+            r === 4 ? 'rgba(56, 189, 248, 0.24)' : 'rgba(56, 189, 248, 0.13)';
+          ctx.lineWidth = Math.max(0.9, (r === 4 ? 1.15 : 0.9) * dpr);
+          ctx.stroke();
 
-      // 3. Concentric range rings (4 rings)
-      const numRings = 4;
-      ctx.font = `${Math.round(10 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      ctx.textAlign = 'center';
-      for (let r = 1; r <= numRings; r++) {
-        const rr = (radius * r) / numRings;
-        ctx.beginPath();
-        ctx.arc(cx, cy, rr, 0, Math.PI * 2);
-        if (r < numRings) {
-          ctx.setLineDash([4 * dpr, 5 * dpr]);
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.19)';
-          ctx.lineWidth = Math.max(1, 0.9 * dpr);
-        } else {
-          ctx.setLineDash([]);
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
-          ctx.lineWidth = Math.max(1.2, 1.4 * dpr);
+          const ringDistNm = ringStepNm * r;
+          const label =
+            unit === 'nm'
+              ? `${Number.isInteger(ringDistNm) ? ringDistNm : ringDistNm.toFixed(1)} nm`
+              : `${Math.round(ringDistNm * NM_TO_KM)} km`;
+
+          const lx = cx + rr * Math.sin((38 * Math.PI) / 180);
+          const ly = cy - rr * Math.cos((38 * Math.PI) / 180);
+          if (lx > 14 * dpr && lx < w - 14 * dpr && ly > 18 * dpr && ly < h - 14 * dpr) {
+            ctx.fillStyle = 'rgba(125, 211, 252, 0.56)';
+            ctx.fillText(label, lx, ly - 3 * dpr);
+          }
         }
-        ctx.stroke();
-
-        // Inline range label near top-right of each ring
-        const ringDistNm = (rangeNm * r) / numRings;
-        const label =
-          unit === 'nm'
-            ? `${Number.isInteger(ringDistNm) ? ringDistNm : ringDistNm.toFixed(1)} nm`
-            : `${Math.round(ringDistNm * NM_TO_KM)} km`;
-
-        const lx = cx + rr * Math.sin((38 * Math.PI) / 180);
-        const ly = cy - rr * Math.cos((38 * Math.PI) / 180);
-        ctx.fillStyle = 'rgba(125, 211, 252, 0.65)';
-        ctx.fillText(label, lx, ly - 3 * dpr);
+        ctx.setLineDash([]);
+        ctx.restore();
       }
-      ctx.setLineDash([]);
 
       // 4. Receiver Center Reticle (RX)
       const ret = 7 * dpr;
@@ -468,6 +575,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
           const brgRad = (ap.bearingDeg * Math.PI) / 180;
           const ax = cx + normR * radius * Math.sin(brgRad);
           const ay = cy - normR * radius * Math.cos(brgRad);
+          if (ax < -30 * dpr || ax > w + 30 * dpr || ay < -30 * dpr || ay > h + 30 * dpr) continue;
 
           screenAirports.push({ airport: ap, x: ax / dpr, y: ay / dpr });
 
@@ -593,7 +701,9 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         for (const ac of aircraft) {
           if (ac.lat === null || ac.lon === null) continue;
           const pt = project(ac.lat, ac.lon);
-          if (pt.rangeNm > rangeNm * 1.03) continue;
+          if (pt.x < -50 * dpr || pt.x > w + 50 * dpr || pt.y < -50 * dpr || pt.y > h + 50 * dpr) {
+            continue;
+          }
 
           screenBlips.push({
             ac,
@@ -726,7 +836,9 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         for (let i = packetPings.length - 1; i >= 0; i--) {
           const ping = packetPings[i];
           const p = project(ping.lat, ping.lon);
-          if (p.rangeNm > rangeNm) continue;
+          if (p.x < -40 * dpr || p.x > w + 40 * dpr || p.y < -40 * dpr || p.y > h + 40 * dpr) {
+            continue;
+          }
 
           const entry: ScreenPacketPing = {
             ping,
@@ -801,57 +913,6 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         }
       }
       pingsScreenRef.current = screenPings;
-
-      ctx.restore(); // remove scope clip before drawing outer bezel, compass rose, and speech bubbles
-
-      // 6. Outer Bezel Ring + Compass Rose Ticks & Degree Labels
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
-      ctx.lineWidth = Math.max(1.2, 1.5 * dpr);
-      ctx.stroke();
-
-      ctx.font = `600 ${Math.round(10 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-
-      for (let deg = 0; deg < 360; deg += 5) {
-        const rad = ((deg - 90) * Math.PI) / 180;
-        const isMajor = deg % 30 === 0;
-        const isMid = deg % 10 === 0;
-        const tickLen = (isMajor ? 9 : isMid ? 5.5 : 3) * dpr;
-
-        ctx.strokeStyle = isMajor
-          ? 'rgba(125, 211, 252, 0.8)'
-          : isMid
-            ? 'rgba(125, 211, 252, 0.4)'
-            : 'rgba(125, 211, 252, 0.2)';
-        ctx.lineWidth = isMajor ? Math.max(1.2, 1.3 * dpr) : Math.max(0.8, 0.9 * dpr);
-        ctx.beginPath();
-        ctx.moveTo(cx + Math.cos(rad) * radius, cy + Math.sin(rad) * radius);
-        ctx.lineTo(
-          cx + Math.cos(rad) * (radius + tickLen),
-          cy + Math.sin(rad) * (radius + tickLen),
-        );
-        ctx.stroke();
-
-        if (isMajor) {
-          const labelR = radius + 20 * dpr;
-          const label =
-            deg === 0
-              ? 'N'
-              : deg === 90
-                ? 'E'
-                : deg === 180
-                  ? 'S'
-                  : deg === 270
-                    ? 'W'
-                    : deg.toString().padStart(3, '0');
-          ctx.fillStyle = deg % 90 === 0 ? '#38bdf8' : 'rgba(148, 163, 184, 0.78)';
-          ctx.fillText(label, cx + Math.cos(rad) * labelR, cy + Math.sin(rad) * labelR);
-        }
-      }
-      ctx.textBaseline = 'alphabetic';
 
       // 7. Speech Bubble / Callout Overlays for Packet Coordinate Pings (fade over 30s, or on hover/select)
       for (const entry of screenPings) {
@@ -1022,6 +1083,8 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
     nearbyAirports,
     hoveredAirport,
     visibleGeo,
+    showRings,
+    panOffsetCss,
   ]);
 
   const findNearestBlip = (clientX: number, clientY: number): ScreenBlip | null => {
@@ -1079,6 +1142,10 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
   };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
     const hitPing = findNearestPing(e.clientX, e.clientY);
     if (hitPing) {
       setSelectedPingId((prev) => (prev === hitPing.ping.id ? null : hitPing.ping.id));
@@ -1115,7 +1182,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
       e.deltaY > 0
         ? Math.min(RANGE_OPTIONS_NM.length - 1, safeIdx + 1)
         : Math.max(0, safeIdx - 1);
-    setRangeNm(RANGE_OPTIONS_NM[nextIdx]);
+    updateRangeKeepPan(RANGE_OPTIONS_NM[nextIdx]);
   };
 
   const openManualCoords = () => {
@@ -1135,46 +1202,107 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
   };
 
   const stepRangeIndex = (delta: number) => {
-    setRangeNm((cur) => {
-      const idx = RANGE_OPTIONS_NM.indexOf(cur as (typeof RANGE_OPTIONS_NM)[number]);
-      const safeIdx = idx >= 0 ? idx : 2;
-      const nextIdx = Math.max(0, Math.min(RANGE_OPTIONS_NM.length - 1, safeIdx + delta));
-      return RANGE_OPTIONS_NM[nextIdx];
-    });
+    const idx = RANGE_OPTIONS_NM.indexOf(rangeNm as (typeof RANGE_OPTIONS_NM)[number]);
+    const safeIdx = idx >= 0 ? idx : 2;
+    const nextIdx = Math.max(0, Math.min(RANGE_OPTIONS_NM.length - 1, safeIdx + delta));
+    updateRangeKeepPan(RANGE_OPTIONS_NM[nextIdx]);
+  };
+
+  const handleRecenterMap = () => {
+    const wasPanned = Math.hypot(panOffsetCss.x, panOffsetCss.y) > 4;
+    setPanOffsetCss({ x: 0, y: 0 });
+    if (!rxPos || !wasPanned) {
+      onRequestGeolocation();
+    }
   };
 
   const handleRadarPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType !== 'touch') return;
-    radarTouchRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (radarTouchRef.current.size === 2) {
-      const pts = Array.from(radarTouchRef.current.values());
-      const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
-      const curIdx = RANGE_OPTIONS_NM.indexOf(rangeNm as (typeof RANGE_OPTIONS_NM)[number]);
-      radarPinchRef.current = { startDist: dist, startRangeIdx: curIdx >= 0 ? curIdx : 2 };
+    if (e.pointerType === 'touch') {
+      radarTouchRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (radarTouchRef.current.size === 2) {
+        panDragRef.current = null;
+        setIsPanning(false);
+        const pts = Array.from(radarTouchRef.current.values());
+        const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const curIdx = RANGE_OPTIONS_NM.indexOf(rangeNm as (typeof RANGE_OPTIONS_NM)[number]);
+        radarPinchRef.current = { startDist: dist, startRangeIdx: curIdx >= 0 ? curIdx : 2 };
+        return;
+      }
+      if (radarTouchRef.current.size === 1) {
+        panDragRef.current = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          startPanX: panOffsetCss.x,
+          startPanY: panOffsetCss.y,
+          moved: false,
+        };
+      }
+      return;
+    }
+
+    if (e.button === 0) {
+      panDragRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startPanX: panOffsetCss.x,
+        startPanY: panOffsetCss.y,
+        moved: false,
+      };
+      e.currentTarget.setPointerCapture(e.pointerId);
     }
   };
 
   const handleRadarPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType !== 'touch' || !radarTouchRef.current.has(e.pointerId)) return;
-    radarTouchRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (radarPinchRef.current && radarTouchRef.current.size >= 2) {
-      const pts = Array.from(radarTouchRef.current.values());
-      const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
-      const ratio = dist / radarPinchRef.current.startDist;
-      const stepOffset = Math.round(-Math.log2(ratio) * 1.6);
-      const nextIdx = Math.max(
-        0,
-        Math.min(RANGE_OPTIONS_NM.length - 1, radarPinchRef.current.startRangeIdx + stepOffset),
-      );
-      setRangeNm(RANGE_OPTIONS_NM[nextIdx]);
+    if (e.pointerType === 'touch' && radarTouchRef.current.has(e.pointerId)) {
+      radarTouchRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (radarPinchRef.current && radarTouchRef.current.size >= 2) {
+        const pts = Array.from(radarTouchRef.current.values());
+        const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const ratio = dist / radarPinchRef.current.startDist;
+        const stepOffset = Math.round(-Math.log2(ratio) * 1.6);
+        const nextIdx = Math.max(
+          0,
+          Math.min(RANGE_OPTIONS_NM.length - 1, radarPinchRef.current.startRangeIdx + stepOffset),
+        );
+        updateRangeKeepPan(RANGE_OPTIONS_NM[nextIdx]);
+        suppressNextClickRef.current = true;
+        return;
+      }
+    }
+
+    const drag = panDragRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) > 6) {
+        drag.moved = true;
+        setIsPanning(true);
+      }
+      if (drag.moved) {
+        setPanOffsetCss({ x: drag.startPanX + dx, y: drag.startPanY + dy });
+      }
     }
   };
 
   const handleRadarPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType !== 'touch') return;
-    radarTouchRef.current.delete(e.pointerId);
-    if (radarTouchRef.current.size < 2) {
-      radarPinchRef.current = null;
+    if (e.pointerType === 'touch') {
+      radarTouchRef.current.delete(e.pointerId);
+      if (radarTouchRef.current.size < 2) {
+        radarPinchRef.current = null;
+      }
+    }
+    const drag = panDragRef.current;
+    if (drag && drag.pointerId === e.pointerId) {
+      if (drag.moved) {
+        suppressNextClickRef.current = true;
+      }
+      panDragRef.current = null;
+      setIsPanning(false);
+    }
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
     }
   };
 
@@ -1182,6 +1310,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
     () => (selectedPingId ? packetPings.find((p) => p.id === selectedPingId) ?? null : null),
     [packetPings, selectedPingId],
   );
+  const isPanned = Math.hypot(panOffsetCss.x, panOffsetCss.y) > 8;
 
   return (
     <div className={`radar-viewport ${isMobile ? 'is-mobile' : ''}`} onWheel={handleWheel}>
@@ -1189,7 +1318,11 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
         ref={canvasRef}
         className="fill-canvas"
         style={{
-          cursor: hoveredIcao || hoveredAirport || hoveredPingId ? 'pointer' : 'crosshair',
+          cursor: isPanning
+            ? 'grabbing'
+            : hoveredIcao || hoveredAirport || hoveredPingId
+              ? 'pointer'
+              : 'grab',
           touchAction: 'none',
         }}
         onClick={handleCanvasClick}
@@ -1207,39 +1340,14 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
 
       {isMobile ? (
         <>
-          {/* Mobile Screen 04: Floating Top Radar HUD Pill */}
-          <div className="m-radar-top-hud">
-            <div className="m-radar-hud-left">
-              <span className={`m-status-dot ${adsbEnabled ? 'usb' : 'idle'}`} />
-              <strong className="m-radar-count">{aircraft.length} Aircraft</strong>
-              <span className="m-radar-range mono">
-                · {unit === 'nm' ? `${rangeNm} NM` : `${Math.round(rangeNm * NM_TO_KM)} km`}
-              </span>
-            </div>
-            <div className="m-radar-hud-actions">
-              {!adsbEnabled && (
-                <button type="button" className="m-radar-cta-pill" onClick={onQuickStartAdsb}>
-                  1090 MHz
-                </button>
-              )}
-              <button
-                type="button"
-                className={`m-radar-list-pill ${mobileListOpen ? 'active' : ''}`}
-                onClick={() => setMobileListOpen((o) => !o)}
-              >
-                List ({aircraft.length})
-              </button>
-            </div>
-          </div>
-
-          {/* Right-Thumb Floating Zoom & GPS Control Pill */}
+          {/* Right-Thumb Floating Zoom, Recenter & Layers Control Pill */}
           <div className="m-radar-right-rail">
             <button
               type="button"
               className="m-radar-rail-btn"
               onClick={() => stepRangeIndex(-1)}
               disabled={rangeNm === RANGE_OPTIONS_NM[0]}
-              aria-label="Zoom in radar"
+              aria-label="Zoom in map"
             >
               +
             </button>
@@ -1249,17 +1357,17 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
               className="m-radar-rail-btn"
               onClick={() => stepRangeIndex(1)}
               disabled={rangeNm === RANGE_OPTIONS_NM[RANGE_OPTIONS_NM.length - 1]}
-              aria-label="Zoom out radar"
+              aria-label="Zoom out map"
             >
               −
             </button>
             <span className="m-radar-rail-sep" />
             <button
               type="button"
-              className={`m-radar-rail-btn accent ${geoStatus === 'locating' ? 'busy' : ''}`}
-              onClick={onRequestGeolocation}
-              aria-label="Locate receiver with GPS"
-              title="Center on GPS location"
+              className={`m-radar-rail-btn accent ${geoStatus === 'locating' ? 'busy' : ''} ${isPanned ? 'recenter-highlight' : ''}`}
+              onClick={handleRecenterMap}
+              aria-label={isPanned ? 'Recenter on receiver' : 'Locate receiver with GPS'}
+              title={isPanned ? 'Snap back to receiver' : 'Center on GPS location'}
             >
               ⌖
             </button>
@@ -1270,13 +1378,30 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
               onClick={() => setMobileLayersOpen((o) => !o)}
               aria-label="Map layers and receiver coordinates"
             >
-              ☰
+              ⊞
             </button>
           </div>
+
+          {!adsbEnabled && !selectedAc && !selectedPing && !mobileListOpen && (
+            <button
+              type="button"
+              className="m-radar-floating-1090"
+              onClick={onQuickStartAdsb}
+            >
+              ✈ Start 1090 MHz ADS-B
+            </button>
+          )}
 
           {mobileLayersOpen && (
             <div className="m-radar-layers-pop">
               <div className="m-radar-layers-row">
+                <button
+                  type="button"
+                  className={`m-seg-pill ${showRings ? 'active' : ''}`}
+                  onClick={() => setShowRings((s) => !s)}
+                >
+                  Rings
+                </button>
                 <button
                   type="button"
                   className={`m-seg-pill ${showAirports ? 'active' : ''}`}
@@ -1520,7 +1645,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
             <button
               key={r}
               className={`btn-tiny ${rangeNm === r ? 'btn-play' : ''}`}
-              onClick={() => setRangeNm(r)}
+              onClick={() => updateRangeKeepPan(r)}
             >
               {unit === 'nm' ? r : Math.round(r * NM_TO_KM)}
             </button>
@@ -1530,6 +1655,13 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
             onClick={() => setUnit((u) => (u === 'nm' ? 'km' : 'nm'))}
           >
             {unit.toUpperCase()}
+          </button>
+          <button
+            className={`btn-tiny ${showRings ? 'btn-play' : ''}`}
+            onClick={() => setShowRings((s) => !s)}
+            title="Show or hide concentric range rings centered on your receiver"
+          >
+            Rings
           </button>
           <button
             className={`btn-tiny ${showAirports ? 'btn-play' : ''}`}
@@ -1545,6 +1677,15 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
           >
             Borders
           </button>
+          {isPanned && (
+            <button
+              className="btn-tiny btn-play"
+              onClick={() => setPanOffsetCss({ x: 0, y: 0 })}
+              title="Recenter map on receiver location"
+            >
+              ⌖ Center RX
+            </button>
+          )}
         </div>
       </div>
 
@@ -1680,7 +1821,7 @@ export const AdsbRadarView: React.FC<AdsbRadarViewProps> = ({
               aircraft{showAirports ? ` · ${nearbyAirports.length} airports` : ''}
               {packetPings.length > 0 ? ` · ${packetPings.length} pkt coords` : ''}
             </span>
-            <span className="device-meta">Click blip to inspect · Scroll: Range</span>
+            <span className="device-meta">Drag: Pan · Scroll: Range · Click blip to inspect</span>
           </>
         )}
       </div>

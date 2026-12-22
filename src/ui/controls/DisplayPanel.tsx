@@ -7,6 +7,8 @@ import {
 
 interface DisplayPanelProps {
   display: DisplayConfig;
+  showAstroOnMobile?: boolean;
+  onToggleShowAstroOnMobile?: (enabled: boolean) => void;
   onUpdateDisplay: (partial: Partial<DisplayConfig>) => void;
   onAutoRangeContrast: () => void;
   onClearWaterfall: () => void;
@@ -22,6 +24,8 @@ const COLORMAPS: readonly { id: ColormapName; label: string }[] = [
 
 export const DisplayPanel: React.FC<DisplayPanelProps> = ({
   display,
+  showAstroOnMobile = false,
+  onToggleShowAstroOnMobile,
   onUpdateDisplay,
   onAutoRangeContrast,
   onClearWaterfall,
@@ -204,6 +208,20 @@ export const DisplayPanel: React.FC<DisplayPanelProps> = ({
           />
           <span>RFI</span>
         </label>
+
+        {onToggleShowAstroOnMobile && (
+          <label
+            className="checkbox-label"
+            title="Show the Radio Astronomy (HI 21 cm) tab in the mobile bottom dock"
+          >
+            <input
+              type="checkbox"
+              checked={showAstroOnMobile}
+              onChange={(e) => onToggleShowAstroOnMobile(e.target.checked)}
+            />
+            <span>Show Astro on mobile</span>
+          </label>
+        )}
       </div>
 
       <div className="toggle-row">

@@ -1,4 +1,5 @@
 import React from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import type { TetraDecoderConfig, TetraLiveState } from '../../decoders/types';
 
 interface TetraPanelProps {
@@ -48,12 +49,13 @@ export const TetraPanel: React.FC<TetraPanelProps> = ({
               Reset
             </button>
           )}
-          <button
-            className={`btn-tiny ${config.enabled ? 'btn-play' : ''}`}
-            onClick={() => onUpdateConfig({ enabled: !config.enabled })}
-          >
-            {config.enabled ? 'Listening' : 'Enable'}
-          </button>
+          <ToggleSwitch
+            checked={config.enabled}
+            onChange={(enabled) => onUpdateConfig({ enabled })}
+            onLabel="Listening"
+            offLabel="Off"
+            ariaLabel="Enable TETRA decoder"
+          />
         </div>
       </div>
 

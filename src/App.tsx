@@ -134,7 +134,7 @@ import { FrequencyPanel } from './ui/controls/FrequencyPanel';
 import { GainPanel } from './ui/controls/GainPanel';
 import { LabelsPanel } from './ui/controls/LabelsPanel';
 import { MonitorPanel } from './ui/controls/MonitorPanel';
-import { PacketConsole } from './ui/controls/PacketConsole';
+import { PacketConsole, type PacketConsoleSubView } from './ui/controls/PacketConsole';
 import { RdsPanel } from './ui/controls/RdsPanel';
 import { ShortcutsModal } from './ui/controls/ShortcutsModal';
 import { SignalDetectivePanel } from './ui/controls/SignalDetectivePanel';
@@ -477,6 +477,38 @@ export const App: React.FC = () => {
   const [mobileSheetDetent, setMobileSheetDetent] = useState<MobileSheetDetent>('closed');
   const [mobileFreqModalOpen, setMobileFreqModalOpen] = useState(false);
   const [mobileDeviceSheetOpen, setMobileDeviceSheetOpen] = useState(false);
+  const [mobileRadarListOpen, setMobileRadarListOpen] = useState(false);
+  const [radarRangeNm, setRadarRangeNm] = useState(50);
+  const [radarFocusTarget, setRadarFocusTarget] = useState<{
+    lat: number;
+    lon: number;
+    pingId?: string;
+    nonce: number;
+  } | null>(null);
+  const [packetSubView, setPacketSubView] = useState<PacketConsoleSubView>('packets');
+  const [packetExtractedCount, setPacketExtractedCount] = useState(0);
+  const [showAstroOnMobile, setShowAstroOnMobile] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('websdr.showAstroOnMobile.v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleToggleShowAstroOnMobile = useCallback((enabled: boolean) => {
+    setShowAstroOnMobile(enabled);
+    try {
+      localStorage.setItem('websdr.showAstroOnMobile.v1', String(enabled));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isMobile && !showAstroOnMobile && viewMode === 'astronomy') {
+      setViewMode('spectrum');
+    }
+  }, [isMobile, showAstroOnMobile, viewMode]);
   const [sourceAliases, setSourceAliases] = useState<SourceAlias[]>(() => loadSourceAliases());
   const [postalCoordsDb, setPostalCoordsDb] = useState<PostalCoordsDb | null>(null);
   const [radarHeightPx, setRadarHeightPx] = useState<number | null>(() => loadSavedRadarHeight());
@@ -4541,6 +4573,36 @@ export const App: React.FC = () => {
     return pings;
   }, [decodedPackets, sourceAliases, postalCoordsDb]);
 
+  const handleFocusPacketOnRadar = (pkt?: DecodedPacket) => {
+    setViewMode('radar');
+    setMobileSheetDetent('closed');
+    setMobileRadarListOpen(false);
+    if (!pkt) return;
+    const coord = extractPacketCoordinate(pkt);
+    if (coord) {
+      setRadarFocusTarget({ lat: coord.lat, lon: coord.lon, pingId: pkt.id, nonce: Date.now() });
+      return;
+    }
+    const postal = extractPacketPostalCode(pkt);
+    if (postal) {
+      const resolveAndFocus = (db: PostalCoordsDb | null) => {
+        if (!db) return;
+        const hit = lookupPostalCoord(db, postal.kind, postal.normalized);
+        if (hit) {
+          setRadarFocusTarget({ lat: hit.lat, lon: hit.lon, pingId: pkt.id, nonce: Date.now() });
+        }
+      };
+      if (postalCoordsDb) {
+        resolveAndFocus(postalCoordsDb);
+      } else {
+        void loadPostalCoords().then((db) => {
+          setPostalCoordsDb(db);
+          resolveAndFocus(db);
+        });
+      }
+    }
+  };
+
   const activeMainView =
     viewMode === 'radar' ? (
       <AdsbRadarView
@@ -4551,6 +4613,10 @@ export const App: React.FC = () => {
         geoError={geoError}
         adsbEnabled={adsbConfig.enabled}
         isMobile={isMobile}
+        mobileListOpen={mobileRadarListOpen}
+        onChangeMobileListOpen={setMobileRadarListOpen}
+        focusTarget={radarFocusTarget}
+        onRangeChange={setRadarRangeNm}
         onRequestGeolocation={handleRequestGeolocation}
         onSetManualLocation={handleSetManualLocation}
         onQuickStartAdsb={() => void handleTuneAdsb1090()}
@@ -4560,10 +4626,10 @@ export const App: React.FC = () => {
         {...sharedPacketConsoleProps}
         variant="full"
         isMobile={isMobile}
-        onFocusRadar={() => {
-          setViewMode('radar');
-          setMobileSheetDetent('closed');
-        }}
+        activeSubView={isMobile ? packetSubView : undefined}
+        onChangeSubView={isMobile ? setPacketSubView : undefined}
+        onExtractedCountChange={setPacketExtractedCount}
+        onFocusRadar={handleFocusPacketOnRadar}
         onDockBottom={
           isMobile
             ? undefined
@@ -4695,6 +4761,7 @@ export const App: React.FC = () => {
                 radio={radio}
                 monitorChannelCount={monitorChannels.length}
                 monitorConfig={monitorConfig}
+                isMobile={isMobile}
                 onSaveCurrent={handleSaveFavourite}
                 onRecallFavourite={(fav) => void handleRecallFavourite(fav)}
                 onRenameFavourite={handleRenameFavourite}
@@ -4714,6 +4781,7 @@ export const App: React.FC = () => {
                 spanMinHz={radio.centerFreqHz - radio.sampleRateHz * 0.5}
                 spanMaxHz={radio.centerFreqHz + radio.sampleRateHz * 0.5}
                 autoEditLabelId={autoEditLabelId}
+                isMobile={isMobile}
                 onClearAutoEdit={() => setAutoEditLabelId(null)}
                 onToggleShowOnFft={(show) => handleUpdateDisplay({ showLabels: show })}
                 onToggleLabelMode={() => {
@@ -4808,6 +4876,8 @@ export const App: React.FC = () => {
                 />
                 <DisplayPanel
                   display={display}
+                  showAstroOnMobile={showAstroOnMobile}
+                  onToggleShowAstroOnMobile={handleToggleShowAstroOnMobile}
                   onUpdateDisplay={handleUpdateDisplay}
                   onAutoRangeContrast={handleAutoRangeContrast}
                   onClearWaterfall={() => setClearSignal((n) => n + 1)}
@@ -5056,6 +5126,7 @@ export const App: React.FC = () => {
         className={`app-shell mobile-pwa view-${viewMode} sheet-${mobileSheetDetent}`}
       >
         <MobileTopBar
+          viewMode={viewMode}
           deviceInfo={deviceInfo}
           isConnecting={isConnecting}
           sampleRateHz={radio.sampleRateHz}
@@ -5064,6 +5135,20 @@ export const App: React.FC = () => {
           iqRecording={iqRecording}
           iqRecordElapsedSec={iqRecordElapsedSec}
           errorMessage={errorMessage}
+          aircraftCount={adsbAircraft.length}
+          radarRangeNm={radarRangeNm}
+          radarListOpen={mobileRadarListOpen}
+          onToggleRadarList={() => setMobileRadarListOpen((o) => !o)}
+          packetSubView={packetSubView}
+          packetCounts={{
+            packets: decodedPackets.length,
+            extracted: packetExtractedCount,
+            aliases: sourceAliases.length,
+            aircraft: adsbAircraft.length,
+            bursts: burstsDetected,
+          }}
+          onSelectPacketSubView={setPacketSubView}
+          onClearPackets={handleClearAllPackets}
           onOpenDeviceSheet={() => setMobileDeviceSheetOpen(true)}
           onToggleIqRecord={handleToggleIqRecord}
           onDismissError={() => setErrorMessage(null)}
@@ -5121,6 +5206,7 @@ export const App: React.FC = () => {
           aircraftCount={adsbAircraft.length}
           packetCount={decodedPackets.length}
           astroScanning={astroScanRecording}
+          showAstro={showAstroOnMobile}
           controlsActiveDot={anyDecoderEnabled || monitorLive || tunerState.toneEnabled}
           onSelectView={(mode) => {
             setViewMode(mode);
@@ -5165,6 +5251,8 @@ export const App: React.FC = () => {
           biasTee={radio.biasTee}
           iqRecording={iqRecording}
           iqRecordElapsedSec={iqRecordElapsedSec}
+          showAstroOnMobile={showAstroOnMobile}
+          onToggleShowAstroOnMobile={handleToggleShowAstroOnMobile}
           onClose={() => setMobileDeviceSheetOpen(false)}
           onConnectWebUsb={() => {
             void handleConnectWebUsb();

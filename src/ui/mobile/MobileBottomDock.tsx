@@ -7,6 +7,7 @@ interface MobileBottomDockProps {
   aircraftCount: number;
   packetCount: number;
   astroScanning: boolean;
+  showAstro?: boolean;
   controlsActiveDot: boolean;
   onSelectView: (mode: MainViewMode) => void;
   onToggleControls: () => void;
@@ -18,13 +19,14 @@ export const MobileBottomDock: React.FC<MobileBottomDockProps> = ({
   aircraftCount,
   packetCount,
   astroScanning,
+  showAstro = false,
   controlsActiveDot,
   onSelectView,
   onToggleControls,
 }) => {
   return (
     <nav className="m-bottom-dock-wrap" aria-label="Primary navigation">
-      <div className="m-bottom-dock">
+      <div className={`m-bottom-dock ${showAstro ? 'cols-5' : 'cols-4'}`}>
         <button
           type="button"
           className={`m-dock-btn ${viewMode === 'spectrum' && !controlsOpen ? 'active' : ''}`}
@@ -79,20 +81,22 @@ export const MobileBottomDock: React.FC<MobileBottomDockProps> = ({
           )}
         </button>
 
-        <button
-          type="button"
-          className={`m-dock-btn ${viewMode === 'astronomy' && !controlsOpen ? 'active' : ''}`}
-          onClick={() => onSelectView('astronomy')}
-          aria-current={viewMode === 'astronomy' ? 'page' : undefined}
-        >
-          <span className="m-dock-icon" aria-hidden="true">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z" />
-            </svg>
-          </span>
-          <span className="m-dock-label">Astro</span>
-          {astroScanning && <span className="m-dock-dot live" />}
-        </button>
+        {showAstro && (
+          <button
+            type="button"
+            className={`m-dock-btn ${viewMode === 'astronomy' && !controlsOpen ? 'active' : ''}`}
+            onClick={() => onSelectView('astronomy')}
+            aria-current={viewMode === 'astronomy' ? 'page' : undefined}
+          >
+            <span className="m-dock-icon" aria-hidden="true">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z" />
+              </svg>
+            </span>
+            <span className="m-dock-label">Astro</span>
+            {astroScanning && <span className="m-dock-dot live" />}
+          </button>
+        )}
 
         <button
           type="button"

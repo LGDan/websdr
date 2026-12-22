@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import type { LrptCompositeMode } from '../../decoders/lrpt/lrptMsuMr';
 import type { LrptDecoderConfig, LrptLiveState } from '../../decoders/types';
 
@@ -123,12 +124,13 @@ export const LrptPanel: React.FC<LrptPanelProps> = ({
               Reset
             </button>
           )}
-          <button
-            className={`btn-tiny ${config.enabled ? 'btn-play' : ''}`}
-            onClick={() => onUpdateConfig({ enabled: !config.enabled })}
-          >
-            {config.enabled ? 'Listening' : 'Enable'}
-          </button>
+          <ToggleSwitch
+            checked={config.enabled}
+            onChange={(enabled) => onUpdateConfig({ enabled })}
+            onLabel="Listening"
+            offLabel="Off"
+            ariaLabel="Enable Meteor LRPT decoder"
+          />
         </div>
       </div>
 

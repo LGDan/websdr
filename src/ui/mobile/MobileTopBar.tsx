@@ -1,8 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { RegionId } from '../../data/regionProfiles';
 import type { DeviceInfo, DspTelemetry } from '../../types/sdr';
+import type { MainViewMode } from '../controls/DeviceBar';
+import type { PacketConsoleSubView } from '../controls/PacketConsole';
 
 interface MobileTopBarProps {
+  viewMode: MainViewMode;
   deviceInfo: DeviceInfo | null;
   isConnecting: boolean;
   sampleRateHz: number;
@@ -11,10 +14,34 @@ interface MobileTopBarProps {
   iqRecording: boolean;
   iqRecordElapsedSec: number;
   errorMessage: string | null;
+  // Contextual Radar props
+  aircraftCount?: number;
+  radarRangeNm?: number;
+  radarListOpen?: boolean;
+  onToggleRadarList?: () => void;
+  // Contextual Packets props
+  packetSubView?: PacketConsoleSubView;
+  packetCounts?: {
+    packets: number;
+    extracted: number;
+    aliases: number;
+    aircraft: number;
+    bursts: number;
+  };
+  onSelectPacketSubView?: (view: PacketConsoleSubView) => void;
+  onClearPackets?: () => void;
   onOpenDeviceSheet: () => void;
   onToggleIqRecord: () => void;
   onDismissError?: () => void;
 }
+
+const PACKET_VIEW_META: Array<{ id: PacketConsoleSubView; icon: string; label: string; short: string }> = [
+  { id: 'packets', icon: '▤', label: 'Packets Stream', short: 'Packets' },
+  { id: 'extracted', icon: '✦', label: 'Extracted Matches', short: 'Extracted' },
+  { id: 'aliases', icon: '🏷', label: 'Source Aliases', short: 'Aliases' },
+  { id: 'aircraft', icon: '✈', label: 'Tracked Aircraft', short: 'Aircraft' },
+  { id: 'bursts', icon: '⚡', label: 'IQ Bursts Log', short: 'Bursts' },
+];
 
 function formatElapsed(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -23,6 +50,7 @@ function formatElapsed(sec: number): string {
 }
 
 export const MobileTopBar: React.FC<MobileTopBarProps> = ({
+  viewMode,
   deviceInfo,
   isConnecting,
   sampleRateHz,
@@ -31,10 +59,20 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   iqRecording,
   iqRecordElapsedSec,
   errorMessage,
+  aircraftCount = 0,
+  radarRangeNm = 50,
+  radarListOpen = false,
+  onToggleRadarList,
+  packetSubView = 'packets',
+  packetCounts = { packets: 0, extracted: 0, aliases: 0, aircraft: 0, bursts: 0 },
+  onSelectPacketSubView,
+  onClearPackets,
   onOpenDeviceSheet,
   onToggleIqRecord,
   onDismissError,
 }) => {
+  const [packetMenuOpen, setPacketMenuOpen] = useState(false);
+
   const isLiveUsb = deviceInfo?.source === 'webusb';
   const isSim = deviceInfo?.source === 'synthetic';
   const msps =
@@ -42,49 +80,98 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
       ? telemetry.samplesPerSecond / 1_000_000
       : sampleRateHz / 1_000_000;
 
+  const compactStatus = viewMode === 'radar' || viewMode === 'packets';
+  const currentPktMeta =
+    PACKET_VIEW_META.find((m) => m.id === packetSubView) ?? PACKET_VIEW_META[0];
+  const currentPktCount = packetCounts[packetSubView];
+
   return (
     <header className="m-topbar-wrap">
       <div className="m-topbar-pill">
         <button
           type="button"
-          className={`m-status-chip ${isLiveUsb ? 'usb' : isSim ? 'sim' : 'idle'}`}
+          className={`m-status-chip ${compactStatus ? 'compact' : ''} ${isLiveUsb ? 'usb' : isSim ? 'sim' : 'idle'}`}
           onClick={onOpenDeviceSheet}
           aria-label="Open receiver and hardware settings"
         >
           <span className={`m-status-dot ${isLiveUsb ? 'usb' : isSim ? 'sim' : 'idle'}`} />
           <span className="m-status-label">
             {isConnecting
-              ? 'Linking…'
+              ? '…'
               : isLiveUsb
-                ? 'USB LIVE'
+                ? compactStatus
+                  ? 'USB'
+                  : 'USB LIVE'
                 : isSim
                   ? 'SIM'
-                  : 'Connect'}
+                  : compactStatus
+                    ? 'SDR'
+                    : 'Connect'}
           </span>
         </button>
 
-        <button
-          type="button"
-          className="m-topbar-meta mono"
-          onClick={onOpenDeviceSheet}
-          title="Sample rate & region"
-        >
-          <span>{msps.toFixed(2)} MSPS</span>
-          <span className="m-meta-sep">·</span>
-          <span>{regionId === 'global' ? 'GLB' : regionId.toUpperCase()}</span>
-        </button>
-
-        <div className="m-topbar-actions">
+        {viewMode === 'radar' ? (
+          <div className="m-topbar-context">
+            <strong className="m-topbar-ctx-title">{aircraftCount} Aircraft</strong>
+            <span className="m-topbar-ctx-sub mono">· {radarRangeNm} NM</span>
+          </div>
+        ) : viewMode === 'packets' ? (
           <button
             type="button"
-            className={`m-rec-pill ${iqRecording ? 'recording' : ''}`}
-            disabled={!deviceInfo}
-            onClick={onToggleIqRecord}
-            aria-label={iqRecording ? 'Stop IQ recording' : 'Record IQ WAV'}
+            className={`m-topbar-subview-pill ${packetMenuOpen ? 'open' : ''}`}
+            onClick={() => setPacketMenuOpen((o) => !o)}
+            aria-expanded={packetMenuOpen}
+            aria-haspopup="menu"
           >
-            <span className="m-rec-dot" />
-            <span>{iqRecording ? formatElapsed(iqRecordElapsedSec) : 'REC'}</span>
+            <span>
+              {currentPktMeta.short}
+              {currentPktCount > 0 ? ` (${currentPktCount})` : ''}
+            </span>
+            <span className="m-caret">{packetMenuOpen ? '▴' : '▾'}</span>
           </button>
+        ) : (
+          <button
+            type="button"
+            className="m-topbar-meta mono"
+            onClick={onOpenDeviceSheet}
+            title="Sample rate & region"
+          >
+            <span>{msps.toFixed(2)} MSPS</span>
+            <span className="m-meta-sep">·</span>
+            <span>{regionId === 'global' ? 'GLB' : regionId.toUpperCase()}</span>
+          </button>
+        )}
+
+        <div className="m-topbar-actions">
+          {viewMode === 'radar' && onToggleRadarList ? (
+            <button
+              type="button"
+              className={`m-topbar-action-pill ${radarListOpen ? 'active' : ''}`}
+              onClick={onToggleRadarList}
+            >
+              List {radarListOpen ? '▴' : '▾'}
+            </button>
+          ) : viewMode === 'packets' && onClearPackets ? (
+            <button
+              type="button"
+              className="m-topbar-action-pill"
+              onClick={onClearPackets}
+              disabled={packetCounts.packets === 0 && packetCounts.bursts === 0}
+            >
+              Clear
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`m-rec-pill ${iqRecording ? 'recording' : ''}`}
+              disabled={!deviceInfo}
+              onClick={onToggleIqRecord}
+              aria-label={iqRecording ? 'Stop IQ recording' : 'Record IQ WAV'}
+            >
+              <span className="m-rec-dot" />
+              <span>{iqRecording ? formatElapsed(iqRecordElapsedSec) : 'REC'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -100,6 +187,41 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Integrated Sub-View Dropdown Popover for Packets View */}
+      {viewMode === 'packets' && packetMenuOpen && (
+        <>
+          <div
+            className="m-popover-dismiss"
+            onClick={() => setPacketMenuOpen(false)}
+          />
+          <div className="m-subview-dropdown" role="menu" aria-label="Packet Console views">
+            {PACKET_VIEW_META.map((item) => {
+              const active = packetSubView === item.id;
+              const count = packetCounts[item.id];
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  className={`m-subview-item ${active ? 'active' : ''}`}
+                  onClick={() => {
+                    onSelectPacketSubView?.(item.id);
+                    setPacketMenuOpen(false);
+                  }}
+                >
+                  <span className="m-subview-left">
+                    <span className="m-subview-ico">{active ? '✓' : item.icon}</span>
+                    <span>{item.label}</span>
+                  </span>
+                  <span className="m-subview-count mono">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
 
       {errorMessage && (
         <div className="m-topbar-error" role="alert">

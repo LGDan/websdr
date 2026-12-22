@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import type { SstvStatusSnapshot } from '../../decoders/sstv/sstvDecoder';
 import { SSTV_MODE_LIST, type SstvModeId } from '../../decoders/sstv/sstvModes';
 import type { SstvDecoderConfig } from '../../decoders/types';
@@ -111,12 +112,13 @@ export const SstvPanel: React.FC<SstvPanelProps> = ({
               Clear
             </button>
           )}
-          <button
-            className={`btn-tiny ${config.enabled ? 'btn-play' : ''}`}
-            onClick={() => onUpdateConfig({ enabled: !config.enabled })}
-          >
-            {config.enabled ? 'Listening' : 'Enable'}
-          </button>
+          <ToggleSwitch
+            checked={config.enabled}
+            onChange={(enabled) => onUpdateConfig({ enabled })}
+            onLabel="Listening"
+            offLabel="Off"
+            ariaLabel="Enable SSTV decoder"
+          />
         </div>
       </div>
 

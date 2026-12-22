@@ -13,6 +13,7 @@ interface FavouritesPanelProps {
   radio: RadioConfig;
   monitorChannelCount: number;
   monitorConfig: MonitorConfig;
+  isMobile?: boolean;
   onSaveCurrent: (name: string, includeMonitor: boolean) => void;
   onRecallFavourite: (fav: FavouritePreset) => void;
   onRenameFavourite: (id: string, newName: string) => void;
@@ -56,6 +57,7 @@ export const FavouritesPanel: React.FC<FavouritesPanelProps> = ({
   radio,
   monitorChannelCount,
   monitorConfig,
+  isMobile = false,
   onSaveCurrent,
   onRecallFavourite,
   onRenameFavourite,
@@ -66,9 +68,12 @@ export const FavouritesPanel: React.FC<FavouritesPanelProps> = ({
   const [newName, setNewName] = useState('');
   const [includeMonitor, setIncludeMonitor] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [modeFilter, setModeFilter] = useState<string>('all');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [mobileAddOpen, setMobileAddOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -92,8 +97,9 @@ export const FavouritesPanel: React.FC<FavouritesPanelProps> = ({
 
   const filteredFavourites = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return favourites;
     return favourites.filter((fav) => {
+      if (modeFilter !== 'all' && fav.mode !== modeFilter) return false;
+      if (!q) return true;
       const mhz = formatFreqMhz(fav.tunedFreqHz);
       return (
         fav.name.toLowerCase().includes(q) ||
@@ -101,7 +107,10 @@ export const FavouritesPanel: React.FC<FavouritesPanelProps> = ({
         mhz.includes(q)
       );
     });
-  }, [favourites, searchQuery]);
+  }, [favourites, searchQuery, modeFilter]);
+
+  const activeFavFilterCount =
+    (searchQuery.trim().length > 0 ? 1 : 0) + (modeFilter !== 'all' ? 1 : 0);
 
   const handleSave = () => {
     onSaveCurrent(newName, includeMonitor);
@@ -175,6 +184,333 @@ export const FavouritesPanel: React.FC<FavouritesPanelProps> = ({
   };
 
   const tunedFreqHz = radio.centerFreqHz + radio.vfoOffsetHz;
+
+  if (isMobile) {
+    const editingFav = editingId ? favourites.find((f) => f.id === editingId) ?? null : null;
+    return (
+      <div className="m-sheet-list-shell">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,application/json"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void handleImportFile(file);
+            e.target.value = '';
+          }}
+        />
+
+        {activeFavFilterCount > 0 && (
+          <div className="m-pkt-active-filters" style={{ padding: '0 0 6px' }}>
+            {modeFilter !== 'all' && (
+              <button
+                type="button"
+                className="m-active-filter-chip"
+                onClick={() => setModeFilter('all')}
+              >
+                {modeFilter} ×
+              </button>
+            )}
+            {searchQuery.trim().length > 0 && (
+              <button
+                type="button"
+                className="m-active-filter-chip"
+                onClick={() => setSearchQuery('')}
+              >
+                &ldquo;{searchQuery.trim()}&rdquo; ×
+              </button>
+            )}
+          </div>
+        )}
+
+        {feedback && (
+          <div className={`m-alias-status-banner ${feedback.kind === 'err' ? 'err' : ''}`} style={{ margin: '0 0 8px' }}>
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              className="m-error-close"
+              onClick={() => setFeedback(null)}
+              aria-label="Dismiss message"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {favourites.length === 0 ? (
+          <div className="packet-empty">
+            No saved favourites yet. Tap <strong>+ Save Current</strong> below to bookmark your
+            current frequency, mode, bandwidth, squelch &amp; monitor setup.
+          </div>
+        ) : filteredFavourites.length === 0 ? (
+          <div className="packet-empty">No favourites match the current filter.</div>
+        ) : (
+          <div className="m-compact-list">
+            {filteredFavourites.map((fav) => {
+              const isActive = fav.id === activeFavouriteId;
+              const noiseLabel = summarizeNoise(fav.noise);
+              const metaParts = [formatBandwidth(fav.bandwidthHz)];
+              if (fav.squelch.enabled) metaParts.push(`SQ ${fav.squelch.thresholdDb}dB`);
+              if (noiseLabel) metaParts.push(noiseLabel);
+              if (fav.monitor) metaParts.push(`Mon ${fav.monitor.channels.length}ch`);
+              return (
+                <div
+                  key={fav.id}
+                  className={`m-compact-row m-fav-row ${isActive ? 'active' : ''}`}
+                  onClick={() => onRecallFavourite(fav)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onRecallFavourite(fav);
+                    }
+                  }}
+                >
+                  <div className="m-compact-row-main">
+                    <div className="m-compact-row-top">
+                      <span className="m-compact-name">{fav.name}</span>
+                      <span className="m-compact-pill">{fav.mode}</span>
+                      <span className="m-compact-freq mono">
+                        {formatFreqMhz(fav.tunedFreqHz)}
+                      </span>
+                    </div>
+                    <div className="m-compact-sub mono">{metaParts.join(' · ')}</div>
+                  </div>
+                  <div
+                    className="m-compact-actions"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      className="m-compact-ico-btn"
+                      aria-label={`Edit ${fav.name}`}
+                      onClick={() => {
+                        setEditingId(fav.id);
+                        setEditingName(fav.name);
+                        setMobileAddOpen(true);
+                      }}
+                    >
+                      ✎
+                    </button>
+                    <button
+                      type="button"
+                      className="m-compact-ico-btn danger"
+                      aria-label={`Delete ${fav.name}`}
+                      onClick={() => onDeleteFavourite(fav.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Separate Floating Filter & Add Favourite Buttons */}
+        <div className="m-sheet-fab-row">
+          <button
+            type="button"
+            className={`m-alias-filter-fab ${activeFavFilterCount > 0 ? 'has-active' : ''}`}
+            onClick={() => setMobileFilterOpen(true)}
+          >
+            <span>⚡ Filter</span>
+            {activeFavFilterCount > 0 && (
+              <span className="m-pkt-filter-badge">{activeFavFilterCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className="m-alias-add-fab"
+            onClick={() => {
+              setEditingId(null);
+              setNewName('');
+              setMobileAddOpen(true);
+            }}
+          >
+            ★ Save Current
+          </button>
+        </div>
+
+        {/* Mobile Favourites Filter & Import/Export Sheet */}
+        {mobileFilterOpen && (
+          <div
+            className="m-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Filter favourites"
+            onClick={() => setMobileFilterOpen(false)}
+          >
+            <div className="m-filter-sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="m-sheet-grabber-row">
+                <span className="m-sheet-grabber" />
+              </div>
+              <div className="m-modal-header">
+                <h2>Filter Favourites</h2>
+                <div className="m-filter-head-actions">
+                  <button
+                    type="button"
+                    className="m-pill-done-btn"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setModeFilter('all');
+                    }}
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    className="m-pill-apply-btn"
+                    onClick={() => setMobileFilterOpen(false)}
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+
+              <input
+                type="text"
+                className="m-filter-search-input"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by name, MHz, or mode…"
+                aria-label="Filter favourites"
+              />
+
+              <div className="m-card-eyebrow">MODULATION MODE</div>
+              <div className="m-region-grid">
+                {['all', 'WFM', 'NFM', 'AM', 'USB', 'LSB'].map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`m-seg-pill ${modeFilter === m ? 'active' : ''}`}
+                    onClick={() => setModeFilter(m)}
+                  >
+                    {m === 'all' ? `All (${favourites.length})` : m}
+                  </button>
+                ))}
+              </div>
+
+              <div className="m-card-eyebrow" style={{ marginTop: 6 }}>
+                BACKUP &amp; SHARE
+              </div>
+              <div className="m-alias-io-row">
+                <button
+                  type="button"
+                  className="m-btn secondary"
+                  onClick={() => {
+                    setMobileFilterOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  Import JSON
+                </button>
+                <button
+                  type="button"
+                  className="m-btn secondary"
+                  disabled={favourites.length === 0}
+                  onClick={handleExport}
+                >
+                  Export JSON
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Save Current / Edit Favourite Sheet */}
+        {mobileAddOpen && (
+          <div
+            className="m-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingFav ? 'Edit favourite' : 'Save favourite'}
+            onClick={() => setMobileAddOpen(false)}
+          >
+            <form
+              className="m-filter-sheet"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (editingFav) {
+                  commitRename(editingFav.id);
+                  setFeedback({ kind: 'ok', text: `Updated "${editingName.trim() || editingFav.name}".` });
+                } else {
+                  handleSave();
+                }
+                setMobileAddOpen(false);
+              }}
+            >
+              <div className="m-sheet-grabber-row">
+                <span className="m-sheet-grabber" />
+              </div>
+              <div className="m-modal-header">
+                <h2>{editingFav ? 'Edit Favourite' : 'Save Current Setup'}</h2>
+                <button
+                  type="button"
+                  className="m-pill-done-btn"
+                  onClick={() => setMobileAddOpen(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+
+              <div className="m-card-eyebrow">NAME</div>
+              <input
+                type="text"
+                className="m-filter-search-input"
+                maxLength={80}
+                value={editingFav ? editingName : newName}
+                placeholder={editingFav ? editingFav.name : defaultName}
+                onChange={(e) =>
+                  editingFav ? setEditingName(e.target.value) : setNewName(e.target.value)
+                }
+                autoFocus
+              />
+
+              <div className="m-card-eyebrow">CURRENT RADIO SNAPSHOT</div>
+              <div className="fav-snapshot-preview mono" style={{ fontSize: 11.5 }}>
+                {formatFreqMhz(tunedFreqHz)} MHz · {radio.mode} · {formatBandwidth(radio.bandwidthHz)}
+                {radio.squelchEnabled ? ` · SQ ${radio.squelchDb}dB` : ''}
+                {currentNoiseSummary ? ` · ${currentNoiseSummary}` : ''}
+              </div>
+
+              <label className="m-device-toggle-row" style={{ borderBottom: 'none' }}>
+                <span className="m-device-toggle-title">
+                  Include Monitor ({monitorChannelCount} ch{monitorConfig.enabled ? ', ON' : ''})
+                </span>
+                <input
+                  type="checkbox"
+                  checked={includeMonitor}
+                  onChange={(e) => setIncludeMonitor(e.target.checked)}
+                />
+              </label>
+
+              {editingFav && (
+                <button
+                  type="button"
+                  className="m-btn secondary"
+                  onClick={() => {
+                    onOverwriteFavourite(editingFav.id, includeMonitor);
+                    setFeedback({ kind: 'ok', text: `Updated RF settings for "${editingFav.name}".` });
+                    setMobileAddOpen(false);
+                  }}
+                >
+                  Overwrite RF Settings with Current VFO
+                </button>
+              )}
+
+              <button type="submit" className="m-keypad-tune-cta">
+                {editingFav ? 'Save Changes' : '★ Save Favourite'}
+              </button>
+            </form>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <section className="control-card fav-card">

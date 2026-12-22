@@ -22,6 +22,8 @@ interface MobileDeviceSheetProps {
   biasTee: boolean;
   iqRecording: boolean;
   iqRecordElapsedSec: number;
+  showAstroOnMobile: boolean;
+  onToggleShowAstroOnMobile: (enabled: boolean) => void;
   onClose: () => void;
   onConnectWebUsb: () => void;
   onConnectSynthetic: () => void;
@@ -55,6 +57,8 @@ export const MobileDeviceSheet: React.FC<MobileDeviceSheetProps> = ({
   biasTee,
   iqRecording,
   iqRecordElapsedSec,
+  showAstroOnMobile,
+  onToggleShowAstroOnMobile,
   onClose,
   onConnectWebUsb,
   onConnectSynthetic,
@@ -218,28 +222,40 @@ export const MobileDeviceSheet: React.FC<MobileDeviceSheetProps> = ({
               aria-label="RF tuner gain"
             />
 
-            <div className="m-seg-grid cols-3" style={{ marginTop: 12 }}>
+            <div className="m-device-toggles" style={{ marginTop: 8 }}>
               <button
                 type="button"
-                className={`m-seg-pill ${autoGain ? 'active' : ''}`}
+                className="m-device-toggle-row"
                 onClick={() => onToggleAutoGain(!autoGain)}
+                aria-pressed={autoGain}
               >
-                Auto AGC
+                <span className="m-device-toggle-title">Auto AGC</span>
+                <span className={`m-switch ${autoGain ? 'on' : ''}`}>
+                  <span className="m-switch-thumb" />
+                </span>
               </button>
               <button
                 type="button"
-                className={`m-seg-pill ${dcRemoval ? 'active' : ''}`}
+                className="m-device-toggle-row"
                 onClick={() => onToggleDcRemoval(!dcRemoval)}
+                aria-pressed={dcRemoval}
               >
-                DC Cut {dcRemoval ? '✓' : ''}
+                <span className="m-device-toggle-title">DC Spike Removal</span>
+                <span className={`m-switch ${dcRemoval ? 'on' : ''}`}>
+                  <span className="m-switch-thumb" />
+                </span>
               </button>
               <button
                 type="button"
-                className={`m-seg-pill ${biasTee ? 'warn' : ''}`}
+                className="m-device-toggle-row"
                 disabled={!deviceInfo?.supportsBiasTee}
                 onClick={() => onToggleBiasTee(!biasTee)}
+                aria-pressed={biasTee}
               >
-                Bias-T {biasTee ? 'ON' : 'Off'}
+                <span className="m-device-toggle-title">Bias-T (+4.5V LNA)</span>
+                <span className={`m-switch ${biasTee ? 'on warn' : ''}`}>
+                  <span className="m-switch-thumb" />
+                </span>
               </button>
             </div>
 
@@ -258,9 +274,27 @@ export const MobileDeviceSheet: React.FC<MobileDeviceSheetProps> = ({
             </div>
           </section>
 
-          {/* Card 4: PWA & Platform Status */}
+          {/* Card 4: Mobile Options & PWA Status */}
           <section className="m-card pwa-card">
-            <div className="m-pwa-status">
+            <div className="m-card-eyebrow">MOBILE OPTIONS</div>
+            <button
+              type="button"
+              className="m-device-toggle-row"
+              onClick={() => onToggleShowAstroOnMobile(!showAstroOnMobile)}
+              aria-pressed={showAstroOnMobile}
+            >
+              <div>
+                <div className="m-device-toggle-title">Show Astro on mobile</div>
+                <div className="m-device-toggle-sub">
+                  Display Radio Astronomy (HI 21 cm &amp; 3D Sky) tab in the bottom dock
+                </div>
+              </div>
+              <span className={`m-switch ${showAstroOnMobile ? 'on' : ''}`}>
+                <span className="m-switch-thumb" />
+              </span>
+            </button>
+
+            <div className="m-pwa-status" style={{ marginTop: 4 }}>
               <span className={`m-status-dot ${isStandalone ? 'usb' : 'sim'}`} />
               <span>
                 {isStandalone

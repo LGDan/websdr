@@ -59,6 +59,7 @@ import { LrptPanel } from './LrptPanel';
 import { Mpt1327Panel } from './Mpt1327Panel';
 import { SstvPanel, type SstvGalleryItem } from './SstvPanel';
 import { TetraPanel } from './TetraPanel';
+import { ToggleSwitch } from './ToggleSwitch';
 import { TpmsPanel } from './TpmsPanel';
 import { Vdl2Panel } from './Vdl2Panel';
 
@@ -495,12 +496,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
         <>
           <div className="card-header">
             <span className="device-meta">DAB / DAB+ Mode I Ensemble Scanner</span>
-            <button
-              className={`btn-tiny ${dabConfig.enabled ? 'btn-play' : ''}`}
-              onClick={() => onUpdateDabConfig({ enabled: !dabConfig.enabled })}
-            >
-              {dabConfig.enabled ? 'Scanning' : 'Enable'}
-            </button>
+            <ToggleSwitch
+              checked={dabConfig.enabled}
+              onChange={(enabled) => onUpdateDabConfig({ enabled })}
+              onLabel="Scanning"
+              offLabel="Off"
+              ariaLabel="Enable DAB+ decoder"
+            />
           </div>
 
           {(() => {
@@ -809,12 +811,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
         <>
           <div className="card-header">
             <span className="device-meta">Mode S Extended Squitter (1090 MHz)</span>
-            <button
-              className={`btn-tiny ${adsbConfig.enabled ? 'btn-play' : ''}`}
-              onClick={() => onUpdateAdsbConfig({ enabled: !adsbConfig.enabled })}
-            >
-              {adsbConfig.enabled ? 'Listening' : 'Enable'}
-            </button>
+            <ToggleSwitch
+              checked={adsbConfig.enabled}
+              onChange={(enabled) => onUpdateAdsbConfig({ enabled })}
+              onLabel="Listening"
+              offLabel="Off"
+              ariaLabel="Enable ADS-B decoder"
+            />
           </div>
 
           <button
@@ -886,12 +889,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
         <>
           <div className="card-header">
             <span className="device-meta">VHF ACARS 2400 bps AM-MSK (Multi-Ch)</span>
-            <button
-              className={`btn-tiny ${acarsConfig.enabled ? 'btn-play' : ''}`}
-              onClick={() => onUpdateAcarsConfig({ enabled: !acarsConfig.enabled })}
-            >
-              {acarsConfig.enabled ? 'Listening' : 'Enable'}
-            </button>
+            <ToggleSwitch
+              checked={acarsConfig.enabled}
+              onChange={(enabled) => onUpdateAcarsConfig({ enabled })}
+              onLabel="Listening"
+              offLabel="Off"
+              ariaLabel="Enable ACARS decoder"
+            />
           </div>
 
           <button
@@ -1027,12 +1031,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                   Reset
                 </button>
               )}
-              <button
-                className={`btn-tiny ${dmrConfig.enabled ? 'btn-play' : ''}`}
-                onClick={() => onUpdateDmrConfig({ enabled: !dmrConfig.enabled })}
-              >
-                {dmrConfig.enabled ? 'Listening' : 'Enable'}
-              </button>
+              <ToggleSwitch
+                checked={dmrConfig.enabled}
+                onChange={(enabled) => onUpdateDmrConfig({ enabled })}
+                onLabel="Listening"
+                offLabel="Off"
+                ariaLabel="Enable DMR decoder"
+              />
             </div>
           </div>
 
@@ -1453,12 +1458,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                     Reset
                   </button>
                 )}
-              <button
-                className={`btn-tiny ${pagerConfig.enabled ? 'btn-play' : ''}`}
-                onClick={() => onUpdatePagerConfig({ enabled: !pagerConfig.enabled })}
-              >
-                {pagerConfig.enabled ? 'Listening' : 'Enable'}
-              </button>
+              <ToggleSwitch
+                checked={pagerConfig.enabled}
+                onChange={(enabled) => onUpdatePagerConfig({ enabled })}
+                onLabel="Listening"
+                offLabel="Off"
+                ariaLabel="Enable Pager decoder"
+              />
             </div>
           </div>
 
@@ -1634,12 +1640,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
         <>
           <div className="card-header">
             <span className="device-meta">ISM OOK Sensors &amp; Remotes</span>
-            <button
-              className={`btn-tiny ${ismConfig.enabled ? 'btn-play' : ''}`}
-              onClick={() => onUpdateIsmConfig({ enabled: !ismConfig.enabled })}
-            >
-              {ismConfig.enabled ? 'Listening' : 'Enable'}
-            </button>
+            <ToggleSwitch
+              checked={ismConfig.enabled}
+              onChange={(enabled) => onUpdateIsmConfig({ enabled })}
+              onLabel="Listening"
+              offLabel="Off"
+              ariaLabel="Enable ISM decoder"
+            />
           </div>
 
           <button
@@ -1718,12 +1725,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             <span className="device-meta">
               LoRa CSS ({regionProfile.lora.bandLabel} · LoRaWAN / Meshtastic)
             </span>
-            <button
-              className={`btn-tiny ${loraConfig.enabled ? 'btn-play' : ''}`}
-              onClick={() => onUpdateLoraConfig({ enabled: !loraConfig.enabled })}
-            >
-              {loraConfig.enabled ? 'Listening' : 'Enable'}
-            </button>
+            <ToggleSwitch
+              checked={loraConfig.enabled}
+              onChange={(enabled) => onUpdateLoraConfig({ enabled })}
+              onLabel="Listening"
+              offLabel="Off"
+              ariaLabel="Enable LoRa decoder"
+            />
           </div>
 
           <div className="kv-row">

@@ -1,4 +1,5 @@
 import React from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import { formatMpt1327Ident } from '../../decoders/mpt1327/mpt1327Dissector';
 import type { Mpt1327DecoderConfig, Mpt1327LiveState } from '../../decoders/types';
 
@@ -49,12 +50,13 @@ export const Mpt1327Panel: React.FC<Mpt1327PanelProps> = ({
               Reset
             </button>
           )}
-          <button
-            className={`btn-tiny ${config.enabled ? 'btn-play' : ''}`}
-            onClick={() => onUpdateConfig({ enabled: !config.enabled })}
-          >
-            {config.enabled ? 'Listening' : 'Enable'}
-          </button>
+          <ToggleSwitch
+            checked={config.enabled}
+            onChange={(enabled) => onUpdateConfig({ enabled })}
+            onLabel="Listening"
+            offLabel="Off"
+            ariaLabel="Enable MPT-1327 decoder"
+          />
         </div>
       </div>
 

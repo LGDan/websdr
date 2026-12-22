@@ -1,4 +1,5 @@
 import React from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import { APRS_REGIONAL_FREQS } from '../../decoders/aprs/aprsDissector';
 import type { AprsDecoderConfig, AprsLiveState } from '../../decoders/types';
 
@@ -37,12 +38,13 @@ export const AprsPanel: React.FC<AprsPanelProps> = ({
               Reset
             </button>
           )}
-          <button
-            className={`btn-tiny ${config.enabled ? 'btn-play' : ''}`}
-            onClick={() => onUpdateConfig({ enabled: !config.enabled })}
-          >
-            {config.enabled ? 'Listening' : 'Enable'}
-          </button>
+          <ToggleSwitch
+            checked={config.enabled}
+            onChange={(enabled) => onUpdateConfig({ enabled })}
+            onLabel="Listening"
+            offLabel="Off"
+            ariaLabel="Enable APRS decoder"
+          />
         </div>
       </div>
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import type { MonitorChannelReading, MonitorPeakReading } from '../../sdr/monitorScanner';
 import type { MonitorChannel, MonitorConfig } from '../../types/sdr';
 
@@ -94,18 +95,19 @@ export const MonitorPanel: React.FC<MonitorPanelProps> = ({
                   : 'SCANNING'}
             </span>
           )}
-          <button
-            className={`btn-tiny ${config.enabled ? 'btn-play' : ''}`}
+          <ToggleSwitch
+            checked={config.enabled}
             disabled={!isPeakMode && channels.length === 0 && !config.enabled}
-            onClick={() => onUpdateConfig({ enabled: !config.enabled })}
+            onChange={(enabled) => onUpdateConfig({ enabled })}
+            onLabel="Active"
+            offLabel="Off"
+            ariaLabel="Enable Auto-Monitor"
             title={
               isPeakMode
                 ? 'Automatically jump VFO to the highest peak above threshold across the visible spectrum'
                 : 'Automatically jump VFO to whichever monitored channel crosses the threshold'
             }
-          >
-            {config.enabled ? 'Active' : 'Enable'}
-          </button>
+          />
         </div>
       </div>
 

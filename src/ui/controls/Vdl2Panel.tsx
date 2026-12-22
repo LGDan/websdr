@@ -1,4 +1,5 @@
 import React from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import { VDL2_REGION_PRESETS } from '../../decoders/vdl2/vdl2Dissector';
 import type {
   Vdl2DecoderConfig,
@@ -45,12 +46,13 @@ export const Vdl2Panel: React.FC<Vdl2PanelProps> = ({
               Reset
             </button>
           )}
-          <button
-            className={`btn-tiny ${config.enabled ? 'btn-play' : ''}`}
-            onClick={() => onUpdateConfig({ enabled: !config.enabled })}
-          >
-            {config.enabled ? 'Listening' : 'Enable'}
-          </button>
+          <ToggleSwitch
+            checked={config.enabled}
+            onChange={(enabled) => onUpdateConfig({ enabled })}
+            onLabel="Listening"
+            offLabel="Off"
+            ariaLabel="Enable VDL2 decoder"
+          />
         </div>
       </div>
 

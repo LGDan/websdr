@@ -22,9 +22,10 @@ import {
   type SourceAliasColor,
   type SourceAliasDraft,
 } from '../../sdr/sourceAliasesStore';
-import { PacketTimeline } from './PacketTimeline';
+import { PacketTimeline, TIMELINE_WINDOW_OPTIONS } from './PacketTimeline';
 
 export type PacketConsoleVariant = 'docked' | 'full';
+export type PacketConsoleSubView = 'packets' | 'extracted' | 'aliases' | 'aircraft' | 'bursts';
 
 const EXTRACTOR_PREFS_KEY = 'websdr.packetExtractors.v1';
 
@@ -51,7 +52,10 @@ function loadExtractorPrefs(): Record<string, boolean> {
 interface PacketConsoleProps {
   variant?: PacketConsoleVariant;
   isMobile?: boolean;
-  onFocusRadar?: () => void;
+  activeSubView?: PacketConsoleSubView;
+  onChangeSubView?: (view: PacketConsoleSubView) => void;
+  onExtractedCountChange?: (count: number) => void;
+  onFocusRadar?: (pkt?: DecodedPacket) => void;
   packets: readonly DecodedPacket[];
   aircraft: readonly AdsbAircraftState[];
   burstLogs: readonly BurstDiagnostic[];
@@ -109,6 +113,9 @@ function buildPacketSearchCorpus(pkt: DecodedPacket, resolvedAlias: SourceAlias 
 export const PacketConsole: React.FC<PacketConsoleProps> = ({
   variant = 'docked',
   isMobile = false,
+  activeSubView,
+  onChangeSubView,
+  onExtractedCountChange,
   onFocusRadar,
   packets,
   aircraft,
@@ -141,7 +148,18 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   onDockBottom,
 }) => {
   const isFull = variant === 'full';
-  const [view, setView] = useState<'packets' | 'extracted' | 'aliases' | 'aircraft' | 'bursts'>('packets');
+  const [internalView, setInternalView] = useState<PacketConsoleSubView>('packets');
+  const view = activeSubView ?? internalView;
+  const setView = (next: PacketConsoleSubView) => {
+    if (onChangeSubView) onChangeSubView(next);
+    else setInternalView(next);
+  };
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+  const [timelineWindowIdx, setTimelineWindowIdx] = useState<number>(1); // Default 5m
+  const [mgrProtocolFilter, setMgrProtocolFilter] = useState<string>('all');
+  const [mobileAliasAddOpen, setMobileAliasAddOpen] = useState(false);
+  const [mobileAliasFilterOpen, setMobileAliasFilterOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [protocolFilter, setProtocolFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -216,15 +234,20 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
 
   const filteredAliases = useMemo(() => {
     const q = mgrFilter.trim().toLowerCase();
-    if (!q) return sourceAliases;
-    return sourceAliases.filter(
-      (a) =>
+    return sourceAliases.filter((a) => {
+      if (mgrProtocolFilter !== 'all' && a.protocol !== mgrProtocolFilter) return false;
+      if (!q) return true;
+      return (
         a.alias.toLowerCase().includes(q) ||
         a.sourceKey.toLowerCase().includes(q) ||
         a.protocol.toLowerCase().includes(q) ||
-        a.notes.toLowerCase().includes(q),
-    );
-  }, [sourceAliases, mgrFilter]);
+        a.notes.toLowerCase().includes(q)
+      );
+    });
+  }, [sourceAliases, mgrFilter, mgrProtocolFilter]);
+
+  const activeAliasFilterCount =
+    (mgrFilter.trim().length > 0 ? 1 : 0) + (mgrProtocolFilter !== 'all' ? 1 : 0);
 
   useEffect(() => {
     try {
@@ -261,6 +284,15 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
     }
     return { matchesByPacketId: map, categoryCounts: counts, extractedFeed: feed };
   }, [packets, activeRules]);
+
+  useEffect(() => {
+    onExtractedCountChange?.(extractedFeed.length);
+  }, [extractedFeed.length, onExtractedCountChange]);
+
+  const activeMobileFilterCount =
+    (protocolFilter !== 'all' ? 1 : 0) +
+    (searchQuery.trim().length > 0 ? 1 : 0) +
+    (matchesOnly ? 1 : 0);
 
   const isCategoryEnabled = (cat: ExtractorCategory): boolean =>
     BUILTIN_EXTRACTOR_RULES.some((r) => r.category === cat && enabledRules[r.id] !== false);
@@ -745,7 +777,8 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   };
 
   return (
-    <section className={`packet-console ${isFull ? 'is-full' : 'is-docked'}`}>
+    <section className={`packet-console ${isFull ? 'is-full' : 'is-docked'} ${isMobile ? 'is-mobile' : ''}`}>
+      {!(isMobile && isFull) && (
       <div className="packet-console-header">
         <div className="packet-console-title">
           <strong>Packet Console</strong>
@@ -845,8 +878,9 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
           )}
         </div>
       </div>
+      )}
 
-      {isFull && (
+      {isFull && (!isMobile || view === 'packets') && (
         <PacketTimeline
           packets={filteredPackets}
           selectedId={selectedId}
@@ -854,10 +888,46 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
           resolveSourceName={(pkt) =>
             aliasLookup.resolve(pkt.sourceLabel, pkt.protocol)?.alias ?? pkt.sourceLabel
           }
+          windowIdx={timelineWindowIdx}
+          onChangeWindowIdx={setTimelineWindowIdx}
+          hideWindowControls={isMobile}
         />
       )}
 
-      {isFull && view === 'packets' && (
+      {/* Active filter summary chips on mobile (only shown when a filter is active) */}
+      {isMobile && isFull && view === 'packets' && activeMobileFilterCount > 0 && (
+        <div className="m-pkt-active-filters">
+          {protocolFilter !== 'all' && (
+            <button
+              type="button"
+              className="m-active-filter-chip"
+              onClick={() => setProtocolFilter('all')}
+            >
+              {formatProtocolLabel(protocolFilter)} ×
+            </button>
+          )}
+          {matchesOnly && (
+            <button
+              type="button"
+              className="m-active-filter-chip green"
+              onClick={() => setMatchesOnly(false)}
+            >
+              Matches Only ×
+            </button>
+          )}
+          {searchQuery.trim().length > 0 && (
+            <button
+              type="button"
+              className="m-active-filter-chip"
+              onClick={() => setSearchQuery('')}
+            >
+              {useRegex ? `/${searchQuery.trim()}/` : `"${searchQuery.trim()}"`} ×
+            </button>
+          )}
+        </div>
+      )}
+
+      {isFull && !isMobile && view === 'packets' && (
         <div className="packet-toolbar">
           <div className="packet-filter-chips" role="group" aria-label="Filter by protocol">
             <button
@@ -965,103 +1035,61 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                   No packets match the current filter ({packets.length} total captured).
                 </div>
               ) : isMobile ? (
-                <div className="m-pkt-card-list">
+                <div className="m-pkt-list">
                   {filteredPackets.map((pkt) => {
                     const isSel = pkt.id === selectedId;
                     const matches = matchesByPacketId.get(pkt.id) ?? [];
-                    const phyText =
-                      pkt.phyLabel ??
-                      `SF${pkt.sf}/${pkt.bandwidthHz / 1000}k · ${pkt.codingRate}`;
-                    const detailEntries = Object.entries(pkt.details).filter(
-                      ([, v]) => v !== null && v !== undefined && String(v).trim() !== '',
+                    const hasCoord = matches.some((m) => m.category === 'coordinate');
+                    const hasPostal = matches.some((m) => m.category === 'postal');
+                    const hasTimeOrDate = matches.some(
+                      (m) => m.category === 'time' || m.category === 'date',
                     );
+                    const resolved = aliasLookup.resolve(pkt.sourceLabel, pkt.protocol);
                     return (
-                      <article
+                      <button
                         key={pkt.id}
+                        type="button"
                         data-pkt-id={pkt.id}
-                        className={`m-pkt-card ${isSel ? 'selected' : ''}`}
+                        className={`m-pkt-row proto-accent-${pkt.protocol} ${isSel ? 'selected' : ''}`}
                         onClick={() => {
                           setInlineAliasOpen(false);
-                          setSelectedId(isSel ? null : pkt.id);
+                          setSelectedId(pkt.id);
+                          setMobileInspectorOpen(true);
                         }}
                       >
-                        <div className="m-pkt-card-head">
-                          <div className="m-pkt-card-left">
+                        <div className="m-pkt-row-main">
+                          <div className="m-pkt-row-top">
                             <span className={`proto-pill proto-${pkt.protocol}`}>
                               {formatProtocolLabel(pkt.protocol)}
                             </span>
-                            <span className="m-pkt-source mono">{renderSourceCell(pkt)}</span>
-                          </div>
-                          <span className="m-pkt-time mono">{formatTime(pkt.timestampMs)}</span>
-                        </div>
-
-                        <div className="m-pkt-body">
-                          {renderHighlightedText(pkt.summary, 'Summary')}
-                        </div>
-
-                        {matches.length > 0 && (
-                          <div
-                            className="m-pkt-chips"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {matches.slice(0, 5).map((m, idx) => {
-                              const isGeo = m.category === 'coordinate' || m.category === 'postal';
-                              const icon =
-                                m.category === 'coordinate'
-                                  ? '📍'
-                                  : m.category === 'postal'
-                                    ? '📮'
-                                    : m.category === 'date'
-                                      ? '📅'
-                                      : '🕒';
-                              return isGeo && onFocusRadar ? (
-                                <button
-                                  key={`${m.ruleId}-${idx}`}
-                                  type="button"
-                                  className={`m-entity-chip cat-${m.category}`}
-                                  onClick={onFocusRadar}
-                                >
-                                  {icon} {m.normalized ?? m.value} → Map
-                                </button>
-                              ) : (
-                                <span
-                                  key={`${m.ruleId}-${idx}`}
-                                  className={`m-entity-chip cat-${m.category}`}
-                                >
-                                  {icon} {m.normalized ?? m.value}
+                            <span className="m-pkt-row-source">
+                              {resolved ? (
+                                <span className={`source-alias-badge color-${resolved.color}`}>
+                                  {resolved.alias}
                                 </span>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {isSel && (
-                          <div
-                            className="m-pkt-expanded"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <div className="m-pkt-meta-strip mono">
-                              <span>
-                                {(pkt.freqHz / 1_000_000).toFixed(pkt.protocol === 'adsb' ? 1 : 3)}{' '}
-                                MHz · {phyText}
+                              ) : (
+                                <span className="mono">{pkt.sourceLabel}</span>
+                              )}
+                            </span>
+                            {(hasCoord || hasPostal || hasTimeOrDate) && (
+                              <span className="m-pkt-row-icons" aria-hidden="true">
+                                {hasCoord ? '📍' : ''}
+                                {hasPostal ? '📮' : ''}
+                                {hasTimeOrDate ? '🕒' : ''}
                               </span>
-                              <span>+{pkt.snrDb.toFixed(1)} dB</span>
-                            </div>
-                            {detailEntries.length > 0 && (
-                              <div className="m-pkt-kv-list">
-                                {detailEntries.slice(0, 10).map(([k, v]) => (
-                                  <div key={k} className="m-pkt-kv">
-                                    <span>{k}</span>
-                                    <span className="mono">
-                                      {renderHighlightedText(String(v), k)}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
                             )}
+                            <span className="m-pkt-row-time mono">
+                              {formatTime(pkt.timestampMs)}
+                            </span>
                           </div>
-                        )}
-                      </article>
+                          <div className="m-pkt-row-preview">
+                            {renderHighlightedText(pkt.summary, 'Summary')}
+                          </div>
+                        </div>
+                        <span className="m-pkt-row-chevron" aria-hidden="true">
+                          ›
+                        </span>
+                      </button>
                     );
                   })}
                 </div>
@@ -1126,7 +1154,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
               )}
             </div>
 
-            {isFull ? (
+            {isFull && !isMobile ? (
               <aside className="packet-detail-pane" aria-label="Packet Inspector">
                 {selectedPacket ? (
                   renderInspector(selectedPacket)
@@ -1140,9 +1168,9 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                   </div>
                 )}
               </aside>
-            ) : (
-              selectedPacket && renderInspector(selectedPacket)
-            )}
+            ) : !isMobile && selectedPacket ? (
+              renderInspector(selectedPacket)
+            ) : null}
           </div>
         )}
 
@@ -1230,6 +1258,395 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
         )}
 
         {view === 'aliases' && (
+          isMobile && isFull ? (
+            <div className="m-aliases-view">
+              <input
+                ref={aliasFileInputRef}
+                type="file"
+                accept=".json,application/json"
+                style={{ display: 'none' }}
+                onChange={handleImportAliasesFile}
+              />
+
+              {activeAliasFilterCount > 0 && (
+                <div className="m-pkt-active-filters">
+                  {mgrProtocolFilter !== 'all' && (
+                    <button
+                      type="button"
+                      className="m-active-filter-chip"
+                      onClick={() => setMgrProtocolFilter('all')}
+                    >
+                      {formatProtocolLabel(mgrProtocolFilter)} ×
+                    </button>
+                  )}
+                  {mgrFilter.trim().length > 0 && (
+                    <button
+                      type="button"
+                      className="m-active-filter-chip"
+                      onClick={() => setMgrFilter('')}
+                    >
+                      &ldquo;{mgrFilter.trim()}&rdquo; ×
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {mgrStatus && (
+                <div className={`m-alias-status-banner ${mgrStatus.kind}`}>
+                  <span>{mgrStatus.text}</span>
+                  <button
+                    type="button"
+                    className="m-error-close"
+                    onClick={() => setMgrStatus(null)}
+                    aria-label="Dismiss status"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {filteredAliases.length === 0 ? (
+                <div className="packet-empty">
+                  {sourceAliases.length === 0 ? (
+                    <>
+                      No saved source aliases yet. Tap <strong>+ Add Alias</strong> below to rename
+                      a known RIC, ICAO, DMR ID, or callsign, or import a JSON list from{' '}
+                      <strong>Filter</strong>.
+                    </>
+                  ) : (
+                    <>No saved aliases match the current filter.</>
+                  )}
+                </div>
+              ) : (
+                <div className="m-alias-list">
+                  {filteredAliases.map((a) => {
+                    const colorDef =
+                      SOURCE_ALIAS_COLORS.find((c) => c.id === a.color) ?? SOURCE_ALIAS_COLORS[0];
+                    return (
+                      <article
+                        key={a.id}
+                        className="m-alias-card"
+                        style={{ borderLeftColor: colorDef.swatch }}
+                      >
+                        <div className="m-alias-card-top">
+                          <span className={`source-alias-badge color-${a.color}`}>{a.alias}</span>
+                          <span className="m-alias-proto-pill mono">
+                            {a.protocol === 'all' ? 'ALL' : formatProtocolLabel(a.protocol)}
+                          </span>
+                        </div>
+                        <div className="m-alias-card-raw mono">{a.sourceKey}</div>
+                        {a.notes && <div className="m-alias-card-notes">{a.notes}</div>}
+                        <div className="m-alias-card-actions">
+                          <button
+                            type="button"
+                            className="m-alias-act-btn"
+                            onClick={() => {
+                              setUseRegex(false);
+                              setSearchQuery(a.sourceKey);
+                              setProtocolFilter(a.protocol === 'all' ? 'all' : a.protocol);
+                              setView('packets');
+                            }}
+                          >
+                            Filter Feed
+                          </button>
+                          <button
+                            type="button"
+                            className="m-alias-act-btn"
+                            onClick={() => {
+                              setMgrEditId(a.id);
+                              setMgrSourceKey(a.sourceKey);
+                              setMgrAliasName(a.alias);
+                              setMgrProtocol(a.protocol);
+                              setMgrColor(a.color);
+                              setMgrNotes(a.notes);
+                              setMobileAliasAddOpen(true);
+                            }}
+                          >
+                            Edit
+                          </button>
+                          {onDeleteSourceAlias && (
+                            <button
+                              type="button"
+                              className="m-alias-act-btn danger"
+                              aria-label={`Delete alias ${a.alias}`}
+                              onClick={() => onDeleteSourceAlias(a.id)}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Separate Floating Filter & Add Alias Buttons */}
+              <div className="m-alias-fab-row">
+                <button
+                  type="button"
+                  className={`m-alias-filter-fab ${activeAliasFilterCount > 0 ? 'has-active' : ''}`}
+                  onClick={() => setMobileAliasFilterOpen(true)}
+                  aria-label="Filter and manage aliases"
+                >
+                  <span>⚡ Filter</span>
+                  {activeAliasFilterCount > 0 && (
+                    <span className="m-pkt-filter-badge">{activeAliasFilterCount}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="m-alias-add-fab"
+                  onClick={() => {
+                    resetManagerForm();
+                    setMobileAliasAddOpen(true);
+                  }}
+                >
+                  + Add Alias
+                </button>
+              </div>
+
+              {/* Mobile Alias Filter & Import/Export Sheet */}
+              {mobileAliasFilterOpen && (
+                <div
+                  className="m-modal-backdrop"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Filter aliases"
+                  onClick={() => setMobileAliasFilterOpen(false)}
+                >
+                  <div className="m-filter-sheet" onClick={(e) => e.stopPropagation()}>
+                    <div className="m-sheet-grabber-row">
+                      <span className="m-sheet-grabber" />
+                    </div>
+                    <div className="m-modal-header">
+                      <h2>Filter Aliases</h2>
+                      <div className="m-filter-head-actions">
+                        <button
+                          type="button"
+                          className="m-pill-done-btn"
+                          onClick={() => {
+                            setMgrFilter('');
+                            setMgrProtocolFilter('all');
+                          }}
+                        >
+                          Reset
+                        </button>
+                        <button
+                          type="button"
+                          className="m-pill-apply-btn"
+                          onClick={() => setMobileAliasFilterOpen(false)}
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="m-filter-search-row">
+                      <input
+                        type="text"
+                        className="m-filter-search-input"
+                        value={mgrFilter}
+                        onChange={(e) => setMgrFilter(e.target.value)}
+                        placeholder="Search alias, raw source, notes…"
+                        aria-label="Filter saved aliases"
+                      />
+                    </div>
+
+                    <div className="m-card-eyebrow">PROTOCOL SCOPE</div>
+                    <div className="m-region-grid">
+                      {SOURCE_ALIAS_PROTOCOLS.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className={`m-seg-pill ${mgrProtocolFilter === p.id ? 'active' : ''}`}
+                          onClick={() => setMgrProtocolFilter(p.id)}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="m-card-eyebrow" style={{ marginTop: 6 }}>
+                      BACKUP &amp; MANAGE
+                    </div>
+                    <div className="m-alias-io-row">
+                      {onImportSourceAliases && (
+                        <button
+                          type="button"
+                          className="m-btn secondary"
+                          onClick={() => {
+                            setMobileAliasFilterOpen(false);
+                            aliasFileInputRef.current?.click();
+                          }}
+                        >
+                          Import JSON
+                        </button>
+                      )}
+                      {sourceAliases.length > 0 && (
+                        <button
+                          type="button"
+                          className="m-btn secondary"
+                          onClick={handleExportAliasesJson}
+                        >
+                          Export JSON
+                        </button>
+                      )}
+                      {sourceAliases.length > 0 && onClearSourceAliases && (
+                        confirmClearAliases ? (
+                          <button
+                            type="button"
+                            className="m-btn danger"
+                            onClick={() => {
+                              onClearSourceAliases();
+                              setConfirmClearAliases(false);
+                              setMobileAliasFilterOpen(false);
+                              setMgrStatus({ kind: 'ok', text: 'Cleared all source aliases' });
+                            }}
+                          >
+                            Confirm Clear?
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="m-btn danger"
+                            onClick={() => setConfirmClearAliases(true)}
+                          >
+                            Clear All
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Mobile Add / Edit Alias Sheet */}
+              {mobileAliasAddOpen && (
+                <div
+                  className="m-modal-backdrop"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={mgrEditId ? 'Edit source alias' : 'Add source alias'}
+                  onClick={() => setMobileAliasAddOpen(false)}
+                >
+                  <form
+                    className="m-filter-sheet"
+                    onClick={(e) => e.stopPropagation()}
+                    onSubmit={(e) => {
+                      handleSaveManagerAlias(e);
+                      setMobileAliasAddOpen(false);
+                    }}
+                  >
+                    <div className="m-sheet-grabber-row">
+                      <span className="m-sheet-grabber" />
+                    </div>
+                    <div className="m-modal-header">
+                      <h2>{mgrEditId ? 'Edit Alias' : 'New Source Alias'}</h2>
+                      <button
+                        type="button"
+                        className="m-pill-done-btn"
+                        onClick={() => setMobileAliasAddOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+
+                    {!mgrEditId && recentUnaliasedSources.length > 0 && (
+                      <>
+                        <div className="m-card-eyebrow">SEEN SOURCES (TAP TO PREFILL)</div>
+                        <div className="m-quick-bands-rail">
+                          {recentUnaliasedSources.map((s) => (
+                            <button
+                              key={`${s.protocol}-${s.sourceLabel}`}
+                              type="button"
+                              className={`m-quick-band-pill ${mgrSourceKey === s.sourceLabel ? 'active' : ''}`}
+                              onClick={() => {
+                                setMgrSourceKey(s.sourceLabel);
+                                setMgrProtocol(s.protocol);
+                                mgrAliasInputRef.current?.focus();
+                              }}
+                            >
+                              + {s.sourceLabel} ({s.count})
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+
+                    <div className="m-card-eyebrow">RAW SOURCE IDENTIFIER</div>
+                    <input
+                      type="text"
+                      className="m-filter-search-input mono"
+                      value={mgrSourceKey}
+                      onChange={(e) => setMgrSourceKey(e.target.value)}
+                      placeholder="Raw source"
+                      aria-label="Raw source identifier"
+                    />
+
+                    <div className="m-card-eyebrow">ALIAS NAME</div>
+                    <input
+                      ref={mgrAliasInputRef}
+                      type="text"
+                      className="m-filter-search-input"
+                      value={mgrAliasName}
+                      onChange={(e) => setMgrAliasName(e.target.value)}
+                      placeholder="Alias name"
+                      aria-label="Human readable alias"
+                    />
+
+                    <div className="m-card-eyebrow">PROTOCOL SCOPE</div>
+                    <select
+                      className="m-filter-search-input"
+                      value={mgrProtocol}
+                      onChange={(e) => setMgrProtocol(e.target.value)}
+                      aria-label="Protocol scope"
+                    >
+                      {SOURCE_ALIAS_PROTOCOLS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="m-card-eyebrow">NOTES (OPTIONAL)</div>
+                    <input
+                      type="text"
+                      className="m-filter-search-input"
+                      value={mgrNotes}
+                      onChange={(e) => setMgrNotes(e.target.value)}
+                      placeholder="Optional notes…"
+                      aria-label="Alias notes"
+                    />
+
+                    <div className="m-card-eyebrow">BADGE COLOR</div>
+                    <div className="m-alias-color-row" role="group" aria-label="Alias badge color">
+                      {SOURCE_ALIAS_COLORS.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className={`m-alias-color-swatch ${mgrColor === c.id ? 'active' : ''}`}
+                          style={{ background: c.swatch }}
+                          title={c.label}
+                          aria-label={c.label}
+                          onClick={() => setMgrColor(c.id)}
+                        />
+                      ))}
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="m-keypad-tune-cta"
+                      style={{ marginTop: 4 }}
+                      disabled={!mgrSourceKey.trim() || !mgrAliasName.trim() || !onUpsertSourceAlias}
+                    >
+                      {mgrEditId ? 'Update Alias' : 'Save Alias'}
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
+          ) : (
           <div className="aliases-manager">
             <form className="aliases-editor-bar" onSubmit={handleSaveManagerAlias}>
               <input
@@ -1469,6 +1886,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
               </table>
             )}
           </div>
+          )
         )}
 
         {view === 'aircraft' &&
@@ -1577,6 +1995,452 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
             </table>
           ))}
       </div>
+
+      {/* Mobile Floating Filter FAB (Screen 09) */}
+      {isMobile && isFull && view === 'packets' && !mobileInspectorOpen && (
+        <button
+          type="button"
+          className={`m-pkt-filter-fab ${activeMobileFilterCount > 0 ? 'has-active' : ''}`}
+          onClick={() => setMobileFilterOpen(true)}
+          aria-label="Open packet filters and search"
+        >
+          <span>⚡ Filter</span>
+          {activeMobileFilterCount > 0 && (
+            <span className="m-pkt-filter-badge">{activeMobileFilterCount}</span>
+          )}
+        </button>
+      )}
+
+      {/* Mobile Filter & Search Bottom Sheet (Screen 10) */}
+      {isMobile && isFull && mobileFilterOpen && (
+        <div
+          className="m-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Filter and search packets"
+          onClick={() => setMobileFilterOpen(false)}
+        >
+          <div className="m-filter-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="m-sheet-grabber-row">
+              <span className="m-sheet-grabber" />
+            </div>
+            <div className="m-modal-header">
+              <h2>Filter &amp; Search</h2>
+              <div className="m-filter-head-actions">
+                <button
+                  type="button"
+                  className="m-pill-done-btn"
+                  onClick={() => {
+                    setProtocolFilter('all');
+                    setSearchQuery('');
+                    setMatchesOnly(false);
+                    setUseRegex(false);
+                    setTimelineWindowIdx(1);
+                  }}
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  className="m-pill-apply-btn"
+                  onClick={() => setMobileFilterOpen(false)}
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+
+            {/* Search + Regex Toggle */}
+            <div className="m-filter-search-row">
+              <input
+                type="text"
+                className={`m-filter-search-input ${regexError ? 'invalid' : ''}`}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  useRegex
+                    ? 'Regex pattern (e.g. FL\\d{3}|CH5)…'
+                    : 'Search text, alias, postcode…'
+                }
+                aria-label="Search decoded packets"
+              />
+              <button
+                type="button"
+                className={`m-filter-regex-btn mono ${useRegex ? 'active' : ''}`}
+                onClick={() => setUseRegex((r) => !r)}
+                aria-pressed={useRegex}
+                title="Toggle regular expression search"
+              >
+                .*
+              </button>
+            </div>
+            {regexError && <div className="packet-regex-err">Invalid regex: {regexError}</div>}
+
+            {/* Arrival Timeline Window Selector (Moved from timeline bar) */}
+            <div className="m-card-eyebrow">ARRIVAL TIMELINE WINDOW</div>
+            <div className="m-seg-grid cols-4 mono" role="group" aria-label="Timeline window">
+              {TIMELINE_WINDOW_OPTIONS.map((opt, idx) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  className={`m-seg-pill ${timelineWindowIdx === idx ? 'active' : ''}`}
+                  onClick={() => setTimelineWindowIdx(idx)}
+                >
+                  Last {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Protocols */}
+            <div className="m-card-eyebrow">PROTOCOLS</div>
+            <div className="m-region-grid">
+              <button
+                type="button"
+                className={`m-seg-pill ${protocolFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setProtocolFilter('all')}
+              >
+                All ({packets.length})
+              </button>
+              {protocolCounts.map(([proto, count]) => (
+                <button
+                  key={proto}
+                  type="button"
+                  className={`m-seg-pill ${protocolFilter === proto ? 'active' : ''}`}
+                  onClick={() => setProtocolFilter((cur) => (cur === proto ? 'all' : proto))}
+                >
+                  {formatProtocolLabel(proto)} ({count})
+                </button>
+              ))}
+            </div>
+
+            {/* Highlight Extractors Toggle Switches */}
+            <div className="m-card-eyebrow" style={{ marginTop: 6 }}>
+              HIGHLIGHT EXTRACTORS
+            </div>
+            <div className="m-toggle-list">
+              {EXTRACTOR_CATEGORIES.map((cat) => {
+                const on = isCategoryEnabled(cat.id);
+                const count = categoryCounts[cat.id];
+                const icon =
+                  cat.id === 'coordinate'
+                    ? '📍'
+                    : cat.id === 'postal'
+                      ? '📮'
+                      : cat.id === 'date'
+                        ? '📅'
+                        : '🕒';
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className="m-toggle-row"
+                    onClick={() => toggleCategory(cat.id)}
+                    aria-pressed={on}
+                  >
+                    <span>
+                      {icon} {cat.label}
+                      {count > 0 ? ` (${count})` : ''}
+                    </span>
+                    <span className={`m-switch cat-${cat.id} ${on ? 'on' : ''}`}>
+                      <span className="m-switch-thumb" />
+                    </span>
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                className="m-toggle-row highlight"
+                onClick={() => setMatchesOnly((m) => !m)}
+                aria-pressed={matchesOnly}
+              >
+                <span>Only show packets with matches</span>
+                <span className={`m-switch ${matchesOnly ? 'on' : ''}`}>
+                  <span className="m-switch-thumb" />
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Full-Screen Drill-In Packet Inspector (Screen 11) */}
+      {isMobile && isFull && mobileInspectorOpen && selectedPacket && (() => {
+        const pkt = selectedPacket;
+        const resolved = aliasLookup.resolve(pkt.sourceLabel, pkt.protocol);
+        const extracted = matchesByPacketId.get(pkt.id) ?? [];
+        const messageText =
+          typeof pkt.details['Message Text'] === 'string' && pkt.details['Message Text'].trim().length > 0
+            ? pkt.details['Message Text']
+            : pkt.summary;
+        const phyText =
+          pkt.phyLabel ?? `SF${pkt.sf}/${pkt.bandwidthHz / 1000}k · ${pkt.codingRate}`;
+        const detailEntries = Object.entries(pkt.details).filter(
+          ([k, v]) => k !== 'Message Text' && v !== null && v !== undefined && String(v).trim() !== '',
+        );
+
+        return (
+          <div
+            className="m-inspector-screen"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Packet Inspector"
+          >
+            <div className="m-inspector-topbar">
+              <button
+                type="button"
+                className="m-inspector-back"
+                onClick={() => {
+                  setInlineAliasOpen(false);
+                  setMobileInspectorOpen(false);
+                }}
+              >
+                ‹ Back
+              </button>
+              <strong className="m-inspector-title">Packet Inspector</strong>
+              <button
+                type="button"
+                className="m-inspector-copy"
+                onClick={() => handleCopy('mobile-msg', messageText || pkt.payloadHex)}
+              >
+                {copiedKey === 'mobile-msg' ? 'Copied ✓' : 'Copy'}
+              </button>
+            </div>
+
+            <div className="m-inspector-scroll">
+              {/* Card 1: Source Header & Quick Alias */}
+              <section className="m-card m-insp-source-card">
+                <div className="m-insp-source-meta">
+                  <span className={`proto-pill proto-${pkt.protocol}`}>
+                    {formatProtocolLabel(pkt.protocol)}
+                  </span>
+                  <span className="mono m-insp-ts">
+                    {formatTime(pkt.timestampMs)} ·{' '}
+                    {(pkt.freqHz / 1_000_000).toFixed(pkt.protocol === 'adsb' ? 1 : 4)} MHz
+                  </span>
+                </div>
+                <div className="m-insp-source-row">
+                  <div className="m-insp-source-names">
+                    <div className="m-insp-primary-name">
+                      {resolved ? (
+                        <span className={`source-alias-badge color-${resolved.color}`}>
+                          {resolved.alias}
+                        </span>
+                      ) : (
+                        <span className="mono">{pkt.sourceLabel}</span>
+                      )}
+                    </div>
+                    {resolved && (
+                      <div className="m-insp-raw-id mono">Raw: {pkt.sourceLabel}</div>
+                    )}
+                    {resolved?.notes && (
+                      <div className="m-insp-notes">{resolved.notes}</div>
+                    )}
+                  </div>
+                  {onUpsertSourceAlias && pkt.sourceLabel && (
+                    <button
+                      type="button"
+                      className="m-seg-pill active"
+                      onClick={() =>
+                        inlineAliasOpen ? setInlineAliasOpen(false) : openInlineAliasForPacket(pkt)
+                      }
+                    >
+                      {inlineAliasOpen ? 'Cancel' : resolved ? '✎ Edit Alias' : '+ Alias'}
+                    </button>
+                  )}
+                </div>
+
+                {inlineAliasOpen && (
+                  <form
+                    className="alias-inline-form"
+                    onSubmit={(e) => handleSaveInlineAlias(e, pkt)}
+                  >
+                    <div className="alias-form-row">
+                      <input
+                        type="text"
+                        className="alias-input"
+                        value={inlineAliasName}
+                        onChange={(e) => setInlineAliasName(e.target.value)}
+                        placeholder="Alias name"
+                        aria-label="Source alias name"
+                        autoFocus
+                      />
+                      <select
+                        className="alias-select"
+                        value={inlineAliasScope}
+                        onChange={(e) => setInlineAliasScope(e.target.value)}
+                        aria-label="Alias protocol scope"
+                      >
+                        <option value={pkt.protocol}>{formatProtocolLabel(pkt.protocol)} only</option>
+                        <option value="all">All protocols</option>
+                      </select>
+                    </div>
+                    <div className="alias-form-row">
+                      <input
+                        type="text"
+                        className="alias-input"
+                        value={inlineAliasNotes}
+                        onChange={(e) => setInlineAliasNotes(e.target.value)}
+                        placeholder="Optional notes…"
+                        aria-label="Source alias notes"
+                      />
+                      <div className="alias-color-row">
+                        {SOURCE_ALIAS_COLORS.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            className={`alias-color-dot ${inlineAliasColor === c.id ? 'active' : ''}`}
+                            style={{ background: c.swatch }}
+                            onClick={() => setInlineAliasColor(c.id)}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <div className="alias-form-actions">
+                      <button
+                        type="submit"
+                        className="m-btn sm primary"
+                        disabled={!inlineAliasName.trim()}
+                      >
+                        Save Alias
+                      </button>
+                      {resolved && onDeleteSourceAlias && (
+                        <button
+                          type="button"
+                          className="m-btn sm danger"
+                          onClick={() => {
+                            onDeleteSourceAlias(resolved.id);
+                            setInlineAliasOpen(false);
+                          }}
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
+              </section>
+
+              {/* Card 2: Full Decoded Message */}
+              <section className="m-card">
+                <div className="m-card-eyebrow">DECODED MESSAGE</div>
+                <div className="m-insp-message">
+                  {renderHighlightedText(messageText, 'Message Text')}
+                </div>
+              </section>
+
+              {/* Card 3: Actionable Extracted Entities */}
+              {extracted.length > 0 && (
+                <section className="m-card">
+                  <div className="m-card-eyebrow">EXTRACTED ENTITIES</div>
+                  <div className="m-insp-entities">
+                    {extracted.map((m, idx) => {
+                      const isGeo = m.category === 'coordinate' || m.category === 'postal';
+                      const icon =
+                        m.category === 'coordinate'
+                          ? '📍'
+                          : m.category === 'postal'
+                            ? '📮'
+                            : m.category === 'date'
+                              ? '📅'
+                              : '🕒';
+                      const key = `m-ext-${idx}-${m.value}`;
+                      return isGeo && onFocusRadar ? (
+                        <button
+                          key={key}
+                          type="button"
+                          className={`m-insp-entity-row cat-${m.category}`}
+                          onClick={() => {
+                            setMobileInspectorOpen(false);
+                            onFocusRadar(pkt);
+                          }}
+                        >
+                          <span className="mono">
+                            {icon} {m.normalized ?? m.value}
+                          </span>
+                          <span className="m-insp-entity-cta">Open on Map →</span>
+                        </button>
+                      ) : (
+                        <button
+                          key={key}
+                          type="button"
+                          className={`m-insp-entity-row cat-${m.category}`}
+                          onClick={() => handleCopy(key, m.normalized ?? m.value)}
+                        >
+                          <span className="mono">
+                            {icon} {m.value}
+                            {m.normalized && m.normalized !== m.value ? ` (${m.normalized})` : ''}
+                          </span>
+                          <span className="m-insp-entity-cta">
+                            {copiedKey === key ? 'Copied ✓' : 'Copy'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Card 4: RF & Protocol Details */}
+              <section className="m-card">
+                <div className="m-card-eyebrow">RF &amp; PROTOCOL DETAILS</div>
+                <div className="m-radar-metrics-grid mono">
+                  <div className="m-radar-metric-box">
+                    <span>SNR</span>
+                    <strong className="accent">+{pkt.snrDb.toFixed(1)} dB</strong>
+                  </div>
+                  <div className="m-radar-metric-box">
+                    <span>PHY / RATE</span>
+                    <strong>{phyText}</strong>
+                  </div>
+                  <div className="m-radar-metric-box">
+                    <span>CRC / FEC</span>
+                    <strong className={pkt.crcValid === false ? 'warn' : ''}>
+                      {pkt.crcValid === null ? 'NONE' : pkt.crcValid ? 'OK ✓' : 'BAD'}
+                    </strong>
+                  </div>
+                </div>
+                {detailEntries.length > 0 && (
+                  <div className="m-insp-kv-list">
+                    {detailEntries.map(([k, v]) => (
+                      <div key={k} className="m-insp-kv">
+                        <span>{k}</span>
+                        <strong className="mono">
+                          {typeof v === 'string' ? renderHighlightedText(v, k) : String(v)}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Card 5: Raw Hex & Burst Export */}
+              <section className="m-card">
+                <div className="m-insp-hex-head">
+                  <div className="m-card-eyebrow">RAW HEX PAYLOAD</div>
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={() => handleCopy('mobile-hex', pkt.payloadHex)}
+                  >
+                    {copiedKey === 'mobile-hex' ? 'Copied' : 'Copy Hex'}
+                  </button>
+                </div>
+                <div className="inspector-hex mono">{pkt.payloadHex}</div>
+                {pkt.burstId && hasSavedBurst(pkt.burstId) && (
+                  <button
+                    type="button"
+                    className="m-btn secondary"
+                    onClick={() => onExportBurst(pkt.burstId!)}
+                  >
+                    Save IQ Burst JSON
+                  </button>
+                )}
+              </section>
+            </div>
+          </div>
+        );
+      })()}
     </section>
   );
 };

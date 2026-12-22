@@ -1,4 +1,5 @@
 import React from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import { TPMS_REGIONAL_FREQS } from '../../decoders/tpms/tpmsDissector';
 import type { TpmsDecoderConfig, TpmsLiveState } from '../../decoders/types';
 
@@ -37,12 +38,13 @@ export const TpmsPanel: React.FC<TpmsPanelProps> = ({
               Reset
             </button>
           )}
-          <button
-            className={`btn-tiny ${config.enabled ? 'btn-play' : ''}`}
-            onClick={() => onUpdateConfig({ enabled: !config.enabled })}
-          >
-            {config.enabled ? 'Listening' : 'Enable'}
-          </button>
+          <ToggleSwitch
+            checked={config.enabled}
+            onChange={(enabled) => onUpdateConfig({ enabled })}
+            onLabel="Listening"
+            offLabel="Off"
+            ariaLabel="Enable TPMS decoder"
+          />
         </div>
       </div>
 
