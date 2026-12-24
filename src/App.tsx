@@ -93,6 +93,21 @@ import {
   type LabelCategory,
   type LabelColor,
 } from './sdr/labelsStore';
+import {
+  appendPacketsToDb,
+  clearPacketLogDb,
+  countStoredPacketsInDb,
+  exportAllStoredPacketsFromDb,
+  filterPacketsForPersistence,
+  isIndexedDbAvailable,
+  loadPacketLogPrefs,
+  loadRecentPacketsFromDb,
+  mergeRestoredPackets,
+  prunePacketLogDb,
+  savePacketLogPrefs,
+  serializePacketsJsonl,
+  type PacketLogPrefs,
+} from './sdr/packetLogStore';
 import type { IQSource } from './sdr/iqSource';
 import {
   computeVisibleSpanNorm,
@@ -487,6 +502,107 @@ export const App: React.FC = () => {
   } | null>(null);
   const [packetSubView, setPacketSubView] = useState<PacketConsoleSubView>('packets');
   const [packetExtractedCount, setPacketExtractedCount] = useState(0);
+  const [packetLogPrefs, setPacketLogPrefs] = useState<PacketLogPrefs>(() => loadPacketLogPrefs());
+  const packetLogPrefsRef = useRef<PacketLogPrefs>(packetLogPrefs);
+  packetLogPrefsRef.current = packetLogPrefs;
+  const [storedPacketCount, setStoredPacketCount] = useState<number>(0);
+  const pendingPersistQueueRef = useRef<DecodedPacket[]>([]);
+  const persistFlushTimerRef = useRef<number | null>(null);
+  const indexedDbSupported = useMemo(() => isIndexedDbAvailable(), []);
+
+  const flushPendingPacketLog = useCallback(() => {
+    if (persistFlushTimerRef.current !== null) {
+      window.clearTimeout(persistFlushTimerRef.current);
+      persistFlushTimerRef.current = null;
+    }
+    const queue = pendingPersistQueueRef.current;
+    if (queue.length === 0) return;
+    pendingPersistQueueRef.current = [];
+    const prefs = packetLogPrefsRef.current;
+    if (!prefs.enabled) return;
+    void appendPacketsToDb(queue, prefs.maxPackets).then((count) => {
+      if (count > 0) setStoredPacketCount(count);
+    });
+  }, []);
+
+  const enqueuePacketsForDb = useCallback(
+    (incoming: readonly DecodedPacket[]) => {
+      const toSave = filterPacketsForPersistence(incoming, packetLogPrefsRef.current);
+      if (toSave.length === 0) return;
+      pendingPersistQueueRef.current.push(...toSave);
+      if (pendingPersistQueueRef.current.length >= 64) {
+        flushPendingPacketLog();
+        return;
+      }
+      if (persistFlushTimerRef.current === null) {
+        persistFlushTimerRef.current = window.setTimeout(flushPendingPacketLog, 550);
+      }
+    },
+    [flushPendingPacketLog],
+  );
+
+  // Hydrate recent persisted packets from IndexedDB on startup & flush on tab hide/close
+  useEffect(() => {
+    if (!indexedDbSupported) return;
+    let alive = true;
+    const initLimit = Math.min(1000, packetLogPrefsRef.current.maxPackets);
+    void Promise.all([loadRecentPacketsFromDb(initLimit), countStoredPacketsInDb()]).then(
+      ([restored, totalCount]) => {
+        if (!alive) return;
+        setStoredPacketCount(totalCount);
+        if (restored.length > 0) {
+          setDecodedPackets((prev) => mergeRestoredPackets(prev, restored, 1000));
+        }
+      },
+    );
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingPacketLog();
+    };
+    const onPageHide = () => flushPendingPacketLog();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      alive = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      flushPendingPacketLog();
+    };
+  }, [indexedDbSupported, flushPendingPacketLog]);
+
+  const handleUpdatePacketLogPrefs = useCallback((partial: Partial<PacketLogPrefs>) => {
+    setPacketLogPrefs((prev) => {
+      const next: PacketLogPrefs = { ...prev, ...partial };
+      savePacketLogPrefs(next);
+      if (next.maxPackets < prev.maxPackets) {
+        void prunePacketLogDb(next.maxPackets).then((count) => setStoredPacketCount(count));
+      }
+      return next;
+    });
+  }, []);
+
+  const handleImportPacketLog = useCallback(
+    async (incoming: readonly DecodedPacket[]): Promise<number> => {
+      if (incoming.length === 0) return 0;
+      setDecodedPackets((prev) => mergeRestoredPackets(prev, incoming, 1000));
+      if (packetLogPrefsRef.current.enabled && indexedDbSupported) {
+        const count = await appendPacketsToDb(incoming, packetLogPrefsRef.current.maxPackets);
+        setStoredPacketCount(count);
+      }
+      return incoming.length;
+    },
+    [indexedDbSupported],
+  );
+
+  const handleClearPacketLogDb = useCallback(async () => {
+    pendingPersistQueueRef.current = [];
+    if (persistFlushTimerRef.current !== null) {
+      window.clearTimeout(persistFlushTimerRef.current);
+      persistFlushTimerRef.current = null;
+    }
+    await clearPacketLogDb();
+    setStoredPacketCount(0);
+  }, []);
   const [showAstroOnMobile, setShowAstroOnMobile] = useState<boolean>(() => {
     try {
       return localStorage.getItem('websdr.showAstroOnMobile.v1') === 'true';
@@ -1006,7 +1122,8 @@ export const App: React.FC = () => {
     decoderWorker.onmessage = (event: MessageEvent<DecoderWorkerOutbound>) => {
       const msg = event.data;
       if (msg.type === 'packets' && msg.packets.length > 0) {
-        setDecodedPackets((prev) => [...msg.packets, ...prev].slice(0, 250));
+        setDecodedPackets((prev) => [...msg.packets, ...prev].slice(0, 1000));
+        enqueuePacketsForDb(msg.packets);
         setConsoleOpen(true);
       } else if (msg.type === 'adsbAircraft') {
         setAdsbAircraft(msg.aircraft);
@@ -4428,6 +4545,23 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', listener);
   }, []);
 
+  const handleExportFullPacketLog = async () => {
+    flushPendingPacketLog();
+    const stored = await exportAllStoredPacketsFromDb();
+    const list = stored.length > 0 ? stored : decodedPackets;
+    if (list.length === 0) return;
+    const jsonl = serializePacketsJsonl(list);
+    const blob = new Blob([jsonl], { type: 'application/x-ndjson' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `websdr-packet-log-${new Date().toISOString().slice(0, 10)}.jsonl`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   const handleClearAllPackets = () => {
     setDecodedPackets([]);
     setAdsbAircraft([]);
@@ -4441,6 +4575,9 @@ export const App: React.FC = () => {
     setTpmsState(null);
     setGeoState(null);
     setPagerState(null);
+    if (packetLogPrefsRef.current.enabled) {
+      void handleClearPacketLogDb();
+    }
     postToDecoder({ type: 'clearAdsb' });
     postToDecoder({ type: 'clearDmr' });
     postToDecoder({ type: 'clearTetra' });
@@ -4479,6 +4616,13 @@ export const App: React.FC = () => {
     onDeleteSourceAlias: handleDeleteSourceAlias,
     onImportSourceAliases: handleImportSourceAliases,
     onClearSourceAliases: handleClearSourceAliases,
+    packetLogPrefs,
+    storedPacketCount,
+    indexedDbAvailable: indexedDbSupported,
+    onUpdatePacketLogPrefs: handleUpdatePacketLogPrefs,
+    onExportFullPacketLog: () => void handleExportFullPacketLog(),
+    onImportPacketLog: handleImportPacketLog,
+    onClearPacketLogDb: () => void handleClearPacketLogDb(),
   };
 
   const showDockedConsole = !isMobile && consoleOpen && viewMode !== 'packets';

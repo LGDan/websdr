@@ -22,7 +22,13 @@ import {
   type SourceAliasColor,
   type SourceAliasDraft,
 } from '../../sdr/sourceAliasesStore';
+import {
+  PACKET_LOG_RETENTION_OPTIONS,
+  parseImportedPackets,
+  type PacketLogPrefs,
+} from '../../sdr/packetLogStore';
 import { PacketTimeline, TIMELINE_WINDOW_OPTIONS } from './PacketTimeline';
+import { ToggleSwitch } from './ToggleSwitch';
 
 export type PacketConsoleVariant = 'docked' | 'full';
 export type PacketConsoleSubView = 'packets' | 'extracted' | 'aliases' | 'aircraft' | 'bursts';
@@ -85,6 +91,13 @@ interface PacketConsoleProps {
     mode: 'merge' | 'replace',
   ) => { added: number; updated: number };
   onClearSourceAliases?: () => void;
+  packetLogPrefs?: PacketLogPrefs;
+  storedPacketCount?: number;
+  indexedDbAvailable?: boolean;
+  onUpdatePacketLogPrefs?: (partial: Partial<PacketLogPrefs>) => void;
+  onExportFullPacketLog?: () => void;
+  onImportPacketLog?: (packets: readonly DecodedPacket[]) => Promise<number>;
+  onClearPacketLogDb?: () => void;
   onClose?: () => void;
   onExpandFull?: () => void;
   onDockBottom?: () => void;
@@ -143,6 +156,13 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   onDeleteSourceAlias,
   onImportSourceAliases,
   onClearSourceAliases,
+  packetLogPrefs,
+  storedPacketCount = 0,
+  indexedDbAvailable = true,
+  onUpdatePacketLogPrefs,
+  onExportFullPacketLog,
+  onImportPacketLog,
+  onClearPacketLogDb,
   onClose,
   onExpandFull,
   onDockBottom,
@@ -160,6 +180,29 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   const [mgrProtocolFilter, setMgrProtocolFilter] = useState<string>('all');
   const [mobileAliasAddOpen, setMobileAliasAddOpen] = useState(false);
   const [mobileAliasFilterOpen, setMobileAliasFilterOpen] = useState(false);
+  const [logSettingsOpen, setLogSettingsOpen] = useState(false);
+  const [logImportStatus, setLogImportStatus] = useState<string | null>(null);
+  const packetLogFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportPacketLogFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportPacketLog) return;
+    try {
+      const text = await file.text();
+      const { packets: parsed, skipped } = parseImportedPackets(text);
+      if (parsed.length === 0) {
+        setLogImportStatus('No valid packets found in file.');
+        return;
+      }
+      const added = await onImportPacketLog(parsed);
+      setLogImportStatus(
+        `Imported ${added.toLocaleString()} packets${skipped > 0 ? ` (${skipped} skipped)` : ''}.`,
+      );
+    } catch {
+      setLogImportStatus('Failed to read packet log file.');
+    }
+  };
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [protocolFilter, setProtocolFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -778,6 +821,13 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
 
   return (
     <section className={`packet-console ${isFull ? 'is-full' : 'is-docked'} ${isMobile ? 'is-mobile' : ''}`}>
+      <input
+        ref={packetLogFileInputRef}
+        type="file"
+        accept=".jsonl,.ndjson,.json,application/json,text/plain"
+        style={{ display: 'none' }}
+        onChange={(e) => void handleImportPacketLogFile(e)}
+      />
       {!(isMobile && isFull) && (
       <div className="packet-console-header">
         <div className="packet-console-title">
@@ -826,6 +876,17 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
           </div>
         </div>
         <div className="header-actions">
+          {isFull && packetLogPrefs && onUpdatePacketLogPrefs && (
+            <button
+              type="button"
+              className={`btn-tiny ${logSettingsOpen ? 'btn-play' : ''}`}
+              onClick={() => setLogSettingsOpen((o) => !o)}
+              title="IndexedDB persistent packet log settings, full JSONL export & import"
+            >
+              {packetLogPrefs.enabled && <span className="tab-dot live" style={{ marginRight: 4 }} />}
+              DB Log ({storedPacketCount.toLocaleString()})
+            </button>
+          )}
           {isFull && view === 'packets' && filteredPackets.length > 0 && (
             <button
               type="button"
@@ -878,6 +939,84 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
           )}
         </div>
       </div>
+      )}
+
+      {/* Desktop IndexedDB Persistence Settings Bar */}
+      {isFull && !isMobile && logSettingsOpen && packetLogPrefs && onUpdatePacketLogPrefs && (
+        <div className="packet-log-bar">
+          <div className="packet-log-bar-group">
+            <ToggleSwitch
+              checked={packetLogPrefs.enabled}
+              disabled={!indexedDbAvailable}
+              onChange={(enabled) => onUpdatePacketLogPrefs({ enabled })}
+              label="Auto-Save (IndexedDB)"
+              variant="green"
+            />
+            <ToggleSwitch
+              checked={packetLogPrefs.excludeAdsb}
+              disabled={!packetLogPrefs.enabled}
+              onChange={(excludeAdsb) => onUpdatePacketLogPrefs({ excludeAdsb })}
+              label="Exclude ADS-B"
+              variant="accent"
+              title="Skip high-volume 1090 MHz ADS-B frames so they don't evict pager/DMR/ACARS/APRS history"
+            />
+            <label className="packet-log-retention">
+              <span>Keep</span>
+              <select
+                className="alias-select mono"
+                value={packetLogPrefs.maxPackets}
+                onChange={(e) => onUpdatePacketLogPrefs({ maxPackets: Number(e.target.value) })}
+              >
+                {PACKET_LOG_RETENTION_OPTIONS.map((n) => (
+                  <option key={n} value={n}>
+                    {n >= 1000 ? `${n / 1000}k` : n} pkts
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="mono device-meta">
+              {indexedDbAvailable
+                ? `${storedPacketCount.toLocaleString()} stored`
+                : 'IndexedDB unavailable'}
+            </span>
+          </div>
+          <div className="packet-log-bar-group">
+            {logImportStatus && <span className="packet-log-status">{logImportStatus}</span>}
+            {onExportFullPacketLog && (
+              <button
+                type="button"
+                className="btn-tiny"
+                disabled={storedPacketCount === 0 && packets.length === 0}
+                onClick={onExportFullPacketLog}
+                title="Export all persisted packets from IndexedDB as newline-delimited JSON (.jsonl)"
+              >
+                Export JSONL
+              </button>
+            )}
+            {onImportPacketLog && (
+              <button
+                type="button"
+                className="btn-tiny"
+                onClick={() => packetLogFileInputRef.current?.click()}
+                title="Import packets from a .jsonl or .json export file into IndexedDB"
+              >
+                Import Log
+              </button>
+            )}
+            {onClearPacketLogDb && storedPacketCount > 0 && (
+              <button
+                type="button"
+                className="btn-tiny btn-stop"
+                onClick={() => {
+                  onClearPacketLogDb();
+                  setLogImportStatus('Cleared IndexedDB packet log.');
+                }}
+              >
+                Purge DB
+              </button>
+            )}
+          </div>
+        </div>
       )}
 
       {isFull && (!isMobile || view === 'packets') && (
@@ -2160,6 +2299,92 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                 </span>
               </button>
             </div>
+
+            {/* Persistent IndexedDB Packet Log Controls on Mobile */}
+            {packetLogPrefs && onUpdatePacketLogPrefs && (
+              <>
+                <div className="m-card-eyebrow" style={{ marginTop: 8 }}>
+                  PERSISTENT PACKET LOG (INDEXEDDB · {storedPacketCount.toLocaleString()} SAVED)
+                </div>
+                <div className="m-toggle-list">
+                  <button
+                    type="button"
+                    className="m-toggle-row"
+                    disabled={!indexedDbAvailable}
+                    onClick={() => onUpdatePacketLogPrefs({ enabled: !packetLogPrefs.enabled })}
+                    aria-pressed={packetLogPrefs.enabled}
+                  >
+                    <span>Auto-Save packets across sessions</span>
+                    <span className={`m-switch ${packetLogPrefs.enabled ? 'on cat-coordinate' : ''}`}>
+                      <span className="m-switch-thumb" />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="m-toggle-row"
+                    disabled={!packetLogPrefs.enabled}
+                    onClick={() =>
+                      onUpdatePacketLogPrefs({ excludeAdsb: !packetLogPrefs.excludeAdsb })
+                    }
+                    aria-pressed={packetLogPrefs.excludeAdsb}
+                  >
+                    <span>Exclude ADS-B (1090 MHz)</span>
+                    <span className={`m-switch ${packetLogPrefs.excludeAdsb ? 'on' : ''}`}>
+                      <span className="m-switch-thumb" />
+                    </span>
+                  </button>
+                </div>
+
+                <div className="m-seg-grid mono" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
+                  {PACKET_LOG_RETENTION_OPTIONS.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`m-seg-pill ${packetLogPrefs.maxPackets === n ? 'active' : ''}`}
+                      onClick={() => onUpdatePacketLogPrefs({ maxPackets: n })}
+                    >
+                      {n / 1000}k
+                    </button>
+                  ))}
+                </div>
+
+                {logImportStatus && <div className="packet-log-status">{logImportStatus}</div>}
+
+                <div className="m-alias-io-row">
+                  {onExportFullPacketLog && (
+                    <button
+                      type="button"
+                      className="m-btn secondary"
+                      disabled={storedPacketCount === 0 && packets.length === 0}
+                      onClick={onExportFullPacketLog}
+                    >
+                      Export JSONL
+                    </button>
+                  )}
+                  {onImportPacketLog && (
+                    <button
+                      type="button"
+                      className="m-btn secondary"
+                      onClick={() => packetLogFileInputRef.current?.click()}
+                    >
+                      Import Log
+                    </button>
+                  )}
+                  {onClearPacketLogDb && storedPacketCount > 0 && (
+                    <button
+                      type="button"
+                      className="m-btn danger"
+                      onClick={() => {
+                        onClearPacketLogDb();
+                        setLogImportStatus('Cleared IndexedDB packet log.');
+                      }}
+                    >
+                      Purge DB
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
