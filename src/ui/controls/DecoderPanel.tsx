@@ -1771,6 +1771,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
         </>
       ) : activeDecoder === 'gsm' ? (
         <GsmPanel
+          regionProfile={regionProfile}
           config={gsmConfig}
           state={gsmState}
           tunedFreqHz={centerFreqHz + vfoOffsetHz}
@@ -1785,6 +1786,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
         />
       ) : activeDecoder === 'lte' ? (
         <LtePanel
+          regionProfile={regionProfile}
           config={lteConfig}
           state={lteState}
           centerFreqHz={centerFreqHz}

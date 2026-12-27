@@ -1493,13 +1493,20 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     if (msg.kind === 'nbiot') {
       const iq = modulateSyntheticNbIotIq({
         sampleRateHz: 256_000,
-        ncellId: 284,
-        cfoHz: 1_420,
+        ncellId: 102,
+        txPorts: 2,
+        sfnMsb4: 6,
+        hyperSfnLsb2: 2,
+        schedulingInfoSIB1: 5,
+        systemInfoValueTag: 17,
+        operationMode: 'guardband',
+        rasterOffsetKhz: 2.5,
+        cfoHz: 595,
         snrDb: 16,
       });
       const phy = new LtePhyScanner();
       phy.configure(256_000, 'nbiot');
-      const dets = phy.processIq(iq, iq.length >>> 1, 925_682_500, Date.now());
+      const dets = phy.processIq(iq, iq.length >>> 1, 801_402_500, Date.now());
       const packets: DecodedPacket[] = [];
       for (const d of dets) {
         packets.push(...lteTracker.ingestDetection(d));

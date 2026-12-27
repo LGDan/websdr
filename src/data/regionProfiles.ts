@@ -46,6 +46,19 @@ export interface IsmRegionalPreset {
   freqHz: number;
 }
 
+export interface GsmRegionalPreset {
+  label: string;
+  freqHz: number;
+  hint: string;
+}
+
+export interface LteRegionalPreset {
+  label: string;
+  freqHz: number;
+  hint: string;
+  mode: 'lte' | 'nbiot';
+}
+
 export interface AcarsPresetConfig {
   label: string;
   centerFreqHz: number;
@@ -105,6 +118,14 @@ export interface RegionProfile {
   lora: {
     bandLabel: string;
     presets: readonly LoraRegionalPreset[];
+  };
+  gsm: {
+    available: boolean;
+    note?: string;
+    presets: readonly GsmRegionalPreset[];
+  };
+  lte: {
+    presets: readonly LteRegionalPreset[];
   };
 }
 
@@ -389,6 +410,24 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
       bandLabel: 'Global (EU868 / US915)',
       presets: GLOBAL_LORA_PRESETS,
     },
+    gsm: {
+      available: true,
+      presets: [
+        { label: 'P-GSM 935–960', freqHz: 940_000_000, hint: 'Primary GSM-900 downlink (ARFCN 25)' },
+        { label: 'E-GSM 925–935', freqHz: 930_000_000, hint: 'Extended GSM-900 downlink (ARFCN 999)' },
+        { label: 'GSM-R 921–925', freqHz: 923_000_000, hint: 'Railway GSM-R downlink' },
+        { label: 'GSM-850 869–894', freqHz: 874_000_000, hint: 'Americas GSM-850 downlink (ARFCN 153)' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B20 806M', freqHz: 806_000_000, mode: 'lte', hint: 'LTE Band 20 800 MHz DL (EARFCN 6300)' },
+        { label: 'B8 935M', freqHz: 935_000_000, mode: 'lte', hint: 'LTE Band 8 900 MHz DL (EARFCN 3550)' },
+        { label: 'B28 773M', freqHz: 773_000_000, mode: 'lte', hint: 'LTE Band 28 700 MHz APT DL (EARFCN 9360)' },
+        { label: 'B12 739M', freqHz: 739_000_000, mode: 'lte', hint: 'LTE Band 12 700 MHz DL (EARFCN 5110)' },
+        { label: 'B5 881.5M', freqHz: 881_500_000, mode: 'lte', hint: 'LTE Band 5 850 MHz DL (EARFCN 2525)' },
+      ],
+    },
   },
   {
     id: 'uk',
@@ -412,6 +451,24 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
     lora: {
       bandLabel: 'EU868',
       presets: EU868_LORA_PRESETS,
+    },
+    gsm: {
+      available: true,
+      presets: [
+        { label: 'O2 / Voda 935–960', freqHz: 940_000_000, hint: 'UK P-GSM-900 downlink (O2 & Vodafone, ARFCN 25)' },
+        { label: 'E-GSM 925–935', freqHz: 930_000_000, hint: 'UK Extended GSM-900 downlink (ARFCN 999)' },
+        { label: 'Network Rail GSM-R', freqHz: 923_000_000, hint: 'UK Railways GSM-R downlink (921–925 MHz)' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B20 O2 806M', freqHz: 806_000_000, mode: 'lte', hint: 'UK Band 20 O2 10 MHz (EARFCN 6300)' },
+        { label: 'B20 Voda 816M', freqHz: 816_000_000, mode: 'lte', hint: 'UK Band 20 Vodafone 10 MHz (EARFCN 6400)' },
+        { label: 'B20 EE 796M', freqHz: 796_000_000, mode: 'lte', hint: 'UK Band 20 EE 5 MHz (EARFCN 6200)' },
+        { label: 'B8 930.1M', freqHz: 930_100_000, mode: 'lte', hint: 'UK Band 8 900 MHz LTE center (EARFCN 3501)' },
+        { label: 'NB-IoT O2 801.4M', freqHz: 801_402_500, mode: 'nbiot', hint: 'UK O2 Band 20 Guard-Band NB-IoT PRB (-4.5975 MHz from 806 MHz)' },
+        { label: 'NB-IoT Voda 811.4M', freqHz: 811_402_500, mode: 'nbiot', hint: 'UK Vodafone Band 20 Guard-Band NB-IoT PRB (-4.5975 MHz from 816 MHz)' },
+      ],
     },
   },
   {
@@ -437,6 +494,23 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
       bandLabel: 'EU868',
       presets: EU868_LORA_PRESETS,
     },
+    gsm: {
+      available: true,
+      presets: [
+        { label: 'Telekom / Voda 940M', freqHz: 940_000_000, hint: 'Germany P-GSM-900 (Telekom & Vodafone)' },
+        { label: 'O2 DE E-GSM 930M', freqHz: 930_000_000, hint: 'Germany Extended GSM-900 (O2 / Telefónica DE)' },
+        { label: 'DB GSM-R 923M', freqHz: 923_000_000, hint: 'Deutsche Bahn GSM-R downlink (921–925 MHz)' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B20 O2 796M', freqHz: 796_000_000, mode: 'lte', hint: 'Germany Band 20 O2 10 MHz (EARFCN 6200)' },
+        { label: 'B20 Voda 806M', freqHz: 806_000_000, mode: 'lte', hint: 'Germany Band 20 Vodafone 10 MHz (EARFCN 6300)' },
+        { label: 'B20 Telekom 816M', freqHz: 816_000_000, mode: 'lte', hint: 'Germany Band 20 Telekom 10 MHz (EARFCN 6400)' },
+        { label: 'B8 947.5M', freqHz: 947_500_000, mode: 'lte', hint: 'Germany Band 8 900 MHz LTE (EARFCN 3675)' },
+        { label: 'NB-IoT DT 811.4M', freqHz: 811_402_500, mode: 'nbiot', hint: 'Germany Telekom Band 20 Guard-Band NB-IoT PRB' },
+      ],
+    },
   },
   {
     id: 'fr',
@@ -460,6 +534,23 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
     lora: {
       bandLabel: 'EU868',
       presets: EU868_LORA_PRESETS,
+    },
+    gsm: {
+      available: true,
+      presets: [
+        { label: 'Orange / SFR 945M', freqHz: 945_000_000, hint: 'France P-GSM-900 (Orange, SFR, Bouygues)' },
+        { label: 'E-GSM 930M', freqHz: 930_000_000, hint: 'France Extended GSM-900 downlink' },
+        { label: 'SNCF GSM-R 923M', freqHz: 923_000_000, hint: 'France SNCF Railways GSM-R (921–925 MHz)' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B20 Bouygues 796M', freqHz: 796_000_000, mode: 'lte', hint: 'France Band 20 Bouygues 10 MHz (EARFCN 6200)' },
+        { label: 'B20 SFR 806M', freqHz: 806_000_000, mode: 'lte', hint: 'France Band 20 SFR 10 MHz (EARFCN 6300)' },
+        { label: 'B20 Orange 816M', freqHz: 816_000_000, mode: 'lte', hint: 'France Band 20 Orange 10 MHz (EARFCN 6400)' },
+        { label: 'B28 Free 773M', freqHz: 773_000_000, mode: 'lte', hint: 'France Band 28 700 MHz LTE Free Mobile (EARFCN 9360)' },
+        { label: 'NB-IoT B20 811.4M', freqHz: 811_402_500, mode: 'nbiot', hint: 'France Band 20 Guard-Band NB-IoT PRB' },
+      ],
     },
   },
   {
@@ -485,6 +576,23 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
       bandLabel: 'EU868',
       presets: EU868_LORA_PRESETS,
     },
+    gsm: {
+      available: true,
+      presets: [
+        { label: 'KPN / Odido 940M', freqHz: 940_000_000, hint: 'Netherlands P-GSM-900 downlink' },
+        { label: 'E-GSM 930M', freqHz: 930_000_000, hint: 'Netherlands Extended GSM-900 downlink' },
+        { label: 'ProRail GSM-R 923M', freqHz: 923_000_000, hint: 'Netherlands ProRail GSM-R (921–925 MHz)' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B20 Voda 796M', freqHz: 796_000_000, mode: 'lte', hint: 'Netherlands Band 20 Vodafone 10 MHz (EARFCN 6200)' },
+        { label: 'B20 KPN 806M', freqHz: 806_000_000, mode: 'lte', hint: 'Netherlands Band 20 KPN 10 MHz (EARFCN 6300)' },
+        { label: 'B20 Odido 816M', freqHz: 816_000_000, mode: 'lte', hint: 'Netherlands Band 20 Odido 10 MHz (EARFCN 6400)' },
+        { label: 'B28 773M', freqHz: 773_000_000, mode: 'lte', hint: 'Netherlands Band 28 700 MHz LTE (EARFCN 9360)' },
+        { label: 'NB-IoT B20 801.4M', freqHz: 801_402_500, mode: 'nbiot', hint: 'Netherlands Band 20 Guard-Band NB-IoT PRB' },
+      ],
+    },
   },
   {
     id: 'ch',
@@ -508,6 +616,23 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
     lora: {
       bandLabel: 'EU868',
       presets: EU868_LORA_PRESETS,
+    },
+    gsm: {
+      available: true,
+      note: 'Public 2G GSM networks in Switzerland have been retired; SBB railway GSM-R (921–925 MHz) remains active.',
+      presets: [
+        { label: 'SBB GSM-R 923M', freqHz: 923_000_000, hint: 'Swiss Federal Railways (SBB) GSM-R downlink' },
+        { label: 'P-GSM 940M (Border)', freqHz: 940_000_000, hint: 'Cross-border DE/FR/IT GSM-900' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B20 Salt 796M', freqHz: 796_000_000, mode: 'lte', hint: 'Switzerland Band 20 Salt 10 MHz (EARFCN 6200)' },
+        { label: 'B20 Sunrise 806M', freqHz: 806_000_000, mode: 'lte', hint: 'Switzerland Band 20 Sunrise 10 MHz (EARFCN 6300)' },
+        { label: 'B20 Swisscom 816M', freqHz: 816_000_000, mode: 'lte', hint: 'Switzerland Band 20 Swisscom 10 MHz (EARFCN 6400)' },
+        { label: 'B8 935M', freqHz: 935_000_000, mode: 'lte', hint: 'Switzerland Band 8 900 MHz LTE (EARFCN 3550)' },
+        { label: 'NB-IoT B20 811.4M', freqHz: 811_402_500, mode: 'nbiot', hint: 'Switzerland Band 20 Guard-Band NB-IoT PRB' },
+      ],
     },
   },
   {
@@ -533,6 +658,24 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
       bandLabel: 'EU868',
       presets: EU868_LORA_PRESETS,
     },
+    gsm: {
+      available: true,
+      note: 'Public 2G GSM is phasing out in Norway (2025–2027); Bane NOR railway GSM-R (921–925 MHz) remains active.',
+      presets: [
+        { label: 'Telenor / Telia 940M', freqHz: 940_000_000, hint: 'Norway P-GSM-900 downlink' },
+        { label: 'E-GSM 930M', freqHz: 930_000_000, hint: 'Norway Extended GSM-900 downlink' },
+        { label: 'Bane NOR GSM-R 923M', freqHz: 923_000_000, hint: 'Norway Bane NOR Railway GSM-R' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B20 Ice 796M', freqHz: 796_000_000, mode: 'lte', hint: 'Norway Band 20 Ice 10 MHz (EARFCN 6200)' },
+        { label: 'B20 Telenor 806M', freqHz: 806_000_000, mode: 'lte', hint: 'Norway Band 20 Telenor 10 MHz (EARFCN 6300)' },
+        { label: 'B20 Telia 816M', freqHz: 816_000_000, mode: 'lte', hint: 'Norway Band 20 Telia 10 MHz (EARFCN 6400)' },
+        { label: 'B28 773M', freqHz: 773_000_000, mode: 'lte', hint: 'Norway Band 28 700 MHz LTE (EARFCN 9360)' },
+        { label: 'NB-IoT B20 801.4M', freqHz: 801_402_500, mode: 'nbiot', hint: 'Norway Band 20 Guard-Band NB-IoT PRB' },
+      ],
+    },
   },
   {
     id: 'it',
@@ -557,6 +700,23 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
       bandLabel: 'EU868',
       presets: EU868_LORA_PRESETS,
     },
+    gsm: {
+      available: true,
+      presets: [
+        { label: 'TIM / Voda / Wind 945M', freqHz: 945_000_000, hint: 'Italy P-GSM-900 downlink' },
+        { label: 'E-GSM 930M', freqHz: 930_000_000, hint: 'Italy Extended GSM-900 downlink' },
+        { label: 'RFI GSM-R 923M', freqHz: 923_000_000, hint: 'Italy Rete Ferroviaria Italiana GSM-R' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B20 WindTre 796M', freqHz: 796_000_000, mode: 'lte', hint: 'Italy Band 20 WindTre 10 MHz (EARFCN 6200)' },
+        { label: 'B20 Voda 806M', freqHz: 806_000_000, mode: 'lte', hint: 'Italy Band 20 Vodafone IT 10 MHz (EARFCN 6300)' },
+        { label: 'B20 TIM 816M', freqHz: 816_000_000, mode: 'lte', hint: 'Italy Band 20 TIM 10 MHz (EARFCN 6400)' },
+        { label: 'B28 773M', freqHz: 773_000_000, mode: 'lte', hint: 'Italy Band 28 700 MHz LTE (EARFCN 9360)' },
+        { label: 'NB-IoT B20 801.4M', freqHz: 801_402_500, mode: 'nbiot', hint: 'Italy Band 20 Guard-Band NB-IoT PRB' },
+      ],
+    },
   },
   {
     id: 'au',
@@ -580,6 +740,23 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
     lora: {
       bandLabel: 'AU915',
       presets: AU915_LORA_PRESETS,
+    },
+    gsm: {
+      available: false,
+      note: 'Public 2G GSM networks in Australia were retired in 2016–2018 (Telstra, Optus, Vodafone). Private railway GSM-R operates in select regions.',
+      presets: [
+        { label: 'GSM-R 923M', freqHz: 923_000_000, hint: 'Private railway GSM-R downlink' },
+        { label: 'P-GSM 940M', freqHz: 940_000_000, hint: 'GSM-900 band (retired in AU)' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B28 Telstra 768M', freqHz: 768_000_000, mode: 'lte', hint: 'Australia Band 28 Telstra 20 MHz (EARFCN 9310)' },
+        { label: 'B28 Optus 783M', freqHz: 783_000_000, mode: 'lte', hint: 'Australia Band 28 Optus 10 MHz (EARFCN 9460)' },
+        { label: 'B5 881.5M', freqHz: 881_500_000, mode: 'lte', hint: 'Australia Band 5 850 MHz LTE (EARFCN 2525)' },
+        { label: 'B8 947.5M', freqHz: 947_500_000, mode: 'lte', hint: 'Australia Band 8 900 MHz LTE (EARFCN 3675)' },
+        { label: 'NB-IoT B28 777.4M', freqHz: 777_402_500, mode: 'nbiot', hint: 'Australia Band 28 Guard-Band NB-IoT PRB' },
+      ],
     },
   },
   {
@@ -614,6 +791,23 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
       bandLabel: 'US915',
       presets: US915_LORA_PRESETS,
     },
+    gsm: {
+      available: true,
+      note: 'Most US 2G GSM-850 networks have been retired; remaining T-Mobile 2G operates primarily on 1900 MHz (above standard RTL-SDR range).',
+      presets: [
+        { label: 'GSM-850 874M', freqHz: 874_000_000, hint: 'US GSM-850 downlink (869–894 MHz)' },
+        { label: 'GSM-850 884M', freqHz: 884_000_000, hint: 'US GSM-850 upper downlink block' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B12 734M', freqHz: 734_000_000, mode: 'lte', hint: 'US Band 12 700 MHz (T-Mobile / AT&T, EARFCN 5060)' },
+        { label: 'B13 Verizon 751M', freqHz: 751_000_000, mode: 'lte', hint: 'US Band 13 Verizon 10 MHz (EARFCN 5230)' },
+        { label: 'B71 T-Mob 622M', freqHz: 622_000_000, mode: 'lte', hint: 'US Band 71 600 MHz T-Mobile (EARFCN 68636)' },
+        { label: 'B5 881.5M', freqHz: 881_500_000, mode: 'lte', hint: 'US Band 5 850 MHz LTE (AT&T / Verizon, EARFCN 2525)' },
+        { label: 'NB-IoT B13 746.4M', freqHz: 746_402_500, mode: 'nbiot', hint: 'US Band 13 Guard-Band NB-IoT PRB' },
+      ],
+    },
   },
   {
     id: 'ca',
@@ -647,6 +841,23 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
       bandLabel: 'US915',
       presets: US915_LORA_PRESETS,
     },
+    gsm: {
+      available: true,
+      note: 'Rogers operates limited legacy GSM-850 (869–894 MHz) in parts of Canada; Bell and Telus have retired 2G.',
+      presets: [
+        { label: 'Rogers GSM-850 874M', freqHz: 874_000_000, hint: 'Canada GSM-850 downlink (869–894 MHz)' },
+        { label: 'GSM-850 884M', freqHz: 884_000_000, hint: 'Canada GSM-850 upper downlink block' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B12 734M', freqHz: 734_000_000, mode: 'lte', hint: 'Canada Band 12 700 MHz (Rogers / Bell / Telus, EARFCN 5060)' },
+        { label: 'B13 751M', freqHz: 751_000_000, mode: 'lte', hint: 'Canada Band 13 700 MHz (Bell / Telus, EARFCN 5230)' },
+        { label: 'B71 622M', freqHz: 622_000_000, mode: 'lte', hint: 'Canada Band 71 600 MHz LTE (EARFCN 68636)' },
+        { label: 'B5 881.5M', freqHz: 881_500_000, mode: 'lte', hint: 'Canada Band 5 850 MHz LTE (EARFCN 2525)' },
+        { label: 'NB-IoT B12 729.4M', freqHz: 729_402_500, mode: 'nbiot', hint: 'Canada Band 12 Guard-Band NB-IoT PRB' },
+      ],
+    },
   },
   {
     id: 'jp',
@@ -679,6 +890,22 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
     lora: {
       bandLabel: 'AS923',
       presets: AS923_LORA_PRESETS,
+    },
+    gsm: {
+      available: false,
+      note: '2G GSM was never deployed in Japan (Japan used PDC and moved directly to 3G/4G/5G).',
+      presets: [
+        { label: 'P-GSM 940M', freqHz: 940_000_000, hint: 'International GSM-900 (not used in Japan)' },
+      ],
+    },
+    lte: {
+      presets: [
+        { label: 'B19 Docomo 882.5M', freqHz: 882_500_000, mode: 'lte', hint: 'Japan Band 19 NTT Docomo 15 MHz (EARFCN 6075)' },
+        { label: 'B18 KDDI 867.5M', freqHz: 867_500_000, mode: 'lte', hint: 'Japan Band 18 KDDI au 15 MHz (EARFCN 5925)' },
+        { label: 'B8 SoftBank 952.5M', freqHz: 952_500_000, mode: 'lte', hint: 'Japan Band 8 SoftBank 15 MHz (EARFCN 3725)' },
+        { label: 'B28 778M', freqHz: 778_000_000, mode: 'lte', hint: 'Japan Band 28 700 MHz LTE (EARFCN 9410)' },
+        { label: 'NB-IoT B8 945.4M', freqHz: 945_402_500, mode: 'nbiot', hint: 'Japan Band 8 Guard-Band NB-IoT PRB' },
+      ],
     },
   },
 ];

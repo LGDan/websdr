@@ -1425,6 +1425,9 @@ export const App: React.FC = () => {
         const lteTransfers: Transferable[] = [];
         for (const d of msg.detections) {
           if (d.pbchSoftBits) lteTransfers.push(d.pbchSoftBits.buffer);
+          if (d.npbchSubblocks) {
+            for (const sb of d.npbchSubblocks) lteTransfers.push(sb.buffer);
+          }
         }
         decoderWorker.postMessage(
           {

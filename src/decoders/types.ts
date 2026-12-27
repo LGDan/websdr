@@ -816,6 +816,8 @@ export interface LteRawDetection {
   cfoHz: number;
   ppmError: number | null;
   pbchSoftBits: Int8Array | null;
+  /** NB-IoT 80 ms combined NPBCH sub-blocks (each 200 soft bits, >= 8 blocks for 640 ms TTI). */
+  npbchSubblocks?: Int8Array[] | null;
 }
 
 export interface LteCellInfo {
@@ -830,6 +832,7 @@ export interface LteCellInfo {
   dlBandwidthMhz: number | null;
   txPorts: number | null;
   sfn: number | null;
+  nbOperationMode?: string | null;
   snrDb: number;
   cfoHz: number;
   ppmError: number | null;
@@ -856,6 +859,12 @@ export interface LteLiveState {
   sfn: number | null;
   phichDuration: string | null;
   phichNg: string | null;
+  nbOperationMode: string | null;
+  nbRasterOffsetKhz: number | null;
+  nbSib1Sched: number | null;
+  nbSiValueTag: number | null;
+  nbHyperSfnLsb: number | null;
+  nbAccessBarring: boolean | null;
   syncCount: number;
   mibCount: number;
   seenCells: LteCellInfo[];

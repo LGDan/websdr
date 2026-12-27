@@ -310,6 +310,9 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         const lteTransfers: Transferable[] = [];
         for (const d of result.lteDetections) {
           if (d.pbchSoftBits) lteTransfers.push(d.pbchSoftBits.buffer);
+          if (d.npbchSubblocks) {
+            for (const sb of d.npbchSubblocks) lteTransfers.push(sb.buffer);
+          }
         }
         postOutbound(
           {

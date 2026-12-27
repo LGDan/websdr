@@ -1,6 +1,14 @@
-import { buildLteMib24Bits, encodeLtePbch } from './lteDissector';
+import {
+  buildLteMib24Bits,
+  buildNbIotMib34Bits,
+  encodeLtePbch,
+  encodeNbIotNpbch,
+  type NbIotOperationMode,
+} from './lteDissector';
 import {
   buildLteSssSequence,
+  buildNbIotSf0NrsRef,
+  buildNbIotSymbolScramPhasors,
   fft128,
   LTE_PSS_FREQ_IM,
   LTE_PSS_FREQ_RE,
@@ -12,8 +20,9 @@ import {
 
 /**
  * End-to-end 4G LTE & NB-IoT Synthetic OFDM RF Signal Generator.
- * Generates genuine 3GPP TS 36.211 waveforms (PSS + SSS + PBCH/MIB at 2.048 MSPS,
- * or NB-IoT NPSS + NSSS at 256 kHz) for loopback self-tests and Vitest verification.
+ * Generates genuine 3GPP TS 36.211 waveforms:
+ *  - Standard 4G LTE: PSS + SSS + PBCH/MIB at 2.048 MSPS
+ *  - 4G NB-IoT: NPSS + NSSS + 2-Port NRS + Rel-14 Alamouti SFBC NPBCH (MIB-NB) at 256 kHz
  */
 
 export interface SyntheticLteOptions {
@@ -29,6 +38,13 @@ export interface SyntheticLteOptions {
 export interface SyntheticNbIotOptions {
   sampleRateHz?: number;
   ncellId?: number;
+  txPorts?: 1 | 2;
+  sfnMsb4?: number;
+  hyperSfnLsb2?: number;
+  schedulingInfoSIB1?: number;
+  systemInfoValueTag?: number;
+  operationMode?: NbIotOperationMode;
+  rasterOffsetKhz?: -7.5 | -2.5 | 2.5 | 7.5;
   cfoHz?: number;
   snrDb?: number;
 }
@@ -44,7 +60,6 @@ function makePrng(seed: number): () => number {
   };
 }
 
-/** Places one 128-pt IFFT symbol with CP into `outI/outQ` at `pos`, returning next position. */
 function writeOfdmSym(
   fRe: Float32Array,
   fIm: Float32Array,
@@ -56,7 +71,6 @@ function writeOfdmSym(
   const tRe = new Float32Array(fRe);
   const tIm = new Float32Array(fIm);
   fft128(tRe, tIm, true);
-  // Scale up so symbol RMS ~ 1.0
   const gain = 12;
   for (let k = 0; k < cpLen; k++) {
     const src = 128 - cpLen + k;
@@ -70,7 +84,6 @@ function writeOfdmSym(
   return pos + cpLen + 128;
 }
 
-/** Resamples 1.92 MSPS complex baseband to `targetRateHz` with CFO + AWGN. */
 function finalizeResample(
   inI: Float32Array,
   inQ: Float32Array,
@@ -83,7 +96,6 @@ function finalizeResample(
   const outLen = Math.floor((inI.length - 2) / step);
   const out = new Float32Array(outLen * 2);
 
-  // Measure active signal RMS
   let power = 0;
   let activeCnt = 0;
   for (let i = 0; i < inI.length; i++) {
@@ -114,10 +126,6 @@ function finalizeResample(
   return out;
 }
 
-/**
- * Generates 17 ms of genuine 4G LTE FDD downlink signal (Subframe 0 PSS/SSS/PBCH + Subframe 5 PSS/SSS)
- * resampled to `sampleRateHz` (default 2.048 MSPS).
- */
 export function modulateSyntheticLteFrameIq(opts: SyntheticLteOptions = {}): Float32Array {
   const targetFs = opts.sampleRateHz ?? 2_048_000;
   const pci = (opts.pci ?? 347) % 504;
@@ -129,7 +137,6 @@ export function modulateSyntheticLteFrameIq(opts: SyntheticLteOptions = {}): Flo
   const cfoHz = opts.cfoHz ?? -1_850;
   const snrDb = opts.snrDb ?? 16;
 
-  // Build 18 ms at 1.92 MSPS (34,560 samples) with arbitrary 420-sample leading offset
   const total192 = 34_560;
   const bufI = new Float32Array(total192);
   const bufQ = new Float32Array(total192);
@@ -157,23 +164,20 @@ export function modulateSyntheticLteFrameIq(opts: SyntheticLteOptions = {}): Flo
         const fIm = new Float32Array(128);
 
         if (slot === 0 && l === 5) {
-          // SSS symbol
           for (let n = 0; n < 62; n++) {
             const bin = n < 31 ? 128 - 31 + n : n - 31 + 1;
             fRe[bin] = sss[n];
           }
         } else if (slot === 0 && l === 6) {
-          // PSS symbol
           for (let n = 0; n < 62; n++) {
             const bin = n < 31 ? 128 - 31 + n : n - 31 + 1;
             fRe[bin] = pssRe[n];
             fIm[bin] = pssIm[n];
           }
         } else if (sfNum === 0 && slot === 1 && l < 4) {
-          // PBCH symbols l=0..3 of Slot 1
           const invSqrt2 = 0.70710678;
           for (let sc = 0; sc < 72; sc++) {
-            if (l < 2 && sc % 3 === vShiftMod3) continue; // CRS reserved
+            if (l < 2 && sc % 3 === vShiftMod3) continue;
             const bin = sc < 36 ? 128 - 36 + sc : sc - 36 + 1;
             const b0 = pbch480[pbchBitIdx++];
             const b1 = pbch480[pbchBitIdx++];
@@ -187,7 +191,6 @@ export function modulateSyntheticLteFrameIq(opts: SyntheticLteOptions = {}): Flo
     }
   };
 
-  // Frame 0 starts at sample 600: SF0 (600), SF5 (10200), Frame 1 SF0 (19800)
   populateSubframe(600, 0);
   populateSubframe(600 + 9_600, 5);
   populateSubframe(600 + 19_200, 0);
@@ -196,28 +199,146 @@ export function modulateSyntheticLteFrameIq(opts: SyntheticLteOptions = {}): Flo
 }
 
 /**
- * Generates 24 ms of genuine 4G NB-IoT downlink signal (NPSS in SF5 + NSSS in even-frame SF9)
- * at `sampleRateHz` (default 256 kHz).
+ * Generates 780 ms (78 frames) of genuine 4G NB-IoT downlink signal at `sampleRateHz` (default 256 kHz),
+ * containing NPSS (SF5), NSSS (even-frame SF9), 2-Port NRS (SF0), and a complete 640 ms Rel-14 NPBCH (MIB-NB)!
  */
 export function modulateSyntheticNbIotIq(opts: SyntheticNbIotOptions = {}): Float32Array {
   const targetFs = opts.sampleRateHz ?? 256_000;
-  const ncellId = (opts.ncellId ?? 284) % 504;
-  const cfoHz = opts.cfoHz ?? 1_420;
+  const ncellId = (opts.ncellId ?? 102) % 504;
+  const txPorts = opts.txPorts ?? 2;
+  const sfnMsb4 = (opts.sfnMsb4 ?? 6) & 0x0f;
+  const schedulingInfoSIB1 = (opts.schedulingInfoSIB1 ?? 5) & 0x0f;
+  const systemInfoValueTag = (opts.systemInfoValueTag ?? 17) & 0x1f;
+  const operationMode = opts.operationMode ?? 'guardband';
+  const rasterOffsetKhz = opts.rasterOffsetKhz ?? 2.5;
+  const cfoHz = opts.cfoHz ?? -1_420;
   const snrDb = opts.snrDb ?? 16;
 
-  // 24 ms at 1.92 MSPS = 46,080 samples
-  const total192 = 46_080;
+  // 78 frames at 1.92 MSPS = 1,497,600 samples -> resampled to 256 kHz = 199,680 samples (0.78 s)
+  const numFrames = 78;
+  const lead = 480;
+  const total192 = lead + numFrames * 19_200 + 2400;
   const bufI = new Float32Array(total192);
   const bufQ = new Float32Array(total192);
 
   const u = (ncellId % 126) + 3;
   const q = Math.floor(ncellId / 126);
   const bq = NBIOT_NSSS_BQ[q];
-  const thetaF = 0.25; // nf mod 8 == 2
-  const k0 = -6; // 12 subcarriers centered symmetrically around DC (-6..+5)
+  const k0 = -6;
+  const vs = ncellId % 6;
+  const vMod3 = ncellId % 3;
+  const skipLs = new Set([4, 5, 6, 7, 8, 11, 12, 13]);
 
-  const writeNpssSf = (sfStart: number): void => {
-    let pos = sfStart;
+  const mib34 = buildNbIotMib34Bits({
+    sfnMsb4,
+    hyperSfnLsb2: opts.hyperSfnLsb2 ?? 2,
+    schedulingInfoSIB1,
+    systemInfoValueTag,
+    abEnabled: false,
+    operationMode,
+    rasterOffsetKhz,
+  });
+  const npbch1600 = encodeNbIotNpbch(mib34, ncellId, txPorts);
+  const nrsRef = buildNbIotSf0NrsRef(ncellId);
+  const phTables = Array.from({ length: 8 }, (_, j) => buildNbIotSymbolScramPhasors(ncellId, j));
+
+  // Optional 2-port channel gains (simulate realistic MIMO with different phases on Port 0 vs Port 1)
+  const h0Re = 0.85, h0Im = 0.25;
+  const h1Re = txPorts === 2 ? -0.35 : 0;
+  const h1Im = txPorts === 2 ? 0.78 : 0;
+  const invSqrt2 = 0.70710678;
+
+  for (let f = 0; f < numFrames; f++) {
+    const fStart = lead + f * 19_200;
+
+    // 1. Subframe 0: NPBCH (MIB-NB) + NRS (l=5,6,12,13)
+    const sb = Math.floor((f % 64) / 8); // 0..7
+    const rep = f & 7; // 0..7
+    const ph = phTables[rep];
+    const sbBits = npbch1600.subarray(sb * 200, (sb + 1) * 200);
+    // Modulate 100 QPSK symbols for this sub-block
+    const qpskRe = new Float32Array(100);
+    const qpskIm = new Float32Array(100);
+    for (let m = 0; m < 100; m++) {
+      qpskRe[m] = sbBits[2 * m] ? -invSqrt2 : invSqrt2;
+      qpskIm[m] = sbBits[2 * m + 1] ? -invSqrt2 : invSqrt2;
+    }
+
+    let pos = fStart;
+    let mIdx = 0;
+    for (let slot = 0; slot < 2; slot++) {
+      for (let l = 0; l < 7; l++) {
+        const cp = l === 0 ? 10 : 9;
+        const lTot = slot * 7 + l;
+        const fRe = new Float32Array(128);
+        const fIm = new Float32Array(128);
+
+        if (lTot >= 3) {
+          // Data REs (always even count per symbol -> Alamouti pairs)
+          const rowSc: number[] = [];
+          for (let sc = 0; sc < 12; sc++) {
+            if (!(skipLs.has(lTot) && sc % 3 === vMod3)) rowSc.push(sc);
+          }
+          for (let pi = 0; pi < rowSc.length; pi += 2) {
+            const ka = rowSc[pi];
+            const kb = rowSc[pi + 1];
+            const s0r = qpskRe[mIdx], s0i = qpskIm[mIdx];
+            const s1r = qpskRe[mIdx + 1], s1i = qpskIm[mIdx + 1];
+
+            // Transmit diversity: Port 0 = [s0, s1], Port 1 = [-conj(s1), conj(s0)]
+            let y0r = h0Re * s0r - h0Im * s0i;
+            let y0i = h0Re * s0i + h0Im * s0r;
+            let y1r = h0Re * s1r - h0Im * s1i;
+            let y1i = h0Re * s1i + h0Im * s1r;
+            if (txPorts === 2) {
+              // Add H1 * (-conj(s1)) to y0, H1 * conj(s0) to y1
+              y0r += -(h1Re * s1r + h1Im * s1i);
+              y0i += h1Re * s1i - h1Im * s1r;
+              y1r += h1Re * s0r + h1Im * s0i;
+              y1i += h1Im * s0r - h1Re * s0i;
+            }
+            // Apply Rel-14 symbol-level scrambling AFTER SFBC!
+            const p0r = ph.re[mIdx], p0i = ph.im[mIdx];
+            const p1r = ph.re[mIdx + 1], p1i = ph.im[mIdx + 1];
+            const binA = (k0 + ka + 128) & 127;
+            const binB = (k0 + kb + 128) & 127;
+            fRe[binA] = y0r * p0r - y0i * p0i;
+            fIm[binA] = y0r * p0i + y0i * p0r;
+            fRe[binB] = y1r * p1r - y1i * p1i;
+            fIm[binB] = y1r * p1i + y1i * p1r;
+            mIdx += 2;
+          }
+
+          // Add SF0 NRS pilots on l = 5, 6, 12, 13
+          if (l === 5 || l === 6) {
+            const ri = slot * 2 + (l === 5 ? 0 : 1);
+            const v0 = l === 5 ? 0 : 3;
+            const v1 = l === 5 ? 3 : 0;
+            const k0a = (v0 + vs) % 6;
+            const k0b = 6 + k0a;
+            const k1a = (v1 + vs) % 6;
+            const k1b = 6 + k1a;
+            const r0r = nrsRef.r0Re[ri], r0i = nrsRef.r0Im[ri];
+            const r1r = nrsRef.r1Re[ri], r1i = nrsRef.r1Im[ri];
+
+            fRe[(k0 + k0a + 128) & 127] = h0Re * r0r - h0Im * r0i;
+            fIm[(k0 + k0a + 128) & 127] = h0Re * r0i + h0Im * r0r;
+            fRe[(k0 + k0b + 128) & 127] = h0Re * r1r - h0Im * r1i;
+            fIm[(k0 + k0b + 128) & 127] = h0Re * r1i + h0Im * r1r;
+            if (txPorts === 2) {
+              fRe[(k0 + k1a + 128) & 127] = h1Re * r0r - h1Im * r0i;
+              fIm[(k0 + k1a + 128) & 127] = h1Re * r0i + h1Im * r0r;
+              fRe[(k0 + k1b + 128) & 127] = h1Re * r1r - h1Im * r1i;
+              fIm[(k0 + k1b + 128) & 127] = h1Re * r1i + h1Im * r1r;
+            }
+          }
+        }
+        pos = writeOfdmSym(fRe, fIm, cp, bufI, bufQ, pos);
+      }
+    }
+
+    // 2. Subframe 5: NPSS
+    pos = fStart + 5 * 1920;
     for (let slot = 0; slot < 2; slot++) {
       for (let l = 0; l < 7; l++) {
         const cp = l === 0 ? 10 : 9;
@@ -235,39 +356,36 @@ export function modulateSyntheticNbIotIq(opts: SyntheticNbIotOptions = {}): Floa
         pos = writeOfdmSym(fRe, fIm, cp, bufI, bufQ, pos);
       }
     }
-  };
 
-  const writeNsssSf = (sfStart: number): void => {
-    let pos = sfStart;
-    for (let slot = 0; slot < 2; slot++) {
-      for (let l = 0; l < 7; l++) {
-        const cp = l === 0 ? 10 : 9;
-        const lTot = slot * 7 + l;
-        const fRe = new Float32Array(128);
-        const fIm = new Float32Array(128);
-        if (lTot >= 3) {
-          const symIdx = lTot - 3;
-          for (let sc = 0; sc < 12; sc++) {
-            const n = symIdx * 12 + sc;
-            const np = n % 131;
-            const ang = -2 * Math.PI * thetaF * n - (Math.PI * u * np * (np + 1)) / 131;
-            const sgn = bq[n & 127];
-            const bin = (k0 + sc + 128) & 127;
-            fRe[bin] = sgn * Math.cos(ang);
-            fIm[bin] = sgn * Math.sin(ang);
+    // 3. Subframe 9 (even frames only): NSSS
+    if (f % 2 === 0) {
+      const thetaF = 0.25 * ((f >> 1) & 3);
+      pos = fStart + 9 * 1920;
+      for (let slot = 0; slot < 2; slot++) {
+        for (let l = 0; l < 7; l++) {
+          const cp = l === 0 ? 10 : 9;
+          const lTot = slot * 7 + l;
+          const fRe = new Float32Array(128);
+          const fIm = new Float32Array(128);
+          if (lTot >= 3) {
+            const symIdx = lTot - 3;
+            for (let sc = 0; sc < 12; sc++) {
+              const n = symIdx * 12 + sc;
+              const np = n % 131;
+              const ang = -2 * Math.PI * thetaF * n - (Math.PI * u * np * (np + 1)) / 131;
+              const sgn = bq[n & 127];
+              const bin = (k0 + sc + 128) & 127;
+              fRe[bin] = sgn * Math.cos(ang);
+              fIm[bin] = sgn * Math.sin(ang);
+            }
           }
+          pos = writeOfdmSym(fRe, fIm, cp, bufI, bufQ, pos);
         }
-        pos = writeOfdmSym(fRe, fIm, cp, bufI, bufQ, pos);
       }
     }
-  };
+  }
 
-  // Frame 0 (even): SF5 NPSS at 1000, SF9 NSSS at 1000 + 7680
-  writeNpssSf(1000);
-  writeNsssSf(1000 + 4 * 1920);
-  // Frame 1 (odd): SF5 NPSS at 1000 + 19200
-  writeNpssSf(1000 + 19_200);
-
-  // Shift back by +7.5 kHz so subcarriers -6..+5 map cleanly with center at 0 Hz (or keep k0=-6 directly)
-  return finalizeResample(bufI, bufQ, targetFs, cfoHz, snrDb, 0x9b107c43);
+  // Shift by +7.5 kHz because k0=-6 centers the 12 subcarriers (-6..+5) at -0.5*15 kHz = -7.5 kHz,
+  // so the synthesized PRB sits centered at 0 Hz + cfoHz!
+  return finalizeResample(bufI, bufQ, targetFs, cfoHz + 7_500, snrDb, 0x9b107c43);
 }

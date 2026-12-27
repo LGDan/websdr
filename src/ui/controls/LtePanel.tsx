@@ -1,8 +1,10 @@
 import React from 'react';
+import type { RegionProfile } from '../../data/regionProfiles';
 import type { LteDecoderConfig, LteDecoderMode, LteLiveState } from '../../decoders/types';
 import { ToggleSwitch } from './ToggleSwitch';
 
 interface LtePanelProps {
+  regionProfile: RegionProfile;
   config: LteDecoderConfig;
   state: LteLiveState | null;
   centerFreqHz: number;
@@ -18,15 +20,8 @@ interface LtePanelProps {
   onRunLoopback: (kind: 'lte' | 'nbiot') => void;
 }
 
-const LTE_BAND_PRESETS = [
-  { label: 'UK B20 O2 806M', freqHz: 806_000_000, hint: 'UK Band 20 O2 10 MHz (EARFCN 6300)' },
-  { label: 'UK B20 Voda 816M', freqHz: 816_000_000, hint: 'UK Band 20 Vodafone 10 MHz (EARFCN 6400)' },
-  { label: 'UK B20 EE 796M', freqHz: 796_000_000, hint: 'UK Band 20 EE 5 MHz (EARFCN 6200)' },
-  { label: 'UK B8 930.1M', freqHz: 930_100_000, hint: 'UK Band 8 900 MHz LTE center (EARFCN 3501)' },
-  { label: 'UK B8 945.1M', freqHz: 945_100_000, hint: 'UK Band 8 900 MHz LTE center (EARFCN 3651)' },
-] as const;
-
 export const LtePanel: React.FC<LtePanelProps> = ({
+  regionProfile,
   config,
   state,
   centerFreqHz,
@@ -47,6 +42,8 @@ export const LtePanel: React.FC<LtePanelProps> = ({
   const suggestedPpm =
     ppmError !== null ? Math.max(-100, Math.min(100, Math.round(currentPpm - ppmError))) : null;
   const rateTooLowForLte = config.mode === 'lte' && sampleRateHz < 1_900_000;
+
+  const isNbIot = (state?.locked ? state.mode : config.mode) === 'nbiot';
 
   return (
     <>
@@ -107,12 +104,15 @@ export const LtePanel: React.FC<LtePanelProps> = ({
         </div>
       )}
 
+      <div className="field-label-row">
+        <span>{regionProfile.name} Presets</span>
+      </div>
       <div className="preset-row">
-        {LTE_BAND_PRESETS.map((p) => (
+        {regionProfile.lte.presets.map((p) => (
           <button
             key={p.label}
             className="btn-chip"
-            onClick={() => onTuneLteFreq(p.freqHz, 'lte')}
+            onClick={() => onTuneLteFreq(p.freqHz, p.mode)}
             title={p.hint}
           >
             {p.label}
@@ -126,8 +126,10 @@ export const LtePanel: React.FC<LtePanelProps> = ({
           <span className={`tetra-lock-badge ${locked ? 'locked' : ''}`}>
             {locked
               ? state?.mibCount
-                ? 'MIB LOCK'
-                : config.mode === 'nbiot'
+                ? isNbIot
+                  ? 'MIB-NB LOCK'
+                  : 'MIB LOCK'
+                : isNbIot
                   ? 'NSSS LOCK'
                   : 'PSS/SSS LOCK'
               : config.enabled
@@ -136,9 +138,11 @@ export const LtePanel: React.FC<LtePanelProps> = ({
           </span>
           <span className="tetra-enc-badge clear mono">
             {state?.pci !== null && state?.pci !== undefined
-              ? `PCI ${state.pci} (${state.nId1}/${state.nId2})`
+              ? isNbIot
+                ? `NCellID ${state.pci}`
+                : `PCI ${state.pci} (${state.nId1}/${state.nId2})`
               : config.mode === 'nbiot'
-                ? 'NPSS / NSSS'
+                ? 'NPSS / NSSS / MIB-NB'
                 : 'PSS / SSS / MIB'}
           </span>
         </div>
@@ -191,31 +195,49 @@ export const LtePanel: React.FC<LtePanelProps> = ({
             </strong>
           </div>
           <div className="tetra-kv-row">
-            <span>DL Bandwidth</span>
+            <span>{isNbIot ? 'Op Mode' : 'DL Bandwidth'}</span>
             <strong>
-              {state?.dlBandwidthMhz !== null && state?.dlBandwidthMhz !== undefined
-                ? state.mode === 'nbiot'
-                  ? '180 kHz (1 PRB NB-IoT)'
-                  : `${state.dlBandwidthMhz} MHz (${state.dlPrbs} PRBs)`
-                : '—'}
+              {isNbIot
+                ? state?.nbOperationMode ??
+                  (state?.locked ? '180 kHz (1 PRB NB-IoT)' : '—')
+                : state?.dlBandwidthMhz !== null && state?.dlBandwidthMhz !== undefined
+                  ? `${state.dlBandwidthMhz} MHz (${state.dlPrbs} PRBs)`
+                  : '—'}
             </strong>
           </div>
           <div className="tetra-kv-row">
             <span>Tx Ports / SFN</span>
             <strong>
               {state?.txPorts !== null && state?.txPorts !== undefined
-                ? `${state.txPorts}T MIMO · SFN ${state.sfn ?? '—'}`
+                ? `${state.txPorts}T${state.txPorts > 1 ? ' MIMO' : ''} · SFN ${state.sfn ?? '—'}${
+                    isNbIot && state.nbHyperSfnLsb !== null
+                      ? ` · HSFN ${state.nbHyperSfnLsb}`
+                      : ''
+                  }`
                 : '—'}
             </strong>
           </div>
+          {isNbIot ? (
+            <div className="tetra-kv-row">
+              <span>SIB1 / SI Tag</span>
+              <strong>
+                {state?.nbSib1Sched !== null && state?.nbSib1Sched !== undefined
+                  ? `SIB1 #${state.nbSib1Sched} · Tag ${state.nbSiValueTag ?? '—'} · AB ${
+                      state.nbAccessBarring ? 'On' : 'Off'
+                    }`
+                  : '—'}
+              </strong>
+            </div>
+          ) : (
+            <div className="tetra-kv-row">
+              <span>PHICH</span>
+              <strong>
+                {state?.phichDuration ? `${state.phichDuration} · Ng=${state.phichNg}` : '—'}
+              </strong>
+            </div>
+          )}
           <div className="tetra-kv-row">
-            <span>PHICH</span>
-            <strong>
-              {state?.phichDuration ? `${state.phichDuration} · Ng=${state.phichNg}` : '—'}
-            </strong>
-          </div>
-          <div className="tetra-kv-row">
-            <span>Syncs / MIBs</span>
+            <span>Syncs / {isNbIot ? 'MIB-NB' : 'MIBs'}</span>
             <strong>
               {state?.syncCount ?? 0} sync · {state?.mibCount ?? 0} MIB
             </strong>
@@ -239,14 +261,18 @@ export const LtePanel: React.FC<LtePanelProps> = ({
                 onClick={() => onJumpToFreq(cell.freqHz)}
                 title={`Tune to ${(cell.freqHz / 1e6).toFixed(3)} MHz`}
               >
-                <span className="tetra-ssi">PCI {cell.pci}</span>
+                <span className="tetra-ssi">
+                  {cell.mode === 'nbiot' ? `NB ${cell.pci}` : `PCI ${cell.pci}`}
+                </span>
                 <span className="tetra-entity-desc">
                   {cell.mode === 'nbiot'
-                    ? 'NB-IoT'
+                    ? cell.nbOperationMode
+                      ? `${cell.nbOperationMode.split(' ')[0]} ${cell.txPorts ?? '?'}T`
+                      : 'NB-IoT'
                     : cell.dlBandwidthMhz
                       ? `${cell.dlBandwidthMhz}M ${cell.txPorts ?? '?'}T`
                       : 'LTE'}{' '}
-                  · {(cell.freqHz / 1e6).toFixed(1)} MHz
+                  · {(cell.freqHz / 1e6).toFixed(2)} MHz
                 </span>
                 <span className="tetra-entity-hits">×{cell.hits}</span>
               </div>
@@ -268,7 +294,7 @@ export const LtePanel: React.FC<LtePanelProps> = ({
           <button
             className="btn-tiny"
             onClick={() => onRunLoopback('nbiot')}
-            title="Synthesize a 180 kHz NB-IoT NPSS/NSSS signal (NCellID 284) and decode"
+            title="Synthesize a 180 kHz NB-IoT Guard-Band NPSS/NSSS/NRS/MIB-NB signal (NCellID 102, 2T) and decode"
           >
             Test NB-IoT
           </button>
@@ -276,9 +302,21 @@ export const LtePanel: React.FC<LtePanelProps> = ({
       </div>
 
       <p className="monitor-empty">
-        Tune the <strong>center frequency</strong> to the exact middle of a wide 4G LTE block (e.g.
-        806 / 816 / 930.1 MHz) at <strong>2.048 MSPS</strong> — PSS, SSS, and PBCH live inside the
-        central 1.4 MHz regardless of whether the cell is 5, 10, or 20 MHz wide!
+        {config.mode === 'nbiot' ? (
+          <>
+            Place the <strong>VFO cursor</strong> directly on a narrow <strong>180 kHz</strong>{' '}
+            NB-IoT carrier (often tucked into the guard-band edges of a 10 MHz LTE carrier, ±4.5975
+            MHz from center). Decodes <strong>NPSS</strong>, <strong>NSSS</strong>,{' '}
+            <strong>NRS</strong>, and the 640 ms <strong>NPBCH MIB-NB</strong>.
+          </>
+        ) : (
+          <>
+            Tune the <strong>center frequency</strong> to the exact middle of a wide 4G LTE block at{' '}
+            <strong>2.048 MSPS</strong> — PSS, SSS, and PBCH live inside the central 1.4 MHz
+            regardless of whether the cell is 5, 10, or 20 MHz wide. Select a Region in the top bar
+            for local carrier presets.
+          </>
+        )}
       </p>
     </>
   );

@@ -1,9 +1,11 @@
 import React from 'react';
+import type { RegionProfile } from '../../data/regionProfiles';
 import { gsmArfcnToFreqHz } from '../../decoders/gsm/gsmDissector';
 import type { GsmDecoderConfig, GsmLiveState } from '../../decoders/types';
 import { ToggleSwitch } from './ToggleSwitch';
 
 interface GsmPanelProps {
+  regionProfile: RegionProfile;
   config: GsmDecoderConfig;
   state: GsmLiveState | null;
   tunedFreqHz: number;
@@ -17,14 +19,8 @@ interface GsmPanelProps {
   onRunLoopback: () => void;
 }
 
-const GSM_BAND_PRESETS = [
-  { label: 'P-GSM 935–960', freqHz: 940_000_000, hint: 'UK/EU Primary GSM-900 (ARFCN 25)' },
-  { label: 'E-GSM 925–935', freqHz: 930_000_000, hint: 'UK/EU Extended GSM-900 (ARFCN 999)' },
-  { label: 'GSM-R 921–925', freqHz: 923_000_000, hint: 'Railways GSM-R (Network Rail / EU)' },
-  { label: 'GSM-850 (US)', freqHz: 874_000_000, hint: 'Americas GSM-850 Downlink' },
-] as const;
-
 export const GsmPanel: React.FC<GsmPanelProps> = ({
+  regionProfile,
   config,
   state,
   tunedFreqHz,
@@ -74,8 +70,15 @@ export const GsmPanel: React.FC<GsmPanelProps> = ({
           : `Start GSM at ${(tunedFreqHz / 1_000_000).toFixed(3)} MHz`}
       </button>
 
+      {regionProfile.gsm.note && (
+        <div className="monitor-empty">{regionProfile.gsm.note}</div>
+      )}
+
+      <div className="field-label-row">
+        <span>{regionProfile.name} Presets</span>
+      </div>
       <div className="preset-row">
-        {GSM_BAND_PRESETS.map((p) => (
+        {regionProfile.gsm.presets.map((p) => (
           <button
             key={p.label}
             className="btn-chip"
@@ -257,9 +260,10 @@ export const GsmPanel: React.FC<GsmPanelProps> = ({
       </div>
 
       <p className="monitor-empty">
-        Tune the VFO directly onto a narrow <strong>200 kHz</strong> GSM-900 BCCH spike (935–960
-        MHz in UK/EU). Locks onto the <strong>+67.7 kHz FCCH</strong> tone for instant RTL-SDR PPM
-        calibration, then decodes <strong>SCH</strong> and <strong>SI1–SI4</strong> cell info.
+        Tune the VFO directly onto a narrow <strong>200 kHz</strong> GSM BCCH beacon spike. Locks
+        onto the <strong>+67.7 kHz FCCH</strong> tone for instant RTL-SDR PPM calibration, then
+        decodes <strong>SCH</strong> and <strong>SI1–SI4</strong> cell info. Select a Region in the
+        top bar for local band presets.
       </p>
     </>
   );
