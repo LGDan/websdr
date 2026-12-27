@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { RegionProfile } from '../../data/regionProfiles';
 import type { LteDecoderConfig, LteDecoderMode, LteLiveState } from '../../decoders/types';
+import { ErrorStrip } from './ErrorStrip';
 import { ToggleSwitch } from './ToggleSwitch';
 
 interface LtePanelProps {
@@ -113,10 +114,9 @@ export const LtePanel: React.FC<LtePanelProps> = ({
       </button>
 
       {rateTooLowForLte && (
-        <div className="error-strip">
-          4G LTE PSS/PBCH requires ≥ 1.92 MSPS (currently {(sampleRateHz / 1_000_000).toFixed(3)}{' '}
-          MSPS). Click Start or set Sample Rate to 2.048 MSPS.
-        </div>
+        <ErrorStrip
+          message={`4G LTE PSS/PBCH requires ≥ 1.92 MSPS (currently ${(sampleRateHz / 1_000_000).toFixed(3)} MSPS). Click Start or set Sample Rate to 2.048 MSPS.`}
+        />
       )}
 
       <div className="field-label-row">

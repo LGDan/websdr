@@ -59,6 +59,7 @@ import type {
 } from '../../decoders/types';
 import type { DemodulationMode } from '../../types/sdr';
 import { AprsPanel } from './AprsPanel';
+import { ErrorStrip } from './ErrorStrip';
 import { GeoPanel } from './GeoPanel';
 import { GsmPanel } from './GsmPanel';
 import { LrptPanel } from './LrptPanel';
@@ -577,10 +578,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           })()}
 
           {Math.abs(sampleRateHz - 2_048_000) > 50_000 && (
-            <div className="error-strip">
-              DAB Mode I requires 2.048 MSPS sample rate (currently{' '}
-              {(sampleRateHz / 1_000_000).toFixed(3)} MSPS).
-            </div>
+            <ErrorStrip
+              message={`DAB Mode I requires 2.048 MSPS sample rate (currently ${(sampleRateHz / 1_000_000).toFixed(3)} MSPS).`}
+            />
           )}
 
           {regionProfile.dab.note && (
@@ -722,9 +722,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                 </div>
               )}
 
-              {dabAudioStatus.error && (
-                <div className="error-strip">{dabAudioStatus.error}</div>
-              )}
+              <ErrorStrip message={dabAudioStatus.error} />
             </div>
           )}
 
@@ -879,10 +877,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           </button>
 
           {sampleRateHz < 1_950_000 && (
-            <div className="error-strip">
-              ADS-B requires at least 2.0 MSPS sample rate (currently{' '}
-              {(sampleRateHz / 1_000_000).toFixed(3)} MSPS).
-            </div>
+            <ErrorStrip
+              message={`ADS-B requires at least 2.0 MSPS sample rate (currently ${(sampleRateHz / 1_000_000).toFixed(3)} MSPS).`}
+            />
           )}
 
           <div className="kv-row">

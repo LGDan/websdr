@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import type { ActiveDecoderId } from '../../decoders/types';
 import type { SignalDetectiveReport } from '../../dsp/signalDetective';
+import { ErrorStrip } from './ErrorStrip';
 
 interface SignalDetectivePanelProps {
   isConnected: boolean;
@@ -126,7 +127,7 @@ export const SignalDetectivePanel: React.FC<SignalDetectivePanelProps> = ({
         </div>
       )}
 
-      {error && <div className="error-strip">{error}</div>}
+      <ErrorStrip message={error} />
 
       {report ? (
         <div className="detective-report">

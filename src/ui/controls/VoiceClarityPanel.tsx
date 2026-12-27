@@ -1,4 +1,5 @@
 import React from 'react';
+import { ErrorStrip } from './ErrorStrip';
 import { ToggleSwitch } from './ToggleSwitch';
 import type { DenoiseEngine, RnnoiseStatus } from '../../types/sdr';
 
@@ -147,9 +148,7 @@ export const VoiceClarityPanel: React.FC<VoiceClarityPanelProps> = ({
           ))}
         </div>
 
-        {denoiseEngine === 'rnnoise' && rnnoiseError && (
-          <div className="error-strip">{rnnoiseError}</div>
-        )}
+        {denoiseEngine === 'rnnoise' && <ErrorStrip message={rnnoiseError} />}
 
         {denoiseEngine === 'rnnoise' && rnnoiseStatus === 'ready' && (
           <div className="meter-block">

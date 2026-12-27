@@ -96,6 +96,60 @@ export function fft128(re: Float32Array, im: Float32Array, inverse = false): voi
   }
 }
 
+// ─── Minimal Fast Radix-2 Complex FFT (N = 32, 480 kHz -> 15 kHz SCS for NB-IoT) ─
+
+const FFT32_REV = new Uint8Array(32);
+for (let i = 0; i < 32; i++) {
+  let x = i;
+  let r = 0;
+  for (let b = 0; b < 5; b++) {
+    r = (r << 1) | (x & 1);
+    x >>= 1;
+  }
+  FFT32_REV[i] = r;
+}
+
+const FFT32_COS = new Float32Array(16);
+const FFT32_SIN = new Float32Array(16);
+for (let k = 0; k < 16; k++) {
+  const ang = (-2 * Math.PI * k) / 32;
+  FFT32_COS[k] = Math.cos(ang);
+  FFT32_SIN[k] = Math.sin(ang);
+}
+
+function fft32(re: Float32Array, im: Float32Array): void {
+  for (let i = 0; i < 32; i++) {
+    const j = FFT32_REV[i];
+    if (j > i) {
+      const tr = re[i];
+      const ti = im[i];
+      re[i] = re[j];
+      im[i] = im[j];
+      re[j] = tr;
+      im[j] = ti;
+    }
+  }
+  for (let size = 2; size <= 32; size <<= 1) {
+    const half = size >> 1;
+    const step = 32 / size;
+    for (let i = 0; i < 32; i += size) {
+      for (let k = 0; k < half; k++) {
+        const tw = k * step;
+        const wr = FFT32_COS[tw];
+        const wi = FFT32_SIN[tw];
+        const uIdx = i + k;
+        const vIdx = uIdx + half;
+        const vr = re[vIdx] * wr - im[vIdx] * wi;
+        const vi = re[vIdx] * wi + im[vIdx] * wr;
+        re[vIdx] = re[uIdx] - vr;
+        im[vIdx] = im[uIdx] - vi;
+        re[uIdx] += vr;
+        im[uIdx] += vi;
+      }
+    }
+  }
+}
+
 // ─── 3GPP TS 36.211 §6.11.1 LTE PSS Zadoff-Chu Sequences (u = 25, 29, 34) ────
 
 const PSS_ROOTS = [25, 29, 34] as const;
@@ -333,6 +387,150 @@ export function buildNbIotSf0NrsRef(ncellId: number): NbIotSf0NrsRef {
   return buildNbIotSfNrsRef(ncellId, 0);
 }
 
+// ─── Lazy-Cached Fast Lookup Tables (Zero Per-Scan Rebuilds!) ────────────────
+
+const PSS_FFT_N = 4096;
+let pssFftRev: Uint16Array | null = null;
+let pssFftCos: Float32Array | null = null;
+let pssFftSin: Float32Array | null = null;
+let pssTemplatesFftRe: Float32Array[] | null = null;
+let pssTemplatesFftIm: Float32Array[] | null = null;
+
+function fft4096(re: Float32Array, im: Float32Array, inverse = false): void {
+  if (!pssFftRev || !pssFftCos || !pssFftSin) {
+    pssFftRev = new Uint16Array(PSS_FFT_N);
+    for (let i = 0; i < PSS_FFT_N; i++) {
+      let x = i;
+      let r = 0;
+      for (let b = 0; b < 12; b++) {
+        r = (r << 1) | (x & 1);
+        x >>= 1;
+      }
+      pssFftRev[i] = r;
+    }
+    pssFftCos = new Float32Array(PSS_FFT_N >> 1);
+    pssFftSin = new Float32Array(PSS_FFT_N >> 1);
+    for (let k = 0; k < (PSS_FFT_N >> 1); k++) {
+      const ang = (-2 * Math.PI * k) / PSS_FFT_N;
+      pssFftCos[k] = Math.cos(ang);
+      pssFftSin[k] = Math.sin(ang);
+    }
+  }
+  const rev = pssFftRev;
+  const cosT = pssFftCos;
+  const sinT = pssFftSin;
+  for (let i = 0; i < PSS_FFT_N; i++) {
+    const j = rev[i];
+    if (j > i) {
+      const tr = re[i];
+      const ti = im[i];
+      re[i] = re[j];
+      im[i] = im[j];
+      re[j] = tr;
+      im[j] = ti;
+    }
+  }
+  const sign = inverse ? -1 : 1;
+  for (let size = 2; size <= PSS_FFT_N; size <<= 1) {
+    const half = size >> 1;
+    const step = PSS_FFT_N / size;
+    for (let i = 0; i < PSS_FFT_N; i += size) {
+      for (let k = 0; k < half; k++) {
+        const tw = k * step;
+        const wr = cosT[tw];
+        const wi = sign * sinT[tw];
+        const uIdx = i + k;
+        const vIdx = uIdx + half;
+        const vr = re[vIdx] * wr - im[vIdx] * wi;
+        const vi = re[vIdx] * wi + im[vIdx] * wr;
+        re[vIdx] = re[uIdx] - vr;
+        im[vIdx] = im[uIdx] - vi;
+        re[uIdx] += vr;
+        im[uIdx] += vi;
+      }
+    }
+  }
+  if (inverse) {
+    const inv = 1 / PSS_FFT_N;
+    for (let i = 0; i < PSS_FFT_N; i++) {
+      re[i] *= inv;
+      im[i] *= inv;
+    }
+  }
+}
+
+function getLtePssFftTemplates(): { re: Float32Array[]; im: Float32Array[] } {
+  if (!pssTemplatesFftRe || !pssTemplatesFftIm) {
+    pssTemplatesFftRe = [];
+    pssTemplatesFftIm = [];
+    for (let id2 = 0; id2 < 3; id2++) {
+      // Cross-correlation y[p] = sum_{k=0..127} x[p+k] * conj(t[k]) = IFFT(FFT(x) * conj(FFT(t)))
+      const re = new Float32Array(PSS_FFT_N);
+      const im = new Float32Array(PSS_FFT_N);
+      re.set(LTE_PSS_TIME_RE[id2], 0);
+      im.set(LTE_PSS_TIME_IM[id2], 0);
+      fft4096(re, im, false);
+      // Store conj(FFT(t)) so cross-correlation is simply FFT(x) * template
+      for (let i = 0; i < PSS_FFT_N; i++) im[i] = -im[i];
+      pssTemplatesFftRe.push(re);
+      pssTemplatesFftIm.push(im);
+    }
+  }
+  return { re: pssTemplatesFftRe, im: pssTemplatesFftIm };
+}
+
+interface NbIotAllSf0NrsTable {
+  r0Re: Float32Array; // 504 * 4
+  r0Im: Float32Array;
+  r1Re: Float32Array;
+  r1Im: Float32Array;
+}
+let nbAllSf0NrsCache: NbIotAllSf0NrsTable | null = null;
+
+function getNbIotAllSf0NrsTable(): NbIotAllSf0NrsTable {
+  if (!nbAllSf0NrsCache) {
+    const r0Re = new Float32Array(504 * 4);
+    const r0Im = new Float32Array(504 * 4);
+    const r1Re = new Float32Array(504 * 4);
+    const r1Im = new Float32Array(504 * 4);
+    for (let ncid = 0; ncid < 504; ncid++) {
+      const ref = buildNbIotSf0NrsRef(ncid);
+      const base = ncid * 4;
+      r0Re.set(ref.r0Re, base);
+      r0Im.set(ref.r0Im, base);
+      r1Re.set(ref.r1Re, base);
+      r1Im.set(ref.r1Im, base);
+    }
+    nbAllSf0NrsCache = { r0Re, r0Im, r1Re, r1Im };
+  }
+  return nbAllSf0NrsCache;
+}
+
+interface NbIotNsssZcTable {
+  cos: Float32Array; // 126 * 132
+  sin: Float32Array;
+}
+let nbNsssZcCache: NbIotNsssZcTable | null = null;
+
+function getNbIotNsssZcTable(): NbIotNsssZcTable {
+  if (!nbNsssZcCache) {
+    const cos = new Float32Array(126 * 132);
+    const sin = new Float32Array(126 * 132);
+    for (let ui = 0; ui < 126; ui++) {
+      const u = ui + 3;
+      const base = ui * 132;
+      for (let n = 0; n < 132; n++) {
+        const np = n % 131;
+        const ang = (Math.PI * u * np * (np + 1)) / 131;
+        cos[base + n] = Math.cos(ang);
+        sin[base + n] = Math.sin(ang);
+      }
+    }
+    nbNsssZcCache = { cos, sin };
+  }
+  return nbNsssZcCache;
+}
+
 // ─── LTE / NB-IoT PHY Scanner Class ──────────────────────────────────────────
 
 export class LtePhyScanner {
@@ -352,9 +550,16 @@ export class LtePhyScanner {
   private nbQ = new Float32Array(0);
   private nbLen = 0;
 
-  private cooldownChunks = 0;
+  private cooldownUntilMs = 0;
+  private lastNbLock: { freqHz: number; k0: number; cfoHz: number } | null = null;
   private fftRe = new Float32Array(128);
   private fftIm = new Float32Array(128);
+  private nbFft32Re = new Float32Array(32);
+  private nbFft32Im = new Float32Array(32);
+  private pssBlkRe = new Float32Array(PSS_FFT_N);
+  private pssBlkIm = new Float32Array(PSS_FFT_N);
+  private pssProdRe = new Float32Array(PSS_FFT_N);
+  private pssProdIm = new Float32Array(PSS_FFT_N);
 
   configure(inputRateHz: number, mode: LteDecoderMode): void {
     const changed = this.mode !== mode || Math.abs(this.inputRateHz - inputRateHz) > 1000;
@@ -371,7 +576,13 @@ export class LtePhyScanner {
     this.prevInQ = 0;
     this.bufLen = 0;
     this.nbLen = 0;
-    this.cooldownChunks = 0;
+    this.cooldownUntilMs = 0;
+    this.lastNbLock = null;
+  }
+
+  /** Returns true while the scanner is idling between snapshots so DspPipeline can skip NCO/decimation. */
+  isCoolingDown(nowMs: number): boolean {
+    return this.cooldownUntilMs > 0 && nowMs < this.cooldownUntilMs;
   }
 
   processIq(
@@ -382,8 +593,8 @@ export class LtePhyScanner {
   ): LteRawDetection[] {
     if (numComplex < 16) return [];
 
-    if (this.cooldownChunks > 0) {
-      this.cooldownChunks--;
+    // Respect time-based cooldown on live streaming chunks (never block one-shot replays/tests)
+    if (numComplex < 65_536 && this.isCoolingDown(nowMs)) {
       return [];
     }
 
@@ -430,52 +641,93 @@ export class LtePhyScanner {
 
     const detections = this.scanStandardLte(freqHz, nowMs);
     this.bufLen = 0;
-    this.cooldownChunks = 6;
+    // Wait 450 ms between live 16 ms snapshots (~2.2 full updates/sec, ~8x lower CPU!)
+    this.cooldownUntilMs = nowMs + 450;
     return detections;
   }
 
   /**
    * Standard 4G LTE PSS + SSS + PBCH frame search on `this.bufI/bufQ` (1.92 MSPS).
+   * Uses O(N log N) 4096-pt overlap-save FFT cross-correlation + O(1) sliding energy for all 3 PSS roots.
    */
   private scanStandardLte(freqHz: number, nowMs: number): LteRawDetection[] {
+    const searchStart = 200;
     const searchLen = LTE_HALF_FRAME_LEN;
+    const searchEnd = searchStart + searchLen;
     const I = this.bufI;
     const Q = this.bufQ;
 
+    // 1. O(1) sliding 128-sample signal energy across searchStart..searchEnd
+    const invSqrtE = new Float32Array(searchLen);
+    let winE = 1e-9;
+    for (let k = 0; k < 128; k++) {
+      const r = I[searchStart + k];
+      const im = Q[searchStart + k];
+      winE += r * r + im * im;
+    }
+    invSqrtE[0] = 1 / Math.sqrt(winE);
+    for (let p = 1; p < searchLen; p++) {
+      const oldIdx = searchStart + p - 1;
+      const newIdx = searchStart + p + 127;
+      winE +=
+        I[newIdx] * I[newIdx] +
+        Q[newIdx] * Q[newIdx] -
+        (I[oldIdx] * I[oldIdx] + Q[oldIdx] * Q[oldIdx]);
+      if (winE < 1e-9) winE = 1e-9;
+      invSqrtE[p] = 1 / Math.sqrt(winE);
+    }
+
+    // 2. Overlap-save 4096-pt FFT PSS cross-correlation for all 3 roots at full 1-sample resolution!
+    const templates = getLtePssFftTemplates();
+    const blkRe = this.pssBlkRe;
+    const blkIm = this.pssBlkIm;
+    const prodRe = this.pssProdRe;
+    const prodIm = this.pssProdIm;
+    const validHop = PSS_FFT_N - 128; // 3968 valid lag outputs per 4096-pt block
+
     let bestScore = 0;
     let bestId2 = 0;
-    let bestPos = 0;
+    let bestPos = searchStart;
     let sumScore = 0;
     let scoreCount = 0;
 
-    for (let p = 200; p < searchLen + 200; p += 2) {
-      let sigE = 1e-9;
-      for (let k = 0; k < 128; k += 2) {
-        const r = I[p + k];
-        const im = Q[p + k];
-        sigE += r * r + im * im;
+    for (let blkStart = searchStart; blkStart < searchEnd; blkStart += validHop) {
+      const copyLen = Math.min(PSS_FFT_N, this.bufLen - blkStart);
+      if (copyLen < 128) break;
+      blkRe.set(I.subarray(blkStart, blkStart + copyLen), 0);
+      blkIm.set(Q.subarray(blkStart, blkStart + copyLen), 0);
+      if (copyLen < PSS_FFT_N) {
+        blkRe.fill(0, copyLen);
+        blkIm.fill(0, copyLen);
       }
-      sigE *= 2;
-      const invSqrtE = 1 / Math.sqrt(sigE);
+      fft4096(blkRe, blkIm, false);
 
+      const maxValid = Math.min(validHop, searchEnd - blkStart, copyLen - 128);
       for (let id2 = 0; id2 < 3; id2++) {
-        const tRe = LTE_PSS_TIME_RE[id2];
-        const tIm = LTE_PSS_TIME_IM[id2];
-        let cRe = 0;
-        let cIm = 0;
-        for (let k = 0; k < 128; k += 2) {
-          const sr = I[p + k];
-          const si = Q[p + k];
-          cRe += sr * tRe[k] + si * tIm[k];
-          cIm += si * tRe[k] - sr * tIm[k];
+        const tFRe = templates.re[id2];
+        const tFIm = templates.im[id2];
+        for (let k = 0; k < PSS_FFT_N; k++) {
+          const ar = blkRe[k];
+          const ai = blkIm[k];
+          const br = tFRe[k];
+          const bi = tFIm[k];
+          prodRe[k] = ar * br - ai * bi;
+          prodIm[k] = ar * bi + ai * br;
         }
-        const mag = Math.sqrt(cRe * cRe + cIm * cIm) * 2 * invSqrtE;
-        sumScore += mag;
-        scoreCount++;
-        if (mag > bestScore) {
-          bestScore = mag;
-          bestId2 = id2;
-          bestPos = p;
+        fft4096(prodRe, prodIm, true);
+
+        const relBase = blkStart - searchStart;
+        for (let j = 0; j < maxValid; j++) {
+          const r = prodRe[j];
+          const im = prodIm[j];
+          const mag = Math.sqrt(r * r + im * im) * invSqrtE[relBase + j];
+          sumScore += mag;
+          scoreCount++;
+          if (mag > bestScore) {
+            bestScore = mag;
+            bestId2 = id2;
+            bestPos = blkStart + j;
+          }
         }
       }
     }
@@ -484,27 +736,10 @@ export class LtePhyScanner {
     const pssPar = bestScore / Math.max(1e-6, avgScore);
     if (pssPar < 3.4 || bestScore < 0.28) return [];
 
-    let finePos = bestPos;
-    let finePeak = 0;
+    const finePos = bestPos;
+    const finePeak = bestScore;
     const tRe = LTE_PSS_TIME_RE[bestId2];
     const tIm = LTE_PSS_TIME_IM[bestId2];
-    for (let p = Math.max(140, bestPos - 4); p <= bestPos + 4; p++) {
-      let cRe = 0;
-      let cIm = 0;
-      let sigE = 1e-9;
-      for (let k = 0; k < 128; k++) {
-        const sr = I[p + k];
-        const si = Q[p + k];
-        sigE += sr * sr + si * si;
-        cRe += sr * tRe[k] + si * tIm[k];
-        cIm += si * tRe[k] - sr * tIm[k];
-      }
-      const mag = Math.sqrt(cRe * cRe + cIm * cIm) / Math.sqrt(sigE);
-      if (mag > finePeak) {
-        finePeak = mag;
-        finePos = p;
-      }
-    }
 
     let cpRe = 0;
     let cpIm = 0;
@@ -762,11 +997,18 @@ export class LtePhyScanner {
 
     const dets = this.scanNbIot(freqHz, nowMs, haveFrames);
     this.nbLen = 0;
-    this.cooldownChunks = 10;
+    // Pause NCO/decimator/buffering between NB-IoT captures: 1.2s when locked, 500ms while searching
+    this.cooldownUntilMs = nowMs + (dets.length > 0 ? 1200 : 500);
     return dets;
   }
 
-  /** Extracts one CFO-corrected 128-pt OFDM symbol at 1.92 MSPS sample position `pos192` via linear interpolation. */
+  /**
+   * Extracts one CFO-corrected OFDM symbol at 1.92 MSPS sample position `pos192`
+   * using linear interpolation + complex phase-step recurrence.
+   * For baseband rates <= 480 kHz (e.g. 256 kHz NB-IoT VFO), uses a 32-pt FFT at 480 kHz
+   * (exact 15 kHz subcarrier spacing, ~5x faster than 128-pt @ 1.92 MSPS!) and maps bins
+   * -16..+15 directly into `this.fftRe/fftIm` (0..15 & 112..127) with identical 128-pt scale.
+   */
   private extractNbOfdmFft(pos192: number, cfoHz: number): void {
     const ratio = this.inputRateHz / LTE_WORK_RATE_HZ;
     const omega = (-2 * Math.PI * cfoHz) / LTE_WORK_RATE_HZ;
@@ -776,18 +1018,59 @@ export class LtePhyScanner {
     const fRe = this.fftRe;
     const fIm = this.fftIm;
 
+    const ang0 = omega * pos192;
+    let c = Math.cos(ang0);
+    let s = Math.sin(ang0);
+    let src = pos192 * ratio;
+
+    if (this.inputRateHz <= 480_000) {
+      const omega32 = omega * 4;
+      const dc = Math.cos(omega32);
+      const ds = Math.sin(omega32);
+      const srcStep = ratio * 4;
+      const tRe = this.nbFft32Re;
+      const tIm = this.nbFft32Im;
+
+      for (let k = 0; k < 32; k++) {
+        let i0 = src | 0;
+        if (i0 < 0) i0 = 0;
+        else if (i0 > maxIdx) i0 = maxIdx;
+        const frac = src - i0;
+        const re = I[i0] + frac * (I[i0 + 1] - I[i0]);
+        const im = Q[i0] + frac * (Q[i0 + 1] - Q[i0]);
+        tRe[k] = re * c - im * s;
+        tIm[k] = re * s + im * c;
+        const nc = c * dc - s * ds;
+        s = s * dc + c * ds;
+        c = nc;
+        src += srcStep;
+      }
+      fft32(tRe, tIm);
+      for (let k = 0; k < 16; k++) {
+        fRe[k] = tRe[k] * 4;
+        fIm[k] = tIm[k] * 4;
+        fRe[112 + k] = tRe[16 + k] * 4;
+        fIm[112 + k] = tIm[16 + k] * 4;
+      }
+      return;
+    }
+
+    const dc = Math.cos(omega);
+    const ds = Math.sin(omega);
+
     for (let k = 0; k < 128; k++) {
-      const p192 = pos192 + k;
-      const src = p192 * ratio;
-      const i0 = Math.max(0, Math.min(maxIdx, Math.floor(src)));
+      let i0 = src | 0;
+      if (i0 < 0) i0 = 0;
+      else if (i0 > maxIdx) i0 = maxIdx;
       const frac = src - i0;
       const re = I[i0] + frac * (I[i0 + 1] - I[i0]);
       const im = Q[i0] + frac * (Q[i0 + 1] - Q[i0]);
-      const ang = omega * p192;
-      const c = Math.cos(ang);
-      const s = Math.sin(ang);
       fRe[k] = re * c - im * s;
       fIm[k] = re * s + im * c;
+      const nc = c * dc - s * ds;
+      s = s * dc + c * ds;
+      c = nc;
+      src += ratio;
     }
     fft128(fRe, fIm, false);
   }
@@ -855,113 +1138,169 @@ export class LtePhyScanner {
     // 2. Joint coarse CFO (-7.5..+7.5 kHz) & integer subcarrier k0 (-7..-3) lock using per-symbol non-coherent ZC(u=5) energy!
     //    Because shifting k0 by ±1 shifts by ±15 kHz, [-7.5, +7.5] kHz covers every possible CFO up to ±35 kHz!
     //    Using sum_l |vdot(zc_npss, F_l)| is IMMUNE to host-LTE Guard-band/In-band CP phase steps (sym_rot).
-    let bestCfoHz = 0;
-    let bestK0 = -6;
-    let bestPos192 = coarsePos192;
-    let bestScore = 0;
-
     const zcRe = NBIOT_NPSS_ZC_RE;
     const zcIm = NBIOT_NPSS_ZC_IM;
-
     const testFrames = [1, 2, 3, 4].filter((f) => (f + 1) * LTE_FRAME_LEN < this.nbLen / ratio);
 
-    for (let cfo = -7500; cfo <= 7500; cfo += 1250) {
-      for (const posTry of [coarsePos192 - 16, coarsePos192, coarsePos192 + 16]) {
-        const pWrap = (posTry + LTE_FRAME_LEN) % LTE_FRAME_LEN;
-        const binScore = new Float32Array(5); // k0 = -7..-3
-        for (const f of testFrames) {
-          const base = f * LTE_FRAME_LEN + pWrap;
-          for (let li = 0; li < 11; li += 2) {
-            this.extractNbOfdmFft(base + symData192[li], cfo);
-            for (let ki = 0; ki < 5; ki++) {
-              const k0 = -7 + ki;
-              let cRe = 0;
-              let cIm = 0;
-              for (let sc = 0; sc < 11; sc++) {
-                const bin = (k0 + sc + 128) & 127;
-                const yr = this.fftRe[bin];
-                const yi = this.fftIm[bin];
-                cRe += yr * zcRe[sc] + yi * zcIm[sc];
-                cIm += yi * zcRe[sc] - yr * zcIm[sc];
-              }
-              binScore[ki] += Math.sqrt(cRe * cRe + cIm * cIm);
-            }
-          }
-        }
-        for (let ki = 0; ki < 5; ki++) {
-          if (binScore[ki] > bestScore) {
-            bestScore = binScore[ki];
-            bestCfoHz = cfo;
-            bestK0 = -7 + ki;
-            bestPos192 = pWrap;
-          }
-        }
-      }
-    }
+    let bestCfoHz = 0;
+    let bestK0 = -6;
+    let finePos = coarsePos192;
+    let fineCfo = 0;
+    let fastTracked = false;
 
-    // Refine timing (±16 samples step 2) at coarse CFO
-    let fineScore = 0;
-    let finePos = bestPos192;
-    for (let dPos = -16; dPos <= 16; dPos += 2) {
-      const pTry = (bestPos192 + dPos + LTE_FRAME_LEN) % LTE_FRAME_LEN;
-      let scTot = 0;
-      for (const f of testFrames) {
-        const base = f * LTE_FRAME_LEN + pTry;
-        for (let li = 0; li < 11; li += 2) {
-          this.extractNbOfdmFft(base + symData192[li], bestCfoHz);
-          let cRe = 0;
-          let cIm = 0;
-          for (let sc = 0; sc < 11; sc++) {
-            const bin = (bestK0 + sc + 128) & 127;
-            const yr = this.fftRe[bin];
-            const yi = this.fftIm[bin];
-            cRe += yr * zcRe[sc] + yi * zcIm[sc];
-            cIm += yi * zcRe[sc] - yr * zcIm[sc];
+    // Locked-cell fast track: if already locked at this frequency, verify previous (k0, cfoHz) first
+    // to skip the expensive 13×3 coarse CFO grid and 21-step fine CFO grid!
+    if (this.lastNbLock && Math.abs(this.lastNbLock.freqHz - freqHz) < 15_000) {
+      const prevK0 = this.lastNbLock.k0;
+      const prevCfo = this.lastNbLock.cfoHz;
+      let fScore = 0;
+      let fPos = coarsePos192;
+      for (let dPos = -18; dPos <= 18; dPos += 2) {
+        const pTry = (coarsePos192 + dPos + LTE_FRAME_LEN) % LTE_FRAME_LEN;
+        let scTot = 0;
+        for (const f of testFrames) {
+          const base = f * LTE_FRAME_LEN + pTry;
+          for (let li = 0; li < 11; li += 2) {
+            this.extractNbOfdmFft(base + symData192[li], prevCfo);
+            let cRe = 0;
+            let cIm = 0;
+            for (let sc = 0; sc < 11; sc++) {
+              const bin = (prevK0 + sc + 128) & 127;
+              const yr = this.fftRe[bin];
+              const yi = this.fftIm[bin];
+              cRe += yr * zcRe[sc] + yi * zcIm[sc];
+              cIm += yi * zcRe[sc] - yr * zcIm[sc];
+            }
+            scTot += Math.sqrt(cRe * cRe + cIm * cIm);
           }
-          scTot += Math.sqrt(cRe * cRe + cIm * cIm);
+        }
+        if (scTot > fScore) {
+          fScore = scTot;
+          fPos = pTry;
         }
       }
-      if (scTot > fineScore) {
-        fineScore = scTot;
-        finePos = pTry;
+      // Quick normalized ZC check at prevK0/prevCfo
+      let zCheck = 0;
+      for (const f of testFrames) {
+        this.extractNbOfdmFft(f * LTE_FRAME_LEN + fPos + symData192[0], prevCfo);
+        let cRe = 0, cIm = 0, e = 1e-9;
+        for (let sc = 0; sc < 11; sc++) {
+          const bin = (prevK0 + sc + 128) & 127;
+          const yr = this.fftRe[bin], yi = this.fftIm[bin];
+          cRe += yr * zcRe[sc] + yi * zcIm[sc];
+          cIm += yi * zcRe[sc] - yr * zcIm[sc];
+          e += yr * yr + yi * yi;
+        }
+        zCheck += Math.sqrt(cRe * cRe + cIm * cIm) / Math.sqrt(e * 11);
+      }
+      if (testFrames.length > 0 && zCheck / testFrames.length >= 0.45) {
+        bestK0 = prevK0;
+        bestCfoHz = prevCfo;
+        fineCfo = prevCfo;
+        finePos = fPos;
+        fastTracked = true;
       }
     }
 
     const maxFrame = Math.min(totalFrames - 2, Math.floor((this.nbLen / ratio - finePos - LTE_SF_LEN) / LTE_FRAME_LEN));
     if (maxFrame < 2) return [];
 
-    // Fine frequency-domain CFO lock using ONLY the 12 NB-IoT PRB subcarriers (100% immune to adjacent host-LTE carriers
-    // AND immune to host-LTE Guard-band/In-band CP phase steps `symRot`!).
-    // Maximizing |vdot(zc_npss, F[k0..k0+10])| / sqrt(sum_{sc=0..11} |F[k0+sc]|^2) penalizes both ICI across the 11 ZC tones
-    // and leakage into the guaranteed-empty 12th NPSS subcarrier (sc = 11).
-    let fineCfo = bestCfoHz;
-    let bestNormCfoScore = -1;
-    const cfoEvalFrames = [1, 2, 3, 4, 5, 6, 7, 8].filter((f) => f <= maxFrame);
-    for (let cfo = bestCfoHz - 1000; cfo <= bestCfoHz + 1000; cfo += 100) {
-      let scSum = 0;
-      for (const f of cfoEvalFrames) {
-        const base = f * LTE_FRAME_LEN + finePos;
-        for (let li = 0; li < 11; li += 2) {
-          this.extractNbOfdmFft(base + symData192[li], cfo);
-          let cRe = 0;
-          let cIm = 0;
-          let prbE = 1e-9;
-          for (let sc = 0; sc < 11; sc++) {
-            const bin = (bestK0 + sc + 128) & 127;
-            const yr = this.fftRe[bin];
-            const yi = this.fftIm[bin];
-            cRe += yr * zcRe[sc] + yi * zcIm[sc];
-            cIm += yi * zcRe[sc] - yr * zcIm[sc];
-            prbE += yr * yr + yi * yi;
+    if (!fastTracked) {
+      let bestPos192 = coarsePos192;
+      let bestScore = 0;
+
+      for (let cfo = -7500; cfo <= 7500; cfo += 1250) {
+        for (const posTry of [coarsePos192 - 16, coarsePos192, coarsePos192 + 16]) {
+          const pWrap = (posTry + LTE_FRAME_LEN) % LTE_FRAME_LEN;
+          const binScore = new Float32Array(5); // k0 = -7..-3
+          for (const f of testFrames) {
+            const base = f * LTE_FRAME_LEN + pWrap;
+            for (let li = 0; li < 11; li += 2) {
+              this.extractNbOfdmFft(base + symData192[li], cfo);
+              for (let ki = 0; ki < 5; ki++) {
+                const k0 = -7 + ki;
+                let cRe = 0;
+                let cIm = 0;
+                for (let sc = 0; sc < 11; sc++) {
+                  const bin = (k0 + sc + 128) & 127;
+                  const yr = this.fftRe[bin];
+                  const yi = this.fftIm[bin];
+                  cRe += yr * zcRe[sc] + yi * zcIm[sc];
+                  cIm += yi * zcRe[sc] - yr * zcIm[sc];
+                }
+                binScore[ki] += Math.sqrt(cRe * cRe + cIm * cIm);
+              }
+            }
           }
-          const bin11 = (bestK0 + 11 + 128) & 127;
-          prbE += this.fftRe[bin11] * this.fftRe[bin11] + this.fftIm[bin11] * this.fftIm[bin11];
-          scSum += Math.sqrt(cRe * cRe + cIm * cIm) / Math.sqrt(prbE);
+          for (let ki = 0; ki < 5; ki++) {
+            if (binScore[ki] > bestScore) {
+              bestScore = binScore[ki];
+              bestCfoHz = cfo;
+              bestK0 = -7 + ki;
+              bestPos192 = pWrap;
+            }
+          }
         }
       }
-      if (scSum > bestNormCfoScore) {
-        bestNormCfoScore = scSum;
-        fineCfo = cfo;
+
+      // Refine timing (±16 samples step 2) at coarse CFO
+      let fineScore = 0;
+      finePos = bestPos192;
+      for (let dPos = -16; dPos <= 16; dPos += 2) {
+        const pTry = (bestPos192 + dPos + LTE_FRAME_LEN) % LTE_FRAME_LEN;
+        let scTot = 0;
+        for (const f of testFrames) {
+          const base = f * LTE_FRAME_LEN + pTry;
+          for (let li = 0; li < 11; li += 2) {
+            this.extractNbOfdmFft(base + symData192[li], bestCfoHz);
+            let cRe = 0;
+            let cIm = 0;
+            for (let sc = 0; sc < 11; sc++) {
+              const bin = (bestK0 + sc + 128) & 127;
+              const yr = this.fftRe[bin];
+              const yi = this.fftIm[bin];
+              cRe += yr * zcRe[sc] + yi * zcIm[sc];
+              cIm += yi * zcRe[sc] - yr * zcIm[sc];
+            }
+            scTot += Math.sqrt(cRe * cRe + cIm * cIm);
+          }
+        }
+        if (scTot > fineScore) {
+          fineScore = scTot;
+          finePos = pTry;
+        }
+      }
+
+      // Fine frequency-domain CFO lock using ONLY the 12 NB-IoT PRB subcarriers
+      fineCfo = bestCfoHz;
+      let bestNormCfoScore = -1;
+      const cfoEvalFrames = [1, 2, 3, 4, 5, 6, 7, 8].filter((f) => f <= maxFrame);
+      for (let cfo = bestCfoHz - 1000; cfo <= bestCfoHz + 1000; cfo += 100) {
+        let scSum = 0;
+        for (const f of cfoEvalFrames) {
+          const base = f * LTE_FRAME_LEN + finePos;
+          for (let li = 0; li < 11; li += 2) {
+            this.extractNbOfdmFft(base + symData192[li], cfo);
+            let cRe = 0;
+            let cIm = 0;
+            let prbE = 1e-9;
+            for (let sc = 0; sc < 11; sc++) {
+              const bin = (bestK0 + sc + 128) & 127;
+              const yr = this.fftRe[bin];
+              const yi = this.fftIm[bin];
+              cRe += yr * zcRe[sc] + yi * zcIm[sc];
+              cIm += yi * zcRe[sc] - yr * zcIm[sc];
+              prbE += yr * yr + yi * yi;
+            }
+            const bin11 = (bestK0 + 11 + 128) & 127;
+            prbE += this.fftRe[bin11] * this.fftRe[bin11] + this.fftIm[bin11] * this.fftIm[bin11];
+            scSum += Math.sqrt(cRe * cRe + cIm * cIm) / Math.sqrt(prbE);
+          }
+        }
+        if (scSum > bestNormCfoScore) {
+          bestNormCfoScore = scSum;
+          fineCfo = cfo;
+        }
       }
     }
 
@@ -1055,44 +1394,14 @@ export class LtePhyScanner {
       symRotIm[li] = aIm * invM;
     }
 
-    // Channel estimate H_npss(0..11) after symRot removal
-    const hNpssRe = new Float32Array(12);
-    const hNpssIm = new Float32Array(12);
-    for (let f = 1; f <= Math.min(30, maxFrame); f++) {
-      if (f % 2 !== strongParity) continue;
-      const base = f * LTE_FRAME_LEN + finePos;
-      for (let li = 0; li < 11; li++) {
-        const sgn = NBIOT_NPSS_COVER[li];
-        const srRe = symRotRe[li];
-        const srIm = -symRotIm[li]; // conj(symRot)
-        this.extractNbOfdmFft(base + symData192[li], exactCfoHz);
-        for (let sc = 0; sc < 11; sc++) {
-          const bin = (bestK0 + sc + 128) & 127;
-          const yr = this.fftRe[bin];
-          const yi = this.fftIm[bin];
-          const dr = yr * srRe - yi * srIm;
-          const di = yr * srIm + yi * srRe;
-          hNpssRe[sc] += sgn * (dr * zcRe[sc] + di * zcIm[sc]);
-          hNpssIm[sc] += sgn * (di * zcRe[sc] - dr * zcIm[sc]);
-        }
-      }
-    }
-    hNpssRe[11] = hNpssRe[10];
-    hNpssIm[11] = hNpssIm[10];
-    for (let sc = 0; sc < 12; sc++) {
-      const invM = 1 / (Math.sqrt(hNpssRe[sc] * hNpssRe[sc] + hNpssIm[sc] * hNpssIm[sc]) + 1e-9);
-      hNpssRe[sc] *= invM;
-      hNpssIm[sc] = -hNpssIm[sc] * invM; // store conj(H)/|H|
-    }
-
-    // 3. Determine NCellID (0..503) & 80 ms boundary using BOTH SF0 NRS (Port 2000 & 2001) AND SF9 NSSS!
-    //    First accumulate SF0 (pos - 5*1920) NRS symbols l=5,6,12,13 (li=2,3,9,10) across up to 48 frames.
+    // 3. Determine NCellID (0..503) using cached 504-cell SF0 NRS table first (< 0.05 ms!),
+    //    and only run the heavier SF9 NSSS search as fallback when NRS isn't strongly locked!
     const sf0NrsRe = [new Float32Array(12), new Float32Array(12), new Float32Array(12), new Float32Array(12)];
     const sf0NrsIm = [new Float32Array(12), new Float32Array(12), new Float32Array(12), new Float32Array(12)];
     const nrsLs = [5, 6, 12, 13];
     let nrsFramesUsed = 0;
 
-    for (let f = 1; f <= Math.min(50, maxFrame); f++) {
+    for (let f = 1; f <= Math.min(40, maxFrame); f++) {
       const b0 = f * LTE_FRAME_LEN + finePos - 5 * LTE_SF_LEN;
       if (b0 < 0 || b0 + LTE_SF_LEN >= this.nbLen / ratio) continue;
       for (let ri = 0; ri < 4; ri++) {
@@ -1112,15 +1421,18 @@ export class LtePhyScanner {
       nrsFramesUsed++;
     }
 
-    // Score all 504 NCellIDs on SF0 NRS (super fast & works identically regardless of q=0..3!)
-    const nrsScores = new Float32Array(504);
     let bestNrsId = -1;
     let bestNrsScore = 0;
     let nrsScoreSum = 0;
     if (nrsFramesUsed >= 4) {
+      const allNrs = getNbIotAllSf0NrsTable();
+      const tR0Re = allNrs.r0Re;
+      const tR0Im = allNrs.r0Im;
+      const tR1Re = allNrs.r1Re;
+      const tR1Im = allNrs.r1Im;
       for (let ncid = 0; ncid < 504; ncid++) {
         const vs = ncid % 6;
-        const ref = buildNbIotSf0NrsRef(ncid);
+        const base = ncid * 4;
         let c0Re = 0, c0Im = 0, c1Re = 0, c1Im = 0;
         for (let ri = 0; ri < 4; ri++) {
           const ls = NRS_SF0_SLOTS[ri][1];
@@ -1130,8 +1442,9 @@ export class LtePhyScanner {
           const k0b = 6 + k0a;
           const k1a = (v1 + vs) % 6;
           const k1b = 6 + k1a;
-          const r0r = ref.r0Re[ri], r0i = ref.r0Im[ri];
-          const r1r = ref.r1Re[ri], r1i = ref.r1Im[ri];
+          const idx = base + ri;
+          const r0r = tR0Re[idx], r0i = tR0Im[idx];
+          const r1r = tR1Re[idx], r1i = tR1Im[idx];
 
           c0Re += sf0NrsRe[ri][k0a] * r0r + sf0NrsIm[ri][k0a] * r0i + sf0NrsRe[ri][k0b] * r1r + sf0NrsIm[ri][k0b] * r1i;
           c0Im += sf0NrsIm[ri][k0a] * r0r - sf0NrsRe[ri][k0a] * r0i + sf0NrsIm[ri][k0b] * r1r - sf0NrsRe[ri][k0b] * r1i;
@@ -1139,7 +1452,6 @@ export class LtePhyScanner {
           c1Im += sf0NrsIm[ri][k1a] * r0r - sf0NrsRe[ri][k1a] * r0i + sf0NrsIm[ri][k1b] * r1r - sf0NrsRe[ri][k1b] * r1i;
         }
         const sc = Math.sqrt(c0Re * c0Re + c0Im * c0Im) + Math.sqrt(c1Re * c1Re + c1Im * c1Im);
-        nrsScores[ncid] = sc;
         nrsScoreSum += sc;
         if (sc > bestNrsScore) {
           bestNrsScore = sc;
@@ -1148,121 +1460,152 @@ export class LtePhyScanner {
       }
     }
     const nrsAvg = nrsScoreSum / 504;
-    const nrsConfident = bestNrsId >= 0 && bestNrsScore / Math.max(1e-9, nrsAvg) >= 2.2;
+    const nrsRatio = bestNrsScore / Math.max(1e-9, nrsAvg);
+    const nrsConfident = bestNrsId >= 0 && nrsRatio >= 2.2;
 
-    // Also evaluate SF9 NSSS (determines NCellID when NRS absent, AND determines exact 80 ms phase `evenParity` & `thetaIdx`!)
-    // First determine which frame parity (0 or 1) has SF9 NSSS active (even SFN frames)
-    let sf9Pow0 = 0;
-    let sf9Pow1 = 0;
-    for (let f = 1; f <= Math.min(20, maxFrame - 1); f++) {
-      const b9 = f * LTE_FRAME_LEN + finePos + 4 * LTE_SF_LEN;
-      if (b9 + LTE_SF_LEN >= this.nbLen / ratio) continue;
-      this.extractNbOfdmFft(b9 + symData192[0], exactCfoHz);
-      let pw = 0;
-      for (let sc = 0; sc < 12; sc++) {
-        const bin = (bestK0 + sc + 128) & 127;
-        pw += this.fftRe[bin] * this.fftRe[bin] + this.fftIm[bin] * this.fftIm[bin];
-      }
-      if (f % 2 === 0) sf9Pow0 += pw;
-      else sf9Pow1 += pw;
-    }
-    const nsssParity = sf9Pow1 >= sf9Pow0 ? 1 : 0;
-
-    // Coherently average SF9 across 80 ms multiples (f = startF, startF+8, startF+16...)
-    const startNsssF = nsssParity === 1 ? 1 : 2;
-    const gRe = new Float32Array(132);
-    const gIm = new Float32Array(132);
-    for (let f = startNsssF; f <= maxFrame; f += 8) {
-      const b9 = f * LTE_FRAME_LEN + finePos + 4 * LTE_SF_LEN;
-      if (b9 + LTE_SF_LEN >= this.nbLen / ratio) break;
-      for (let li = 0; li < 11; li++) {
-        const srRe = symRotRe[li];
-        const srIm = -symRotIm[li];
-        this.extractNbOfdmFft(b9 + symData192[li], exactCfoHz);
-        for (let sc = 0; sc < 12; sc++) {
-          const bin = (bestK0 + sc + 128) & 127;
-          const yr = this.fftRe[bin];
-          const yi = this.fftIm[bin];
-          const dr = yr * srRe - yi * srIm;
-          const di = yr * srIm + yi * srRe;
-          // Equalize with conj(H_npss)
-          const er = dr * hNpssRe[sc] - di * hNpssIm[sc];
-          const ei = dr * hNpssIm[sc] + di * hNpssRe[sc];
-          gRe[li * 12 + sc] += er;
-          gIm[li * 12 + sc] += ei;
-        }
-      }
-    }
-
-    let gEnergy = 1e-9;
-    for (let i = 0; i < 132; i++) gEnergy += gRe[i] * gRe[i] + gIm[i] * gIm[i];
-    const invGNorm = 1 / Math.sqrt(gEnergy * 132);
-
-    let bestNsssId = -1;
-    let bestNsssScore = 0;
-    let nsssSum = 0;
-    const dRe = new Float32Array(132);
-    const dIm = new Float32Array(132);
-
-    for (let u = 3; u <= 128; u++) {
-      for (let n = 0; n < 132; n++) {
-        const np = n % 131;
-        const ang = (Math.PI * u * np * (np + 1)) / 131;
-        const c = Math.cos(ang);
-        const s = Math.sin(ang);
-        dRe[n] = gRe[n] * c - gIm[n] * s;
-        dIm[n] = gRe[n] * s + gIm[n] * c;
-      }
-      for (let q = 0; q < 4; q++) {
-        const bq = NBIOT_NSSS_BQ[q];
-        let r0 = 0, i0 = 0, r1 = 0, i1 = 0, r2 = 0, i2 = 0, r3 = 0, i3 = 0;
-        for (let n = 0; n < 132; n++) {
-          const sgn = bq[n & 127];
-          const vr = sgn * dRe[n];
-          const vi = sgn * dIm[n];
-          r0 += vr; i0 += vi;
-          const mod4 = n & 3;
-          if (mod4 === 0) {
-            r1 += vr; i1 += vi; r2 += vr; i2 += vi; r3 += vr; i3 += vi;
-          } else if (mod4 === 1) {
-            r1 -= vi; i1 += vr; r2 -= vr; i2 -= vi; r3 += vi; i3 -= vr;
-          } else if (mod4 === 2) {
-            r1 -= vr; i1 -= vi; r2 += vr; i2 += vi; r3 -= vr; i3 -= vi;
-          } else {
-            r1 += vi; i1 -= vr; r2 -= vr; i2 -= vi; r3 -= vi; i3 += vr;
+    let finalNCellId = -1;
+    if (nrsConfident && nrsRatio >= 2.6) {
+      // Strong SF0 NRS lock -> skip expensive H_npss + SF9 NSSS 504-cell fallback!
+      finalNCellId = bestNrsId;
+    } else {
+      // Fallback: compute H_npss and run cached 504-cell SF9 NSSS search
+      const hNpssRe = new Float32Array(12);
+      const hNpssIm = new Float32Array(12);
+      for (let f = 1; f <= Math.min(30, maxFrame); f++) {
+        if (f % 2 !== strongParity) continue;
+        const base = f * LTE_FRAME_LEN + finePos;
+        for (let li = 0; li < 11; li++) {
+          const sgn = NBIOT_NPSS_COVER[li];
+          const srRe = symRotRe[li];
+          const srIm = -symRotIm[li];
+          this.extractNbOfdmFft(base + symData192[li], exactCfoHz);
+          for (let sc = 0; sc < 11; sc++) {
+            const bin = (bestK0 + sc + 128) & 127;
+            const yr = this.fftRe[bin];
+            const yi = this.fftIm[bin];
+            const dr = yr * srRe - yi * srIm;
+            const di = yr * srIm + yi * srRe;
+            hNpssRe[sc] += sgn * (dr * zcRe[sc] + di * zcIm[sc]);
+            hNpssIm[sc] += sgn * (di * zcRe[sc] - dr * zcIm[sc]);
           }
         }
-        const m =
-          Math.max(
-            Math.sqrt(r0 * r0 + i0 * i0),
-            Math.sqrt(r1 * r1 + i1 * i1),
-            Math.sqrt(r2 * r2 + i2 * i2),
-            Math.sqrt(r3 * r3 + i3 * i3),
-          ) * invGNorm;
-        nsssSum += m;
-        if (m > bestNsssScore) {
-          bestNsssScore = m;
-          bestNsssId = q * 126 + (u - 3);
+      }
+      hNpssRe[11] = hNpssRe[10];
+      hNpssIm[11] = hNpssIm[10];
+      for (let sc = 0; sc < 12; sc++) {
+        const invM = 1 / (Math.sqrt(hNpssRe[sc] * hNpssRe[sc] + hNpssIm[sc] * hNpssIm[sc]) + 1e-9);
+        hNpssRe[sc] *= invM;
+        hNpssIm[sc] = -hNpssIm[sc] * invM;
+      }
+
+      let sf9Pow0 = 0;
+      let sf9Pow1 = 0;
+      for (let f = 1; f <= Math.min(20, maxFrame - 1); f++) {
+        const b9 = f * LTE_FRAME_LEN + finePos + 4 * LTE_SF_LEN;
+        if (b9 + LTE_SF_LEN >= this.nbLen / ratio) continue;
+        this.extractNbOfdmFft(b9 + symData192[0], exactCfoHz);
+        let pw = 0;
+        for (let sc = 0; sc < 12; sc++) {
+          const bin = (bestK0 + sc + 128) & 127;
+          pw += this.fftRe[bin] * this.fftRe[bin] + this.fftIm[bin] * this.fftIm[bin];
+        }
+        if (f % 2 === 0) sf9Pow0 += pw;
+        else sf9Pow1 += pw;
+      }
+      const nsssParity = sf9Pow1 >= sf9Pow0 ? 1 : 0;
+
+      const startNsssF = nsssParity === 1 ? 1 : 2;
+      const gRe = new Float32Array(132);
+      const gIm = new Float32Array(132);
+      for (let f = startNsssF; f <= maxFrame; f += 8) {
+        const b9 = f * LTE_FRAME_LEN + finePos + 4 * LTE_SF_LEN;
+        if (b9 + LTE_SF_LEN >= this.nbLen / ratio) break;
+        for (let li = 0; li < 11; li++) {
+          const srRe = symRotRe[li];
+          const srIm = -symRotIm[li];
+          this.extractNbOfdmFft(b9 + symData192[li], exactCfoHz);
+          for (let sc = 0; sc < 12; sc++) {
+            const bin = (bestK0 + sc + 128) & 127;
+            const yr = this.fftRe[bin];
+            const yi = this.fftIm[bin];
+            const dr = yr * srRe - yi * srIm;
+            const di = yr * srIm + yi * srRe;
+            const er = dr * hNpssRe[sc] - di * hNpssIm[sc];
+            const ei = dr * hNpssIm[sc] + di * hNpssRe[sc];
+            gRe[li * 12 + sc] += er;
+            gIm[li * 12 + sc] += ei;
+          }
         }
       }
+
+      let gEnergy = 1e-9;
+      for (let i = 0; i < 132; i++) gEnergy += gRe[i] * gRe[i] + gIm[i] * gIm[i];
+      const invGNorm = 1 / Math.sqrt(gEnergy * 132);
+
+      const nsssZc = getNbIotNsssZcTable();
+      const zcCos = nsssZc.cos;
+      const zcSin = nsssZc.sin;
+      let bestNsssId = -1;
+      let bestNsssScore = 0;
+      let nsssSum = 0;
+      const dRe = new Float32Array(132);
+      const dIm = new Float32Array(132);
+
+      for (let ui = 0; ui < 126; ui++) {
+        const zBase = ui * 132;
+        for (let n = 0; n < 132; n++) {
+          const c = zcCos[zBase + n];
+          const s = zcSin[zBase + n];
+          dRe[n] = gRe[n] * c - gIm[n] * s;
+          dIm[n] = gRe[n] * s + gIm[n] * c;
+        }
+        for (let q = 0; q < 4; q++) {
+          const bq = NBIOT_NSSS_BQ[q];
+          let r0 = 0, i0 = 0, r1 = 0, i1 = 0, r2 = 0, i2 = 0, r3 = 0, i3 = 0;
+          for (let n = 0; n < 132; n++) {
+            const sgn = bq[n & 127];
+            const vr = sgn * dRe[n];
+            const vi = sgn * dIm[n];
+            r0 += vr; i0 += vi;
+            const mod4 = n & 3;
+            if (mod4 === 0) {
+              r1 += vr; i1 += vi; r2 += vr; i2 += vi; r3 += vr; i3 += vi;
+            } else if (mod4 === 1) {
+              r1 -= vi; i1 += vr; r2 -= vr; i2 -= vi; r3 += vi; i3 -= vr;
+            } else if (mod4 === 2) {
+              r1 -= vr; i1 -= vi; r2 += vr; i2 += vi; r3 -= vr; i3 -= vi;
+            } else {
+              r1 += vi; i1 -= vr; r2 -= vr; i2 -= vi; r3 -= vi; i3 += vr;
+            }
+          }
+          const m =
+            Math.max(
+              Math.sqrt(r0 * r0 + i0 * i0),
+              Math.sqrt(r1 * r1 + i1 * i1),
+              Math.sqrt(r2 * r2 + i2 * i2),
+              Math.sqrt(r3 * r3 + i3 * i3),
+            ) * invGNorm;
+          nsssSum += m;
+          if (m > bestNsssScore) {
+            bestNsssScore = m;
+            bestNsssId = q * 126 + ui;
+          }
+        }
+      }
+
+      const nsssAvg = nsssSum / 504;
+      const nsssConfident = bestNsssId >= 0 && bestNsssScore >= 0.34 && bestNsssScore / Math.max(1e-9, nsssAvg) >= 2.6;
+      if (nsssConfident) finalNCellId = bestNsssId;
+      else if (nrsConfident) finalNCellId = bestNrsId;
     }
 
-    const nsssAvg = nsssSum / 504;
-    const nsssConfident = bestNsssId >= 0 && bestNsssScore >= 0.34 && bestNsssScore / Math.max(1e-9, nsssAvg) >= 2.6;
-
-    // Pick final NCellID: prefer NRS if strongly locked (immune to q-table ambiguity), else NSSS
-    let finalNCellId = -1;
-    if (nrsConfident && nsssConfident && bestNrsId === bestNsssId) {
-      finalNCellId = bestNrsId;
-    } else if (nrsConfident && bestNrsScore / Math.max(1e-9, nrsAvg) >= 2.6) {
-      finalNCellId = bestNrsId;
-    } else if (nsssConfident) {
-      finalNCellId = bestNsssId;
-    } else if (nrsConfident) {
-      finalNCellId = bestNrsId;
+    if (finalNCellId < 0) {
+      this.lastNbLock = null;
+      return [];
     }
 
-    if (finalNCellId < 0) return [];
+    // Cache locked (k0, exactCfoHz) for fast-tracking the next scan!
+    this.lastNbLock = { freqHz, k0: bestK0, cfoHz: exactCfoHz };
 
     // 4. Extract 640 ms+ NPBCH (MIB-NB) 80 ms sub-blocks & Subframe 4 SIB1-NB equalized frames!
     const npbchRes = this.extractNbIotNpbchSubblocks(

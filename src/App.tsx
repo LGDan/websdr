@@ -5669,6 +5669,7 @@ export const App: React.FC = () => {
         iqRecording={iqRecording}
         iqRecordElapsedSec={iqRecordElapsedSec}
         errorMessage={errorMessage}
+        onDismissError={() => setErrorMessage(null)}
         onConnectWebUsb={() => void handleConnectWebUsb()}
         onConnectSynthetic={() => void handleConnectSynthetic()}
         onDisconnect={() => void disconnectCurrent()}

@@ -78,13 +78,18 @@ export class ComplexFirDecimator {
         counter = 0;
         let accI = 0;
         let accQ = 0;
-        let idx = pos;
-        for (let k = 0; k < taps; k++) {
-          const h = coeffs[k];
+        // Split circular convolution into two branchless loops (avoids per-tap wrap branch)
+        const firstLen = pos + 1;
+        let k = 0;
+        for (let idx = pos; idx >= 0; idx--) {
+          const h = coeffs[k++];
           accI += histI[idx] * h;
           accQ += histQ[idx] * h;
-          idx--;
-          if (idx < 0) idx = taps - 1;
+        }
+        for (let idx = taps - 1; idx >= firstLen; idx--) {
+          const h = coeffs[k++];
+          accI += histI[idx] * h;
+          accQ += histQ[idx] * h;
         }
         iqOut[outCount * 2] = accI;
         iqOut[outCount * 2 + 1] = accQ;

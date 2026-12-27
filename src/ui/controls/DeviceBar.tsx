@@ -1,6 +1,7 @@
 import React from 'react';
 import { REGION_PROFILES, type RegionId } from '../../data/regionProfiles';
 import { STANDARD_SAMPLE_RATES, type DeviceInfo, type DspTelemetry } from '../../types/sdr';
+import { ErrorStrip } from './ErrorStrip';
 
 export type MainViewMode = 'spectrum' | 'radar' | 'packets' | 'astronomy';
 
@@ -19,6 +20,7 @@ interface DeviceBarProps {
   iqRecording: boolean;
   iqRecordElapsedSec: number;
   errorMessage: string | null;
+  onDismissError?: () => void;
   onConnectWebUsb: () => void;
   onConnectSynthetic: () => void;
   onDisconnect: () => void;
@@ -50,6 +52,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   iqRecording,
   iqRecordElapsedSec,
   errorMessage,
+  onDismissError,
   onConnectWebUsb,
   onConnectSynthetic,
   onDisconnect,
@@ -225,11 +228,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
         )}
       </div>
 
-      {errorMessage && (
-        <div className="error-strip" role="alert">
-          {errorMessage}
-        </div>
-      )}
+      <ErrorStrip message={errorMessage} onDismiss={onDismissError} />
     </header>
   );
 };

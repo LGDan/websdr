@@ -765,6 +765,7 @@ export class DspPipeline {
     numComplex: number,
     acc: VfoDecoderAccumulator,
     skipParallelHandled = false,
+    nowMs = Date.now(),
   ): void {
     const tunedHz = this.config.centerFreqHz + this.config.vfoOffsetHz;
     if (this.decoderShiftedIq.length < numComplex * 2) {
@@ -950,7 +951,11 @@ export class DspPipeline {
       }
     }
 
-    if (this.config.lteDecoderEnabled && this.config.lteDecoderMode === 'nbiot') {
+    if (
+      this.config.lteDecoderEnabled &&
+      this.config.lteDecoderMode === 'nbiot' &&
+      !this.lteScanner.isCoolingDown(nowMs)
+    ) {
       this.lteNco.mix(f32, numComplex, this.decoderShiftedIq);
       const lteCount = this.lteDecimator.process(
         this.decoderShiftedIq,
@@ -958,7 +963,7 @@ export class DspPipeline {
         this.decoderBasebandIq,
       );
       if (lteCount > 0) {
-        const rx = this.lteScanner.processIq(this.decoderBasebandIq, lteCount, tunedHz);
+        const rx = this.lteScanner.processIq(this.decoderBasebandIq, lteCount, tunedHz, nowMs);
         for (const d of rx) acc.lteDetections.push(d);
       }
     }
@@ -1150,10 +1155,10 @@ export class DspPipeline {
     const gsmRate = this.gsmDecimator.configure(this.config.sampleRateHz, 512_000, 220_000);
     this.gsmScanner.configure(gsmRate);
 
-    // 4G LTE (wideband 2.048 MSPS) / NB-IoT (VFO ~256 kHz, 200 kHz BW)
+    // 4G LTE (wideband 2.048 MSPS) / NB-IoT (VFO ~256 kHz; 220 kHz skips redundant Stage 3 FIR since OFDM FFT isolates subcarriers)
     const lteMode = this.config.lteDecoderMode ?? 'lte';
     this.lteNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
-    const lteNbRate = this.lteDecimator.configure(this.config.sampleRateHz, 256_000, 200_000);
+    const lteNbRate = this.lteDecimator.configure(this.config.sampleRateHz, 256_000, 220_000);
     this.lteScanner.configure(
       lteMode === 'nbiot' ? lteNbRate : this.config.sampleRateHz,
       lteMode,
@@ -1460,7 +1465,7 @@ export class DspPipeline {
         6_000,
       );
       if (!mainVfoOwnedByParallel || this.config.lrptDecoderEnabled) {
-        this.runVfoProtocolDecoders(f32, numComplex, vfoAcc, mainVfoOwnedByParallel);
+        this.runVfoProtocolDecoders(f32, numComplex, vfoAcc, mainVfoOwnedByParallel, nowMs);
       }
     }
 
@@ -1484,7 +1489,8 @@ export class DspPipeline {
     if (
       this.config.lteDecoderEnabled &&
       (this.config.lteDecoderMode ?? 'lte') === 'lte' &&
-      this.config.sampleRateHz >= 1_900_000
+      this.config.sampleRateHz >= 1_900_000 &&
+      !this.lteScanner.isCoolingDown(nowMs)
     ) {
       const lteRx = this.lteScanner.processIq(f32, numComplex, this.config.centerFreqHz, nowMs);
       for (const d of lteRx) vfoAcc.lteDetections.push(d);
