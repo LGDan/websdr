@@ -7,8 +7,10 @@ import type {
   DabTiiTransmitter,
   DmrRawBurst,
   GeoRawFrame,
+  GsmRawBurst,
   IqBurstCapture,
   IsmPulseBurst,
+  LteRawDetection,
   Mpt1327RawFrame,
   PagerRawEvent,
   TetraRawBurst,
@@ -66,6 +68,8 @@ export type DspWorkerOutbound =
   | { type: 'aprsFrames'; frames: AprsRawFrame[] }
   | { type: 'tpmsBursts'; bursts: TpmsRawBurst[] }
   | { type: 'geoFrames'; frames: GeoRawFrame[] }
+  | { type: 'gsmBursts'; bursts: GsmRawBurst[] }
+  | { type: 'lteDetections'; detections: LteRawDetection[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }

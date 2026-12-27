@@ -45,6 +45,8 @@ export const SOURCE_ALIAS_PROTOCOLS: readonly { id: string; label: string }[] = 
   { id: 'ism', label: 'ISM' },
   { id: 'tpms', label: 'TPMS' },
   { id: 'geo', label: 'GEO' },
+  { id: 'gsm', label: '2G GSM' },
+  { id: 'lte', label: '4G LTE' },
   { id: 'meshtastic', label: 'Meshtastic' },
   { id: 'lorawan', label: 'LoRaWAN' },
   { id: 'lora', label: 'LoRa' },

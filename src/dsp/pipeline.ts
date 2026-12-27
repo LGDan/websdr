@@ -9,7 +9,9 @@ import {
 } from '../decoders/dab/dabOfdmPhy';
 import { DmrPhyScanner } from '../decoders/dmr/dmrPhy';
 import { GeoLegatoPhyScanner } from '../decoders/geo/geoPhy';
+import { GsmPhyScanner } from '../decoders/gsm/gsmPhy';
 import { IsmOokSlicer } from '../decoders/ism/ismPhy';
+import { LtePhyScanner } from '../decoders/lte/ltePhy';
 import {
   LrptOqpskDemodulator,
   type LrptModulationMode,
@@ -26,8 +28,11 @@ import type {
   AprsRawFrame,
   DmrRawBurst,
   GeoRawFrame,
+  GsmRawBurst,
   IqBurstCapture,
   IsmPulseBurst,
+  LteDecoderMode,
+  LteRawDetection,
   Mpt1327RawFrame,
   PagerRawEvent,
   TetraRawBurst,
@@ -119,6 +124,9 @@ export interface DspPipelineConfig {
   sstvDecoderEnabled?: boolean;
   lrptDecoderEnabled?: boolean;
   lrptModMode?: LrptModulationMode;
+  gsmDecoderEnabled?: boolean;
+  lteDecoderEnabled?: boolean;
+  lteDecoderMode?: LteDecoderMode;
 }
 
 export interface DspProcessResult {
@@ -134,6 +142,8 @@ export interface DspProcessResult {
   aprsFrames: AprsRawFrame[];
   tpmsBursts: TpmsRawBurst[];
   geoFrames: GeoRawFrame[];
+  gsmBursts: GsmRawBurst[];
+  lteDetections: LteRawDetection[];
   ismBursts: IsmPulseBurst[];
   dmrBursts: DmrRawBurst[];
   tetraBursts: TetraRawBurst[];
@@ -155,6 +165,8 @@ interface VfoDecoderAccumulator {
   ismBursts: IsmPulseBurst[];
   tpmsBursts: TpmsRawBurst[];
   geoFrames: GeoRawFrame[];
+  gsmBursts: GsmRawBurst[];
+  lteDetections: LteRawDetection[];
   aprsFrames: AprsRawFrame[];
   dmrBursts: DmrRawBurst[];
   tetraBursts: TetraRawBurst[];
@@ -235,6 +247,12 @@ export class DspPipeline {
   private lrptNco = new ComplexNco();
   private lrptDecimator: ChannelDecimator;
   private lrptDemod = new LrptOqpskDemodulator();
+  private gsmNco = new ComplexNco();
+  private gsmDecimator: ChannelDecimator;
+  private gsmScanner = new GsmPhyScanner();
+  private lteNco = new ComplexNco();
+  private lteDecimator: ChannelDecimator;
+  private lteScanner = new LtePhyScanner();
   private dabPhy = new DabMode1OfdmPhy();
   private iqRecorder = new BasebandIqRecorder();
 
@@ -316,6 +334,8 @@ export class DspPipeline {
     this.mpt1327Decimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 12_500);
     this.pagerDecimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 16_000);
     this.lrptDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 145_000);
+    this.gsmDecimator = new ChannelDecimator(this.config.sampleRateHz, 512_000, 220_000);
+    this.lteDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 200_000);
 
     this.reconfigureChannelizer();
     this.reconfigureAudioPost();
@@ -439,7 +459,10 @@ export class DspPipeline {
       this.config.pagerPocsagEnabled !== prev.pagerPocsagEnabled ||
       this.config.pagerFlexEnabled !== prev.pagerFlexEnabled ||
       this.config.lrptDecoderEnabled !== prev.lrptDecoderEnabled ||
-      this.config.lrptModMode !== prev.lrptModMode
+      this.config.lrptModMode !== prev.lrptModMode ||
+      this.config.gsmDecoderEnabled !== prev.gsmDecoderEnabled ||
+      this.config.lteDecoderEnabled !== prev.lteDecoderEnabled ||
+      this.config.lteDecoderMode !== prev.lteDecoderMode
     ) {
       if (
         this.config.centerFreqHz !== prev.centerFreqHz ||
@@ -483,6 +506,19 @@ export class DspPipeline {
         this.config.lrptModMode !== prev.lrptModMode
       ) {
         this.lrptDemod.reset();
+      }
+      if (
+        this.config.gsmDecoderEnabled !== prev.gsmDecoderEnabled ||
+        Math.abs(nextTunedHz - prevTunedHz) > 40_000
+      ) {
+        this.gsmScanner.reset();
+      }
+      if (
+        this.config.lteDecoderEnabled !== prev.lteDecoderEnabled ||
+        this.config.lteDecoderMode !== prev.lteDecoderMode ||
+        Math.abs(nextTunedHz - prevTunedHz) > 50_000
+      ) {
+        this.lteScanner.reset();
       }
       this.dabPhy.setSelectedSubchannel(this.config.dabSelectedSubchannel ?? null);
       this.reconfigureDecoderTap();
@@ -555,6 +591,12 @@ export class DspPipeline {
     this.lrptNco.reset();
     this.lrptDecimator.reset();
     this.lrptDemod.reset();
+    this.gsmNco.reset();
+    this.gsmDecimator.reset();
+    this.gsmScanner.reset();
+    this.lteNco.reset();
+    this.lteDecimator.reset();
+    this.lteScanner.reset();
     this.dabPhy.reset();
     this.iqRecorder.reset();
     this.monitorEngine.reset();
@@ -648,7 +690,9 @@ export class DspPipeline {
         c.tetraDecoderEnabled ||
         c.mpt1327DecoderEnabled ||
         c.pagerDecoderEnabled ||
-        c.lrptDecoderEnabled,
+        c.lrptDecoderEnabled ||
+        c.gsmDecoderEnabled ||
+        (c.lteDecoderEnabled && c.lteDecoderMode === 'nbiot'),
     );
   }
 
@@ -683,6 +727,12 @@ export class DspPipeline {
     this.lrptNco.reset();
     this.lrptDecimator.reset();
     this.lrptDemod.reset();
+    this.gsmNco.reset();
+    this.gsmDecimator.reset();
+    this.gsmScanner.reset();
+    this.lteNco.reset();
+    this.lteDecimator.reset();
+    this.lteScanner.reset();
   }
 
   /**
@@ -882,6 +932,36 @@ export class DspPipeline {
         acc.lrptPhy = { ...res, freqHz: tunedHz };
       }
     }
+
+    if (this.config.gsmDecoderEnabled) {
+      this.gsmNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const gsmCount = this.gsmDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (gsmCount > 0) {
+        const rx = this.gsmScanner.processBasebandIq(
+          this.decoderBasebandIq,
+          gsmCount,
+          tunedHz,
+        );
+        for (const b of rx) acc.gsmBursts.push(b);
+      }
+    }
+
+    if (this.config.lteDecoderEnabled && this.config.lteDecoderMode === 'nbiot') {
+      this.lteNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const lteCount = this.lteDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (lteCount > 0) {
+        const rx = this.lteScanner.processIq(this.decoderBasebandIq, lteCount, tunedHz);
+        for (const d of rx) acc.lteDetections.push(d);
+      }
+    }
   }
 
   /** Replays up to 150 ms of buffered pre-trigger raw IQ through VFO decoders after a monitor jump. */
@@ -1064,6 +1144,20 @@ export class DspPipeline {
     this.lrptNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const lrptRate = this.lrptDecimator.configure(this.config.sampleRateHz, 256_000, 145_000);
     this.lrptDemod.configure(lrptRate, this.config.lrptModMode ?? 'oqpsk');
+
+    // 2G GSM-900/1800 ARFCN tap: ~512 kHz baseband, 220 kHz channel bandwidth
+    this.gsmNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const gsmRate = this.gsmDecimator.configure(this.config.sampleRateHz, 512_000, 220_000);
+    this.gsmScanner.configure(gsmRate);
+
+    // 4G LTE (wideband 2.048 MSPS) / NB-IoT (VFO ~256 kHz, 200 kHz BW)
+    const lteMode = this.config.lteDecoderMode ?? 'lte';
+    this.lteNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
+    const lteNbRate = this.lteDecimator.configure(this.config.sampleRateHz, 256_000, 200_000);
+    this.lteScanner.configure(
+      lteMode === 'nbiot' ? lteNbRate : this.config.sampleRateHz,
+      lteMode,
+    );
   }
 
   /**
@@ -1085,6 +1179,8 @@ export class DspPipeline {
         aprsFrames: [],
         tpmsBursts: [],
         geoFrames: [],
+        gsmBursts: [],
+        lteDetections: [],
         ismBursts: [],
         dmrBursts: [],
         tetraBursts: [],
@@ -1163,6 +1259,8 @@ export class DspPipeline {
       ismBursts: [],
       tpmsBursts: [],
       geoFrames: [],
+      gsmBursts: [],
+      lteDetections: [],
       aprsFrames: [],
       dmrBursts: [],
       tetraBursts: [],
@@ -1383,6 +1481,14 @@ export class DspPipeline {
       this.config.dabDecoderEnabled && Math.abs(this.config.sampleRateHz - 2_048_000) <= 50_000
         ? this.dabPhy.processU8Iq(rawU8Iq, this.config.centerFreqHz)
         : null;
+    if (
+      this.config.lteDecoderEnabled &&
+      (this.config.lteDecoderMode ?? 'lte') === 'lte' &&
+      this.config.sampleRateHz >= 1_900_000
+    ) {
+      const lteRx = this.lteScanner.processIq(f32, numComplex, this.config.centerFreqHz, nowMs);
+      for (const d of lteRx) vfoAcc.lteDetections.push(d);
+    }
 
     // 6. Maintain 160 ms rolling pre-trigger raw IQ buffer when Monitor + VFO decoder are active
     if (this.monitorConfig.enabled && this.hasAnyVfoProtocolDecoderEnabled()) {
@@ -1405,6 +1511,8 @@ export class DspPipeline {
       aprsFrames: vfoAcc.aprsFrames,
       tpmsBursts: vfoAcc.tpmsBursts,
       geoFrames: vfoAcc.geoFrames,
+      gsmBursts: vfoAcc.gsmBursts,
+      lteDetections: vfoAcc.lteDetections,
       ismBursts: vfoAcc.ismBursts,
       dmrBursts: vfoAcc.dmrBursts,
       tetraBursts: vfoAcc.tetraBursts,

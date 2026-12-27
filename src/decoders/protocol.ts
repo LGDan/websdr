@@ -24,11 +24,15 @@ import type {
   GeoLiveState,
   GeoPoint,
   GeoRawFrame,
+  GsmLiveState,
+  GsmRawBurst,
   IqBurstCapture,
   IsmDecoderConfig,
   IsmPulseBurst,
   LoraDecoderConfig,
   LrptLiveState,
+  LteLiveState,
+  LteRawDetection,
   Mpt1327LiveState,
   Mpt1327RawFrame,
   PagerLiveState,
@@ -58,6 +62,8 @@ export type DecoderWorkerInbound =
   | { type: 'aprsFrames'; frames: AprsRawFrame[] }
   | { type: 'tpmsBursts'; bursts: TpmsRawBurst[] }
   | { type: 'geoFrames'; frames: GeoRawFrame[] }
+  | { type: 'gsmBursts'; bursts: GsmRawBurst[] }
+  | { type: 'lteDetections'; detections: LteRawDetection[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
@@ -115,6 +121,8 @@ export type DecoderWorkerInbound =
   | { type: 'clearAprs' }
   | { type: 'clearTpms' }
   | { type: 'clearGeo' }
+  | { type: 'clearGsm' }
+  | { type: 'clearLte' }
   | { type: 'clearPager' }
   | { type: 'clearAdsb' }
   | {
@@ -137,7 +145,10 @@ export type DecoderWorkerInbound =
         | 'flex'
         | 'sstv_pd120'
         | 'sstv_martin1'
-        | 'lrpt';
+        | 'lrpt'
+        | 'gsm'
+        | 'lte'
+        | 'nbiot';
     };
 
 export type DecoderWorkerOutbound =
@@ -150,6 +161,8 @@ export type DecoderWorkerOutbound =
   | { type: 'aprsState'; state: AprsLiveState }
   | { type: 'tpmsState'; state: TpmsLiveState }
   | { type: 'geoState'; state: GeoLiveState }
+  | { type: 'gsmState'; state: GsmLiveState }
+  | { type: 'lteState'; state: LteLiveState }
   | { type: 'pagerState'; state: PagerLiveState }
   | { type: 'sstvRows'; rows: SstvRowEvent[]; status: SstvStatusSnapshot }
   | { type: 'sstvStatus'; status: SstvStatusSnapshot }

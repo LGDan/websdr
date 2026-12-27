@@ -33,12 +33,17 @@ import type {
   DmrVoiceSlotFilter,
   GeoDecoderConfig,
   GeoLiveState,
+  GsmDecoderConfig,
+  GsmLiveState,
   IsmDecoderConfig,
   LoraDecoderConfig,
   LoraProfileId,
   LoraSpreadFactor,
   LrptDecoderConfig,
   LrptLiveState,
+  LteDecoderConfig,
+  LteDecoderMode,
+  LteLiveState,
   Mpt1327DecoderConfig,
   Mpt1327LiveState,
   PagerDecoderConfig,
@@ -55,7 +60,9 @@ import type {
 import type { DemodulationMode } from '../../types/sdr';
 import { AprsPanel } from './AprsPanel';
 import { GeoPanel } from './GeoPanel';
+import { GsmPanel } from './GsmPanel';
 import { LrptPanel } from './LrptPanel';
+import { LtePanel } from './LtePanel';
 import { Mpt1327Panel } from './Mpt1327Panel';
 import { SstvPanel, type SstvGalleryItem } from './SstvPanel';
 import { TetraPanel } from './TetraPanel';
@@ -69,6 +76,7 @@ interface DecoderPanelProps {
   centerFreqHz: number;
   vfoOffsetHz: number;
   sampleRateHz: number;
+  currentPpm: number;
   loraConfig: LoraDecoderConfig;
   adsbConfig: AdsbDecoderConfig;
   acarsConfig: AcarsDecoderConfig;
@@ -80,6 +88,10 @@ interface DecoderPanelProps {
   tpmsState: TpmsLiveState | null;
   geoConfig: GeoDecoderConfig;
   geoState: GeoLiveState | null;
+  gsmConfig: GsmDecoderConfig;
+  gsmState: GsmLiveState | null;
+  lteConfig: LteDecoderConfig;
+  lteState: LteLiveState | null;
   ismConfig: IsmDecoderConfig;
   dabConfig: DabDecoderConfig;
   dabEnsemble: DabEnsembleState | null;
@@ -112,6 +124,8 @@ interface DecoderPanelProps {
   aprsPacketsDecoded: number;
   tpmsPacketsDecoded: number;
   geoPacketsDecoded: number;
+  gsmPacketsDecoded: number;
+  ltePacketsDecoded: number;
   ismPacketsDecoded: number;
   dmrPacketsDecoded: number;
   tetraPacketsDecoded: number;
@@ -136,6 +150,13 @@ interface DecoderPanelProps {
   onUpdateGeoConfig: (partial: Partial<GeoDecoderConfig>) => void;
   onTuneGeoFreq: (freqHz?: number) => void;
   onClearGeo: () => void;
+  onUpdateGsmConfig: (partial: Partial<GsmDecoderConfig>) => void;
+  onTuneGsmFreq: (freqHz?: number) => void;
+  onClearGsm: () => void;
+  onUpdateLteConfig: (partial: Partial<LteDecoderConfig>) => void;
+  onTuneLteFreq: (freqHz?: number, mode?: LteDecoderMode) => void;
+  onClearLte: () => void;
+  onApplyPpm: (ppm: number) => void;
   onUpdateIsmConfig: (partial: Partial<IsmDecoderConfig>) => void;
   onUpdateDabConfig: (partial: Partial<DabDecoderConfig>) => void;
   onUpdateDmrConfig: (partial: Partial<DmrDecoderConfig>) => void;
@@ -190,7 +211,10 @@ interface DecoderPanelProps {
       | 'flex'
       | 'sstv_pd120'
       | 'sstv_martin1'
-      | 'lrpt',
+      | 'lrpt'
+      | 'gsm'
+      | 'lte'
+      | 'nbiot',
   ) => void;
   onExportLastBurst: () => void;
   onImportBurstFile: (file: File) => void;
@@ -205,6 +229,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   centerFreqHz,
   vfoOffsetHz,
   sampleRateHz,
+  currentPpm,
   loraConfig,
   adsbConfig,
   acarsConfig,
@@ -216,6 +241,10 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   tpmsState,
   geoConfig,
   geoState,
+  gsmConfig,
+  gsmState,
+  lteConfig,
+  lteState,
   ismConfig,
   dabConfig,
   dabEnsemble,
@@ -248,6 +277,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   aprsPacketsDecoded,
   tpmsPacketsDecoded,
   geoPacketsDecoded,
+  gsmPacketsDecoded,
+  ltePacketsDecoded,
   ismPacketsDecoded,
   dmrPacketsDecoded,
   tetraPacketsDecoded,
@@ -272,6 +303,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateGeoConfig,
   onTuneGeoFreq,
   onClearGeo,
+  onUpdateGsmConfig,
+  onTuneGsmFreq,
+  onClearGsm,
+  onUpdateLteConfig,
+  onTuneLteFreq,
+  onClearLte,
+  onApplyPpm,
   onUpdateIsmConfig,
   onUpdateDabConfig,
   onUpdateDmrConfig,
@@ -487,6 +525,18 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('lora')}
         >
           LoRa {loraConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'gsm' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('gsm')}
+        >
+          2G GSM {gsmConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'lte' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('lte')}
+        >
+          4G LTE {lteConfig.enabled ? '●' : ''}
         </button>
       </div>
 
@@ -1719,6 +1769,36 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             ISM passband (drag waterfall edges or BW slider to narrow out interferers).
           </p>
         </>
+      ) : activeDecoder === 'gsm' ? (
+        <GsmPanel
+          config={gsmConfig}
+          state={gsmState}
+          tunedFreqHz={centerFreqHz + vfoOffsetHz}
+          currentPpm={currentPpm}
+          packetsDecoded={gsmPacketsDecoded}
+          onUpdateConfig={onUpdateGsmConfig}
+          onTuneGsmFreq={onTuneGsmFreq}
+          onJumpToFreq={onJumpToFreq}
+          onApplyPpm={onApplyPpm}
+          onClearGsm={onClearGsm}
+          onRunLoopback={() => onRunLoopback('gsm')}
+        />
+      ) : activeDecoder === 'lte' ? (
+        <LtePanel
+          config={lteConfig}
+          state={lteState}
+          centerFreqHz={centerFreqHz}
+          vfoOffsetHz={vfoOffsetHz}
+          sampleRateHz={sampleRateHz}
+          currentPpm={currentPpm}
+          packetsDecoded={ltePacketsDecoded}
+          onUpdateConfig={onUpdateLteConfig}
+          onTuneLteFreq={onTuneLteFreq}
+          onJumpToFreq={onJumpToFreq}
+          onApplyPpm={onApplyPpm}
+          onClearLte={onClearLte}
+          onRunLoopback={(k) => onRunLoopback(k)}
+        />
       ) : (
         <>
           <div className="card-header">

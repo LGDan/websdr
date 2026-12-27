@@ -30,7 +30,7 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'aprs' | 'tpms' | 'geo' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'mpt1327' | 'pager' | 'sstv' | 'lrpt';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'aprs' | 'tpms' | 'geo' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'mpt1327' | 'pager' | 'sstv' | 'lrpt' | 'gsm' | 'lte';
 
 export interface AprsDecoderConfig {
   enabled: boolean;
@@ -735,6 +735,132 @@ export interface GeoLiveState {
   transmitters: GeoTransmitterState[];
 }
 
+export interface GsmDecoderConfig {
+  enabled: boolean;
+}
+
+export interface GsmRawBurst {
+  timestampMs: number;
+  freqHz: number;
+  cfoHz: number;
+  ppmError: number | null;
+  snrDb: number;
+  kind: 'fcch' | 'sch' | 'nb';
+  tsc: number | null;
+  softBits: Int8Array | null;
+}
+
+export interface GsmCellInfo {
+  key: string;
+  freqHz: number;
+  arfcn: number | null;
+  band: string | null;
+  bsic: number | null;
+  ncc: number | null;
+  bcc: number | null;
+  mcc: number | null;
+  mnc: number | null;
+  operator: string | null;
+  lac: number | null;
+  cellId: number | null;
+  snrDb: number;
+  cfoHz: number;
+  ppmError: number | null;
+  hits: number;
+  lastSeenMs: number;
+}
+
+export interface GsmLiveState {
+  fcchLocked: boolean;
+  schLocked: boolean;
+  freqHz: number;
+  arfcn: number | null;
+  band: string | null;
+  snrDb: number;
+  cfoHz: number;
+  ppmError: number | null;
+  bsic: number | null;
+  ncc: number | null;
+  bcc: number | null;
+  frameNumber: number | null;
+  mcc: number | null;
+  mnc: number | null;
+  operator: string | null;
+  country: string | null;
+  lac: number | null;
+  cellId: number | null;
+  gprsSupported: boolean | null;
+  neighbourArfcns: number[];
+  fcchCount: number;
+  schCount: number;
+  bcchCount: number;
+  pagingCount: number;
+  seenCells: GsmCellInfo[];
+}
+
+export type LteDecoderMode = 'lte' | 'nbiot';
+
+export interface LteDecoderConfig {
+  enabled: boolean;
+  mode: LteDecoderMode;
+}
+
+export interface LteRawDetection {
+  timestampMs: number;
+  mode: LteDecoderMode;
+  freqHz: number;
+  pci: number | null;
+  nId1: number | null;
+  nId2: number | null;
+  snrDb: number;
+  cfoHz: number;
+  ppmError: number | null;
+  pbchSoftBits: Int8Array | null;
+}
+
+export interface LteCellInfo {
+  key: string;
+  mode: LteDecoderMode;
+  freqHz: number;
+  band: number | null;
+  earfcn: number | null;
+  pci: number;
+  nId1: number;
+  nId2: number;
+  dlBandwidthMhz: number | null;
+  txPorts: number | null;
+  sfn: number | null;
+  snrDb: number;
+  cfoHz: number;
+  ppmError: number | null;
+  hits: number;
+  lastSeenMs: number;
+}
+
+export interface LteLiveState {
+  mode: LteDecoderMode;
+  locked: boolean;
+  freqHz: number;
+  band: number | null;
+  bandName: string | null;
+  earfcn: number | null;
+  pci: number | null;
+  nId1: number | null;
+  nId2: number | null;
+  snrDb: number;
+  cfoHz: number;
+  ppmError: number | null;
+  dlBandwidthMhz: number | null;
+  dlPrbs: number | null;
+  txPorts: number | null;
+  sfn: number | null;
+  phichDuration: string | null;
+  phichNg: string | null;
+  syncCount: number;
+  mibCount: number;
+  seenCells: LteCellInfo[];
+}
+
 export type DecodedProtocolKind =
   | 'meshtastic'
   | 'lorawan'
@@ -752,7 +878,9 @@ export type DecodedProtocolKind =
   | 'pocsag'
   | 'flex'
   | 'sstv'
-  | 'lrpt';
+  | 'lrpt'
+  | 'gsm'
+  | 'lte';
 
 export interface BurstDiagnostic {
   burstId: string;

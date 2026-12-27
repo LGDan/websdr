@@ -19,6 +19,12 @@ import {
 import { DmrPhyScanner, modulateDmrBurstsIq } from './dmr/dmrPhy';
 import { GeoSessionTracker } from './geo/geoDissector';
 import { GeoLegatoPhyScanner, modulateGeoLegatoIq } from './geo/geoPhy';
+import { GsmSessionTracker } from './gsm/gsmDissector';
+import { GsmPhyScanner } from './gsm/gsmPhy';
+import { modulateSyntheticGsmBcchIq } from './gsm/gsmSynth';
+import { LteSessionTracker } from './lte/lteDissector';
+import { LtePhyScanner } from './lte/ltePhy';
+import { modulateSyntheticLteFrameIq, modulateSyntheticNbIotIq } from './lte/lteSynth';
 import { dissectIsmBurst } from './ism/ismDissector';
 import {
   encodeEv1527FobPulses,
@@ -99,7 +105,10 @@ const vdl2Tracker = new Vdl2SessionTracker();
 const aprsTracker = new AprsSessionTracker();
 const tpmsTracker = new TpmsSessionTracker();
 const geoTracker = new GeoSessionTracker();
+const gsmTracker = new GsmSessionTracker();
+const lteTracker = new LteSessionTracker();
 const pagerTracker = new PagerSessionTracker();
+let lastGsmStatePostMs = 0;
 let lastTetraStatePostMs = 0;
 let lastMpt1327StatePostMs = 0;
 const sstvDecoder = new SstvDecoder(12_000);
@@ -948,6 +957,48 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'gsmBursts') {
+    const packets: DecodedPacket[] = [];
+    for (const b of msg.bursts) {
+      const pkts = gsmTracker.ingestBurst(b);
+      for (const p of pkts) packets.push(p);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    const now = performance.now();
+    if (packets.length > 0 || now - lastGsmStatePostMs >= 180) {
+      lastGsmStatePostMs = now;
+      postOut({ type: 'gsmState', state: gsmTracker.getState() });
+    }
+    return;
+  }
+
+  if (msg.type === 'clearGsm') {
+    gsmTracker.reset();
+    postOut({ type: 'gsmState', state: gsmTracker.getState() });
+    return;
+  }
+
+  if (msg.type === 'lteDetections') {
+    const packets: DecodedPacket[] = [];
+    for (const d of msg.detections) {
+      const pkts = lteTracker.ingestDetection(d);
+      for (const p of pkts) packets.push(p);
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    postOut({ type: 'lteState', state: lteTracker.getState() });
+    return;
+  }
+
+  if (msg.type === 'clearLte') {
+    lteTracker.reset();
+    postOut({ type: 'lteState', state: lteTracker.getState() });
+    return;
+  }
+
   if (msg.type === 'mpt1327Frames') {
     const packets: DecodedPacket[] = [];
     for (const f of msg.frames) {
@@ -1388,6 +1439,75 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         postOut({ type: 'packets', packets });
       }
       postOut({ type: 'mpt1327State', state: mpt1327Tracker.getLiveState() });
+      return;
+    }
+    if (msg.kind === 'gsm') {
+      const iq = modulateSyntheticGsmBcchIq({
+        sampleRateHz: 512_000,
+        cfoHz: 11_750, // +12.5 ppm @ 940.0 MHz
+        snrDb: 18,
+        ncc: 3,
+        bcc: 5,
+        fn: 1_234_558,
+        mcc: 234,
+        mnc: 15,
+        lac: 4102,
+        cellId: 18432,
+      });
+      const phy = new GsmPhyScanner();
+      phy.configure(512_000);
+      const bursts = phy.processBasebandIq(iq, iq.length >>> 1, 940_000_000, Date.now());
+      const packets: DecodedPacket[] = [];
+      for (const b of bursts) {
+        packets.push(...gsmTracker.ingestBurst(b));
+      }
+      if (packets.length > 0) {
+        postOut({ type: 'packets', packets });
+      }
+      postOut({ type: 'gsmState', state: gsmTracker.getState() });
+      return;
+    }
+    if (msg.kind === 'lte') {
+      const iq = modulateSyntheticLteFrameIq({
+        sampleRateHz: 2_048_000,
+        pci: 347,
+        dlBandwidthMhz: 10,
+        txPorts: 2,
+        sfn: 516,
+        cfoHz: -1_850,
+        snrDb: 16,
+      });
+      const phy = new LtePhyScanner();
+      phy.configure(2_048_000, 'lte');
+      const dets = phy.processIq(iq, iq.length >>> 1, 806_000_000, Date.now());
+      const packets: DecodedPacket[] = [];
+      for (const d of dets) {
+        packets.push(...lteTracker.ingestDetection(d));
+      }
+      if (packets.length > 0) {
+        postOut({ type: 'packets', packets });
+      }
+      postOut({ type: 'lteState', state: lteTracker.getState() });
+      return;
+    }
+    if (msg.kind === 'nbiot') {
+      const iq = modulateSyntheticNbIotIq({
+        sampleRateHz: 256_000,
+        ncellId: 284,
+        cfoHz: 1_420,
+        snrDb: 16,
+      });
+      const phy = new LtePhyScanner();
+      phy.configure(256_000, 'nbiot');
+      const dets = phy.processIq(iq, iq.length >>> 1, 925_682_500, Date.now());
+      const packets: DecodedPacket[] = [];
+      for (const d of dets) {
+        packets.push(...lteTracker.ingestDetection(d));
+      }
+      if (packets.length > 0) {
+        postOut({ type: 'packets', packets });
+      }
+      postOut({ type: 'lteState', state: lteTracker.getState() });
       return;
     }
     if (msg.kind === 'tetra') {

@@ -33,6 +33,8 @@ const DECODER_LABELS: Record<ActiveDecoderId, string> = {
   lrpt: 'Meteor LRPT',
   ism: 'ISM OOK',
   lora: 'LoRa',
+  gsm: '2G GSM',
+  lte: '4G LTE / NB-IoT',
 };
 
 const VERDICT_BADGE: Record<SignalDetectiveReport['verdictKind'], string> = {

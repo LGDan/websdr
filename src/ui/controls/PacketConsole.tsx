@@ -73,6 +73,8 @@ interface PacketConsoleProps {
   aprsEnabled: boolean;
   tpmsEnabled: boolean;
   geoEnabled?: boolean;
+  gsmEnabled?: boolean;
+  lteEnabled?: boolean;
   ismEnabled: boolean;
   dmrEnabled: boolean;
   tetraEnabled: boolean;
@@ -141,6 +143,8 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   aprsEnabled,
   tpmsEnabled,
   geoEnabled = false,
+  gsmEnabled = false,
+  lteEnabled = false,
   ismEnabled,
   dmrEnabled,
   tetraEnabled,
@@ -573,6 +577,8 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   if (aprsEnabled) activeLabels.push('APRS');
   if (tpmsEnabled) activeLabels.push('TPMS');
   if (geoEnabled) activeLabels.push('GEO');
+  if (gsmEnabled) activeLabels.push('GSM');
+  if (lteEnabled) activeLabels.push('LTE');
   if (dmrEnabled) activeLabels.push('DMR');
   if (tetraEnabled) activeLabels.push('TETRA');
   if (mpt1327Enabled) activeLabels.push('MPT1327');

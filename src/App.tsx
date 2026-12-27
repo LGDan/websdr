@@ -26,6 +26,8 @@ import type {
   GeoDecoderConfig,
   GeoLiveState,
   GeoPoint,
+  GsmDecoderConfig,
+  GsmLiveState,
   IqBurstCapture,
   IsmDecoderConfig,
   LoraDecoderConfig,
@@ -33,6 +35,9 @@ import type {
   LoraSpreadFactor,
   LrptDecoderConfig,
   LrptLiveState,
+  LteDecoderConfig,
+  LteDecoderMode,
+  LteLiveState,
   Mpt1327DecoderConfig,
   Mpt1327LiveState,
   PagerDecoderConfig,
@@ -801,6 +806,10 @@ export const App: React.FC = () => {
     whPerUnit: 1,
   });
   const [geoState, setGeoState] = useState<GeoLiveState | null>(null);
+  const [gsmConfig, setGsmConfig] = useState<GsmDecoderConfig>({ enabled: false });
+  const [gsmState, setGsmState] = useState<GsmLiveState | null>(null);
+  const [lteConfig, setLteConfig] = useState<LteDecoderConfig>({ enabled: false, mode: 'lte' });
+  const [lteState, setLteState] = useState<LteLiveState | null>(null);
   const [ismConfig, setIsmConfig] = useState<IsmDecoderConfig>(INITIAL_ISM_CONFIG);
   const [dabConfig, setDabConfig] = useState<DabDecoderConfig>(INITIAL_DAB_CONFIG);
   const [dmrConfig, setDmrConfig] = useState<DmrDecoderConfig>({
@@ -883,6 +892,10 @@ export const App: React.FC = () => {
   tpmsConfigRef.current = tpmsConfig;
   const geoConfigRef = useRef(geoConfig);
   geoConfigRef.current = geoConfig;
+  const gsmConfigRef = useRef(gsmConfig);
+  gsmConfigRef.current = gsmConfig;
+  const lteConfigRef = useRef(lteConfig);
+  lteConfigRef.current = lteConfig;
   const dabConfigRef = useRef(dabConfig);
   dabConfigRef.current = dabConfig;
   const dmrConfigRef = useRef(dmrConfig);
@@ -1287,6 +1300,10 @@ export const App: React.FC = () => {
         setTpmsState(msg.state);
       } else if (msg.type === 'geoState') {
         setGeoState(msg.state);
+      } else if (msg.type === 'gsmState') {
+        setGsmState(msg.state);
+      } else if (msg.type === 'lteState') {
+        setLteState(msg.state);
       }
     };
 
@@ -1391,6 +1408,30 @@ export const App: React.FC = () => {
             frames: msg.frames,
           } satisfies DecoderWorkerInbound,
           msg.frames.map((f) => f.payloadBytes.buffer),
+        );
+      } else if (msg.type === 'gsmBursts' && msg.bursts.length > 0) {
+        const gsmTransfers: Transferable[] = [];
+        for (const b of msg.bursts) {
+          if (b.softBits) gsmTransfers.push(b.softBits.buffer);
+        }
+        decoderWorker.postMessage(
+          {
+            type: 'gsmBursts',
+            bursts: msg.bursts,
+          } satisfies DecoderWorkerInbound,
+          gsmTransfers,
+        );
+      } else if (msg.type === 'lteDetections' && msg.detections.length > 0) {
+        const lteTransfers: Transferable[] = [];
+        for (const d of msg.detections) {
+          if (d.pbchSoftBits) lteTransfers.push(d.pbchSoftBits.buffer);
+        }
+        decoderWorker.postMessage(
+          {
+            type: 'lteDetections',
+            detections: msg.detections,
+          } satisfies DecoderWorkerInbound,
+          lteTransfers,
         );
       } else if (msg.type === 'ismBursts' && msg.bursts.length > 0) {
         decoderWorker.postMessage({
@@ -1608,6 +1649,9 @@ export const App: React.FC = () => {
         sstvDecoderEnabled: sstvConfigRef.current.enabled,
         lrptDecoderEnabled: lrptConfigRef.current.enabled,
         lrptModMode: lrptConfigRef.current.modMode,
+        gsmDecoderEnabled: gsmConfigRef.current.enabled,
+        lteDecoderEnabled: lteConfigRef.current.enabled,
+        lteDecoderMode: lteConfigRef.current.mode,
       },
     } satisfies DspWorkerInbound);
 
@@ -3030,7 +3074,10 @@ export const App: React.FC = () => {
         | 'flex'
         | 'sstv_pd120'
         | 'sstv_martin1'
-        | 'lrpt',
+        | 'lrpt'
+        | 'gsm'
+        | 'lte'
+        | 'nbiot',
     ) => {
       if (kind !== 'dab' && kind !== 'sstv_pd120' && kind !== 'sstv_martin1' && kind !== 'lrpt') {
         setConsoleOpen(true);
@@ -3546,6 +3593,159 @@ export const App: React.FC = () => {
     setGeoState(null);
     postToDecoder({ type: 'clearGeo' });
   }, [postToDecoder]);
+
+  const handleUpdateGsmConfig = useCallback(
+    (partial: Partial<GsmDecoderConfig>) => {
+      setGsmConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: { gsmDecoderEnabled: next.enabled },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleClearGsm = useCallback(() => {
+    setGsmState(null);
+    postToDecoder({ type: 'clearGsm' });
+  }, [postToDecoder]);
+
+  const handleTuneGsmFreq = useCallback(
+    async (freqHz?: number) => {
+      const r = radioRef.current;
+      const targetFreq = freqHz ?? r.centerFreqHz + r.vfoOffsetHz;
+      setGsmConfig({ enabled: true });
+      setConsoleOpen(true);
+
+      let actualRate = r.sampleRateHz;
+      if (actualRate < 1_024_000) {
+        const targetRate = 1_024_000;
+        actualRate = sourceRef.current
+          ? await sourceRef.current.setSampleRate(targetRate)
+          : targetRate;
+      }
+
+      let nextCenter = r.centerFreqHz;
+      let nextVfo = Math.round(targetFreq - r.centerFreqHz);
+      const halfSpan = actualRate * 0.42;
+      if (Math.abs(nextVfo) > halfSpan || Math.abs(nextVfo) < 80_000) {
+        nextCenter = Math.round(targetFreq - 200_000);
+        nextVfo = 200_000;
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(nextCenter);
+        }
+        setClearSignal((n) => n + 1);
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        sampleRateHz: actualRate,
+        centerFreqHz: nextCenter,
+        vfoOffsetHz: nextVfo,
+        mode: 'WFM',
+        bandwidthHz: 200_000,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          sampleRateHz: actualRate,
+          centerFreqHz: nextCenter,
+          vfoOffsetHz: nextVfo,
+          mode: 'WFM',
+          bandwidthHz: 200_000,
+          gsmDecoderEnabled: true,
+        },
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleUpdateLteConfig = useCallback(
+    (partial: Partial<LteDecoderConfig>) => {
+      setLteConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({
+          type: 'config',
+          partial: {
+            lteDecoderEnabled: next.enabled,
+            lteDecoderMode: next.mode,
+          },
+        });
+        if (next.enabled) setConsoleOpen(true);
+        return next;
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleClearLte = useCallback(() => {
+    setLteState(null);
+    postToDecoder({ type: 'clearLte' });
+  }, [postToDecoder]);
+
+  const handleTuneLteFreq = useCallback(
+    async (freqHz?: number, modeOverride?: LteDecoderMode) => {
+      const r = radioRef.current;
+      const nextMode = modeOverride ?? lteConfigRef.current.mode;
+      const targetFreq =
+        freqHz ?? (nextMode === 'nbiot' ? r.centerFreqHz + r.vfoOffsetHz : r.centerFreqHz);
+
+      setLteConfig({ enabled: true, mode: nextMode });
+      setConsoleOpen(true);
+
+      let actualRate = r.sampleRateHz;
+      if (nextMode === 'lte' && Math.abs(actualRate - 2_048_000) > 40_000) {
+        const targetRate = 2_048_000;
+        actualRate = sourceRef.current
+          ? await sourceRef.current.setSampleRate(targetRate)
+          : targetRate;
+      }
+
+      let nextCenter = r.centerFreqHz;
+      let nextVfo = r.vfoOffsetHz;
+      if (nextMode === 'lte') {
+        nextCenter = Math.round(targetFreq);
+        nextVfo = 0;
+        if (sourceRef.current) {
+          await sourceRef.current.setCenterFrequency(nextCenter);
+        }
+        setClearSignal((n) => n + 1);
+      } else {
+        nextVfo = Math.round(targetFreq - r.centerFreqHz);
+        const halfSpan = actualRate * 0.42;
+        if (Math.abs(nextVfo) > halfSpan) {
+          nextCenter = Math.round(targetFreq - 150_000);
+          nextVfo = 150_000;
+          if (sourceRef.current) {
+            await sourceRef.current.setCenterFrequency(nextCenter);
+          }
+          setClearSignal((n) => n + 1);
+        }
+      }
+
+      setRadio((prev) => ({
+        ...prev,
+        sampleRateHz: actualRate,
+        centerFreqHz: nextCenter,
+        vfoOffsetHz: nextVfo,
+      }));
+      postToWorker({
+        type: 'config',
+        partial: {
+          sampleRateHz: actualRate,
+          centerFreqHz: nextCenter,
+          vfoOffsetHz: nextVfo,
+          lteDecoderEnabled: true,
+          lteDecoderMode: nextMode,
+        },
+      });
+    },
+    [postToWorker],
+  );
 
   const handleUpdateVdl2Config = useCallback(
     (partial: Partial<Vdl2DecoderConfig>) => {
@@ -4601,6 +4801,8 @@ export const App: React.FC = () => {
     aprsEnabled: aprsConfig.enabled,
     tpmsEnabled: tpmsConfig.enabled,
     geoEnabled: geoConfig.enabled,
+    gsmEnabled: gsmConfig.enabled,
+    lteEnabled: lteConfig.enabled,
     ismEnabled: ismConfig.enabled,
     dmrEnabled: dmrConfig.enabled,
     tetraEnabled: tetraConfig.enabled,
@@ -4635,6 +4837,8 @@ export const App: React.FC = () => {
       aprsConfig.enabled ||
       tpmsConfig.enabled ||
       geoConfig.enabled ||
+      gsmConfig.enabled ||
+      lteConfig.enabled ||
       ismConfig.enabled ||
       dabConfig.enabled ||
       dmrConfig.enabled ||
@@ -5036,6 +5240,7 @@ export const App: React.FC = () => {
                 centerFreqHz={radio.centerFreqHz}
                 vfoOffsetHz={radio.vfoOffsetHz}
                 sampleRateHz={radio.sampleRateHz}
+                currentPpm={radio.ppmCorrection}
                 loraConfig={loraConfig}
                 adsbConfig={adsbConfig}
                 acarsConfig={acarsConfig}
@@ -5047,6 +5252,10 @@ export const App: React.FC = () => {
                 tpmsState={tpmsState}
                 geoConfig={geoConfig}
                 geoState={geoState}
+                gsmConfig={gsmConfig}
+                gsmState={gsmState}
+                lteConfig={lteConfig}
+                lteState={lteState}
                 ismConfig={ismConfig}
                 dabConfig={dabConfig}
                 dabEnsemble={dabEnsemble}
@@ -5088,7 +5297,9 @@ export const App: React.FC = () => {
                       p.protocol !== 'pocsag' &&
                       p.protocol !== 'flex' &&
                       p.protocol !== 'sstv' &&
-                      p.protocol !== 'lrpt',
+                      p.protocol !== 'lrpt' &&
+                      p.protocol !== 'gsm' &&
+                      p.protocol !== 'lte',
                   ).length
                 }
                 adsbFramesDecoded={
@@ -5108,6 +5319,12 @@ export const App: React.FC = () => {
                 }
                 geoPacketsDecoded={
                   decodedPackets.filter((p) => p.protocol === 'geo').length
+                }
+                gsmPacketsDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'gsm').length
+                }
+                ltePacketsDecoded={
+                  decodedPackets.filter((p) => p.protocol === 'lte').length
                 }
                 ismPacketsDecoded={
                   decodedPackets.filter((p) => p.protocol === 'ism').length
@@ -5145,6 +5362,13 @@ export const App: React.FC = () => {
                 onUpdateGeoConfig={handleUpdateGeoConfig}
                 onTuneGeoFreq={(f) => void handleTuneGeoFreq(f)}
                 onClearGeo={handleClearGeo}
+                onUpdateGsmConfig={handleUpdateGsmConfig}
+                onTuneGsmFreq={(f) => void handleTuneGsmFreq(f)}
+                onClearGsm={handleClearGsm}
+                onUpdateLteConfig={handleUpdateLteConfig}
+                onTuneLteFreq={(f, m) => void handleTuneLteFreq(f, m)}
+                onClearLte={handleClearLte}
+                onApplyPpm={(ppm) => void handleChangePpm(ppm)}
                 onUpdateIsmConfig={handleUpdateIsmConfig}
                 onUpdateDabConfig={handleUpdateDabConfig}
                 onUpdateDmrConfig={handleUpdateDmrConfig}
@@ -5235,6 +5459,8 @@ export const App: React.FC = () => {
                       else if (dec === 'aprs') void handleTuneAprsFreq();
                       else if (dec === 'tpms') void handleTuneTpmsFreq();
                       else if (dec === 'geo') void handleTuneGeoFreq();
+                      else if (dec === 'gsm') void handleTuneGsmFreq();
+                      else if (dec === 'lte') void handleTuneLteFreq();
                       else if (dec === 'adsb') handleUpdateAdsbConfig({ enabled: true });
                       else if (dec === 'dab') handleUpdateDabConfig({ enabled: true });
                     }}

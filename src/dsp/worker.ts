@@ -292,6 +292,34 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         );
       }
 
+      if (result.gsmBursts.length > 0) {
+        const gsmTransfers: Transferable[] = [];
+        for (const b of result.gsmBursts) {
+          if (b.softBits) gsmTransfers.push(b.softBits.buffer);
+        }
+        postOutbound(
+          {
+            type: 'gsmBursts',
+            bursts: result.gsmBursts,
+          },
+          gsmTransfers,
+        );
+      }
+
+      if (result.lteDetections.length > 0) {
+        const lteTransfers: Transferable[] = [];
+        for (const d of result.lteDetections) {
+          if (d.pbchSoftBits) lteTransfers.push(d.pbchSoftBits.buffer);
+        }
+        postOutbound(
+          {
+            type: 'lteDetections',
+            detections: result.lteDetections,
+          },
+          lteTransfers,
+        );
+      }
+
       if (result.ismBursts.length > 0) {
         postOutbound({
           type: 'ismBursts',

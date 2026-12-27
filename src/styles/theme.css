@@ -1373,6 +1373,16 @@ input[type='number'] {
   color: #6ee7b7;
 }
 
+.proto-gsm {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+}
+
+.proto-lte {
+  background: rgba(139, 92, 246, 0.24);
+  color: #c4b5fd;
+}
+
 /* Regex Data Extractors: Inline Highlights & Extracted View */
 .pkt-hl {
   padding: 0 3px;
