@@ -1,0 +1,235 @@
+import React from 'react';
+import { REGION_PROFILES, type RegionId } from '../../data/regionProfiles';
+import { STANDARD_SAMPLE_RATES, type DeviceInfo, type DspTelemetry } from '../../types/sdr';
+
+export type MainViewMode = 'spectrum' | 'radar' | 'packets' | 'astronomy';
+
+interface DeviceBarProps {
+  webUsbSupported: boolean;
+  deviceInfo: DeviceInfo | null;
+  isConnecting: boolean;
+  demodPlaying: boolean;
+  viewMode: MainViewMode;
+  aircraftCount: number;
+  packetCount: number;
+  astroScanning?: boolean;
+  sampleRateHz: number;
+  regionId: RegionId;
+  telemetry: DspTelemetry;
+  iqRecording: boolean;
+  iqRecordElapsedSec: number;
+  errorMessage: string | null;
+  onConnectWebUsb: () => void;
+  onConnectSynthetic: () => void;
+  onDisconnect: () => void;
+  onToggleDemodPlay: () => void;
+  onToggleIqRecord: () => void;
+  onChangeViewMode: (mode: MainViewMode) => void;
+  onChangeSampleRate: (rateHz: number) => void;
+  onChangeRegion: (regionId: RegionId) => void;
+  onOpenShortcuts?: () => void;
+}
+
+function formatSampleRate(hz: number): string {
+  if (hz >= 1_000_000) return `${(hz / 1_000_000).toFixed(3).replace(/\.?0+$/, '')} MSPS`;
+  return `${Math.round(hz / 1_000)} kSPS`;
+}
+
+export const DeviceBar: React.FC<DeviceBarProps> = ({
+  webUsbSupported,
+  deviceInfo,
+  isConnecting,
+  demodPlaying,
+  viewMode,
+  aircraftCount,
+  packetCount,
+  astroScanning = false,
+  sampleRateHz,
+  regionId,
+  telemetry,
+  iqRecording,
+  iqRecordElapsedSec,
+  errorMessage,
+  onConnectWebUsb,
+  onConnectSynthetic,
+  onDisconnect,
+  onToggleDemodPlay,
+  onToggleIqRecord,
+  onChangeViewMode,
+  onChangeSampleRate,
+  onChangeRegion,
+  onOpenShortcuts,
+}) => {
+  const isConnected = deviceInfo !== null;
+
+  return (
+    <header className="device-bar">
+      <div className="brand-group">
+        <div className={`status-dot ${isConnected ? 'active' : ''}`} />
+        <div className="brand-title">
+          <strong>WebSDR</strong>
+          <span className="brand-sub">RTL-SDR WebUSB Receiver</span>
+        </div>
+        {deviceInfo ? (
+          <div className="device-status-inline">
+            <span className="badge badge-live">
+              {deviceInfo.source === 'webusb' ? 'USB LIVE' : 'SIMULATOR'}
+            </span>
+            <span
+              className="device-meta device-tuner-name"
+              title={`${deviceInfo.name} — ${deviceInfo.tunerName}`}
+            >
+              {deviceInfo.tunerName}
+            </span>
+            {telemetry.samplesPerSecond > 0 && (
+              <span className="mono-pill">
+                {(telemetry.samplesPerSecond / 1_000_000).toFixed(2)} MSPS
+              </span>
+            )}
+          </div>
+        ) : (
+          <span className="device-meta device-idle-text">
+            {webUsbSupported ? 'Disconnected' : 'WebUSB unavailable'}
+          </span>
+        )}
+      </div>
+
+      <div className="device-actions">
+        {!isConnected ? (
+          <>
+            <button
+              className="btn btn-primary"
+              disabled={!webUsbSupported || isConnecting}
+              onClick={onConnectWebUsb}
+              title={
+                webUsbSupported
+                  ? 'Select and connect your RTL-SDR Blog V3 dongle via WebUSB'
+                  : 'WebUSB requires Chrome, Edge, Brave, or Arc on https:// or localhost'
+              }
+            >
+              {isConnecting ? 'Connecting…' : 'Connect RTL-SDR'}
+            </button>
+            <button
+              className="btn btn-secondary"
+              disabled={isConnecting}
+              onClick={onConnectSynthetic}
+              title="Run with simulated RF carriers to test waterfall, zoom, contrast, and tuning without hardware"
+            >
+              Demo Simulator
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="btn btn-danger" onClick={onDisconnect}>
+              Disconnect
+            </button>
+            <button
+              className={`btn btn-bar-audio ${demodPlaying ? 'btn-stop-lg' : 'btn-play-lg'}`}
+              onClick={onToggleDemodPlay}
+              title="Play or stop audio demodulation independently of the waterfall (P)"
+            >
+              {demodPlaying ? '■ Stop Audio' : '▶ Play Audio'}
+            </button>
+            <button
+              className={`btn ${iqRecording ? 'btn-rec-active' : 'btn-secondary'}`}
+              onClick={onToggleIqRecord}
+              title="Record up to 5s of 256 kSPS complex baseband I/Q around your current VFO and export as standard 16-bit Stereo I/Q WAV (R)"
+            >
+              {iqRecording ? `■ Save IQ (${iqRecordElapsedSec.toFixed(1)}s)` : '● Rec IQ'}
+            </button>
+          </>
+        )}
+
+        <label className="inline-control" title="RTL-SDR ADC sample rate / visible RF span">
+          <span className="inline-control-label">Sample Rate</span>
+          <select
+            value={sampleRateHz}
+            onChange={(e) => onChangeSampleRate(Number(e.target.value))}
+            aria-label="Sample rate"
+          >
+            {STANDARD_SAMPLE_RATES.map((rate) => (
+              <option key={rate} value={rate}>
+                {formatSampleRate(rate)}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label
+          className="inline-control"
+          title="Adapts quick-tune bands, multiplex presets, and frequency hints to your region without restricting any frequencies"
+        >
+          <span className="inline-control-label">Region</span>
+          <select
+            value={regionId}
+            onChange={(e) => onChangeRegion(e.target.value as RegionId)}
+            aria-label="Region preset hints"
+          >
+            {REGION_PROFILES.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="device-bar-right">
+        <div className="view-mode-switch" role="tablist" aria-label="Main display view">
+          <button
+            role="tab"
+            aria-selected={viewMode === 'spectrum'}
+            className={`view-mode-btn ${viewMode === 'spectrum' ? 'active' : ''}`}
+            onClick={() => onChangeViewMode('spectrum')}
+          >
+            Spectrum
+          </button>
+          <button
+            role="tab"
+            aria-selected={viewMode === 'radar'}
+            className={`view-mode-btn ${viewMode === 'radar' ? 'active' : ''}`}
+            onClick={() => onChangeViewMode('radar')}
+          >
+            Radar
+            {aircraftCount > 0 && <span className="tab-count">{aircraftCount}</span>}
+          </button>
+          <button
+            role="tab"
+            aria-selected={viewMode === 'packets'}
+            className={`view-mode-btn ${viewMode === 'packets' ? 'active' : ''}`}
+            onClick={() => onChangeViewMode('packets')}
+          >
+            Packets
+            {packetCount > 0 && <span className="tab-count">{packetCount}</span>}
+          </button>
+          <button
+            role="tab"
+            aria-selected={viewMode === 'astronomy'}
+            className={`view-mode-btn ${viewMode === 'astronomy' ? 'active' : ''}`}
+            onClick={() => onChangeViewMode('astronomy')}
+          >
+            Astro
+            {astroScanning && <span className="tab-dot live" />}
+          </button>
+        </div>
+
+        {onOpenShortcuts && (
+          <button
+            className="btn-tiny btn-kbd-help"
+            onClick={onOpenShortcuts}
+            title="Keyboard shortcuts & touchpad gestures (?)"
+            aria-label="Open keyboard shortcuts help"
+          >
+            ?
+          </button>
+        )}
+      </div>
+
+      {errorMessage && (
+        <div className="error-strip" role="alert">
+          {errorMessage}
+        </div>
+      )}
+    </header>
+  );
+};
