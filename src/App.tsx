@@ -836,6 +836,10 @@ export const App: React.FC = () => {
   const [dabEnsemble, setDabEnsemble] = useState<DabEnsembleState | null>(null);
   const [dabAudioStatus, setDabAudioStatus] = useState<DabAudioStatus | null>(null);
   const [decodedPackets, setDecodedPackets] = useState<DecodedPacket[]>([]);
+  const decodedPacketsRef = useRef<DecodedPacket[]>(decodedPackets);
+  decodedPacketsRef.current = decodedPackets;
+  const pendingUiPacketsRef = useRef<DecodedPacket[]>([]);
+  const pendingUiPacketsTimerRef = useRef<number | null>(null);
   const [adsbAircraft, setAdsbAircraft] = useState<AdsbAircraftState[]>([]);
   const [burstLogs, setBurstLogs] = useState<BurstDiagnostic[]>([]);
   const [lastBurstId, setLastBurstId] = useState<string | null>(null);
@@ -1132,12 +1136,33 @@ export const App: React.FC = () => {
     });
     decoderWorkerRef.current = decoderWorker;
 
+    const flushPendingUiPackets = () => {
+      if (pendingUiPacketsTimerRef.current !== null) {
+        window.clearTimeout(pendingUiPacketsTimerRef.current);
+        pendingUiPacketsTimerRef.current = null;
+      }
+      const batch = pendingUiPacketsRef.current;
+      if (batch.length === 0) return;
+      pendingUiPacketsRef.current = [];
+      setDecodedPackets((prev) => [...batch, ...prev].slice(0, 1000));
+      setConsoleOpen(true);
+    };
+
     decoderWorker.onmessage = (event: MessageEvent<DecoderWorkerOutbound>) => {
       const msg = event.data;
       if (msg.type === 'packets' && msg.packets.length > 0) {
-        setDecodedPackets((prev) => [...msg.packets, ...prev].slice(0, 1000));
+        // Prepend newest batch ahead of any already-queued packets (matches newest-first order)
+        if (pendingUiPacketsRef.current.length === 0) {
+          pendingUiPacketsRef.current = [...msg.packets];
+        } else {
+          pendingUiPacketsRef.current = [...msg.packets, ...pendingUiPacketsRef.current];
+        }
         enqueuePacketsForDb(msg.packets);
-        setConsoleOpen(true);
+        if (pendingUiPacketsRef.current.length >= 32) {
+          flushPendingUiPackets();
+        } else if (pendingUiPacketsTimerRef.current === null) {
+          pendingUiPacketsTimerRef.current = window.setTimeout(flushPendingUiPackets, 120);
+        }
       } else if (msg.type === 'adsbAircraft') {
         setAdsbAircraft(msg.aircraft);
       } else if (msg.type === 'dmrState') {
@@ -1676,6 +1701,11 @@ export const App: React.FC = () => {
     } satisfies DspWorkerInbound);
 
     return () => {
+      if (pendingUiPacketsTimerRef.current !== null) {
+        window.clearTimeout(pendingUiPacketsTimerRef.current);
+        pendingUiPacketsTimerRef.current = null;
+      }
+      pendingUiPacketsRef.current = [];
       void sourceRef.current?.close();
       sourceRef.current = null;
       worker.terminate();
@@ -4752,10 +4782,10 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', listener);
   }, []);
 
-  const handleExportFullPacketLog = async () => {
+  const handleExportFullPacketLog = useCallback(async () => {
     flushPendingPacketLog();
     const stored = await exportAllStoredPacketsFromDb();
-    const list = stored.length > 0 ? stored : decodedPackets;
+    const list = stored.length > 0 ? stored : decodedPacketsRef.current;
     if (list.length === 0) return;
     const jsonl = serializePacketsJsonl(list);
     const blob = new Blob([jsonl], { type: 'application/x-ndjson' });
@@ -4767,9 +4797,24 @@ export const App: React.FC = () => {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-  };
+  }, [flushPendingPacketLog]);
 
-  const handleClearAllPackets = () => {
+  const handleExportFullPacketLogClick = useCallback(() => {
+    void handleExportFullPacketLog();
+  }, [handleExportFullPacketLog]);
+
+  const handleClearPacketLogDbClick = useCallback(() => {
+    void handleClearPacketLogDb();
+  }, [handleClearPacketLogDb]);
+
+  const handleHasSavedBurst = useCallback((id: string) => savedBurstsRef.current.has(id), []);
+
+  const handleClearAllPackets = useCallback(() => {
+    if (pendingUiPacketsTimerRef.current !== null) {
+      window.clearTimeout(pendingUiPacketsTimerRef.current);
+      pendingUiPacketsTimerRef.current = null;
+    }
+    pendingUiPacketsRef.current = [];
     setDecodedPackets([]);
     setAdsbAircraft([]);
     setBurstLogs([]);
@@ -4794,7 +4839,20 @@ export const App: React.FC = () => {
     postToDecoder({ type: 'clearTpms' });
     postToDecoder({ type: 'clearGeo' });
     postToDecoder({ type: 'clearPager' });
-  };
+  }, [handleClearPacketLogDb, postToDecoder]);
+
+  const handleDockPacketConsoleBottom = useCallback(() => {
+    setViewMode('spectrum');
+    setConsoleOpen(true);
+  }, []);
+
+  const handleExpandPacketConsoleFull = useCallback(() => {
+    setViewMode('packets');
+  }, []);
+
+  const handleClosePacketConsole = useCallback(() => {
+    setConsoleOpen(false);
+  }, []);
 
   const sharedPacketConsoleProps = {
     packets: decodedPackets,
@@ -4819,7 +4877,7 @@ export const App: React.FC = () => {
     lrptEnabled: lrptConfig.enabled,
     onClearPackets: handleClearAllPackets,
     onExportBurst: handleExportBurst,
-    hasSavedBurst: (id: string) => savedBurstsRef.current.has(id),
+    hasSavedBurst: handleHasSavedBurst,
     sourceAliases,
     onUpsertSourceAlias: handleUpsertSourceAlias,
     onDeleteSourceAlias: handleDeleteSourceAlias,
@@ -4829,9 +4887,9 @@ export const App: React.FC = () => {
     storedPacketCount,
     indexedDbAvailable: indexedDbSupported,
     onUpdatePacketLogPrefs: handleUpdatePacketLogPrefs,
-    onExportFullPacketLog: () => void handleExportFullPacketLog(),
+    onExportFullPacketLog: handleExportFullPacketLogClick,
     onImportPacketLog: handleImportPacketLog,
-    onClearPacketLogDb: () => void handleClearPacketLogDb(),
+    onClearPacketLogDb: handleClearPacketLogDbClick,
   };
 
   const showDockedConsole = !isMobile && consoleOpen && viewMode !== 'packets';
@@ -4875,7 +4933,48 @@ export const App: React.FC = () => {
     }
   };
 
+  // Single-pass memoized protocol counters for DecoderPanel (avoids 14x .filter() on every render)
+  const packetCounts = useMemo(() => {
+    let lora = 0;
+    let adsb = 0;
+    let acars = 0;
+    let vdl2 = 0;
+    let aprs = 0;
+    let tpms = 0;
+    let geo = 0;
+    let gsm = 0;
+    let lte = 0;
+    let ism = 0;
+    let dmr = 0;
+    let tetra = 0;
+    let mpt1327 = 0;
+    let pager = 0;
+    for (let i = 0; i < decodedPackets.length; i++) {
+      switch (decodedPackets[i].protocol) {
+        case 'adsb': adsb++; break;
+        case 'acars': acars++; break;
+        case 'vdl2': vdl2++; break;
+        case 'aprs': aprs++; break;
+        case 'tpms': tpms++; break;
+        case 'geo': geo++; break;
+        case 'gsm': gsm++; break;
+        case 'lte': lte++; break;
+        case 'ism': ism++; break;
+        case 'dmr': dmr++; break;
+        case 'tetra': tetra++; break;
+        case 'mpt1327': mpt1327++; break;
+        case 'pocsag':
+        case 'flex': pager++; break;
+        case 'sstv':
+        case 'lrpt': break;
+        default: lora++; break;
+      }
+    }
+    return { lora, adsb, acars, vdl2, aprs, tpms, geo, gsm, lte, ism, dmr, tetra, mpt1327, pager };
+  }, [decodedPackets]);
+
   const radarPacketPings = useMemo<RadarPacketPing[]>(() => {
+    if (viewMode !== 'radar') return [];
     const aliasLookup = buildSourceAliasLookup(sourceAliases);
     const pings: RadarPacketPing[] = [];
     for (const pkt of decodedPackets) {
@@ -4926,37 +5025,40 @@ export const App: React.FC = () => {
       if (pings.length >= 30) break;
     }
     return pings;
-  }, [decodedPackets, sourceAliases, postalCoordsDb]);
+  }, [viewMode, decodedPackets, sourceAliases, postalCoordsDb]);
 
-  const handleFocusPacketOnRadar = (pkt?: DecodedPacket) => {
-    setViewMode('radar');
-    setMobileSheetDetent('closed');
-    setMobileRadarListOpen(false);
-    if (!pkt) return;
-    const coord = extractPacketCoordinate(pkt);
-    if (coord) {
-      setRadarFocusTarget({ lat: coord.lat, lon: coord.lon, pingId: pkt.id, nonce: Date.now() });
-      return;
-    }
-    const postal = extractPacketPostalCode(pkt);
-    if (postal) {
-      const resolveAndFocus = (db: PostalCoordsDb | null) => {
-        if (!db) return;
-        const hit = lookupPostalCoord(db, postal.kind, postal.normalized);
-        if (hit) {
-          setRadarFocusTarget({ lat: hit.lat, lon: hit.lon, pingId: pkt.id, nonce: Date.now() });
-        }
-      };
-      if (postalCoordsDb) {
-        resolveAndFocus(postalCoordsDb);
-      } else {
-        void loadPostalCoords().then((db) => {
-          setPostalCoordsDb(db);
-          resolveAndFocus(db);
-        });
+  const handleFocusPacketOnRadar = useCallback(
+    (pkt?: DecodedPacket) => {
+      setViewMode('radar');
+      setMobileSheetDetent('closed');
+      setMobileRadarListOpen(false);
+      if (!pkt) return;
+      const coord = extractPacketCoordinate(pkt);
+      if (coord) {
+        setRadarFocusTarget({ lat: coord.lat, lon: coord.lon, pingId: pkt.id, nonce: Date.now() });
+        return;
       }
-    }
-  };
+      const postal = extractPacketPostalCode(pkt);
+      if (postal) {
+        const resolveAndFocus = (db: PostalCoordsDb | null) => {
+          if (!db) return;
+          const hit = lookupPostalCoord(db, postal.kind, postal.normalized);
+          if (hit) {
+            setRadarFocusTarget({ lat: hit.lat, lon: hit.lon, pingId: pkt.id, nonce: Date.now() });
+          }
+        };
+        if (postalCoordsDb) {
+          resolveAndFocus(postalCoordsDb);
+        } else {
+          void loadPostalCoords().then((db) => {
+            setPostalCoordsDb(db);
+            resolveAndFocus(db);
+          });
+        }
+      }
+    },
+    [postalCoordsDb],
+  );
 
   const activeMainView =
     viewMode === 'radar' ? (
@@ -4985,14 +5087,7 @@ export const App: React.FC = () => {
         onChangeSubView={isMobile ? setPacketSubView : undefined}
         onExtractedCountChange={setPacketExtractedCount}
         onFocusRadar={handleFocusPacketOnRadar}
-        onDockBottom={
-          isMobile
-            ? undefined
-            : () => {
-                setViewMode('spectrum');
-                setConsoleOpen(true);
-              }
-        }
+        onDockBottom={isMobile ? undefined : handleDockPacketConsoleBottom}
       />
     ) : viewMode === 'astronomy' ? (
       <AstronomyView
@@ -5288,68 +5383,20 @@ export const App: React.FC = () => {
                 lrptLiveCanvas={lrptCanvasRef.current}
                 lrptLiveRevision={lrptLiveRevision}
                 burstsDetected={burstsDetected}
-                loraPacketsDecoded={
-                  decodedPackets.filter(
-                    (p) =>
-                      p.protocol !== 'adsb' &&
-                      p.protocol !== 'acars' &&
-                      p.protocol !== 'vdl2' &&
-                      p.protocol !== 'aprs' &&
-                      p.protocol !== 'tpms' &&
-                      p.protocol !== 'geo' &&
-                      p.protocol !== 'ism' &&
-                      p.protocol !== 'dmr' &&
-                      p.protocol !== 'tetra' &&
-                      p.protocol !== 'mpt1327' &&
-                      p.protocol !== 'pocsag' &&
-                      p.protocol !== 'flex' &&
-                      p.protocol !== 'sstv' &&
-                      p.protocol !== 'lrpt' &&
-                      p.protocol !== 'gsm' &&
-                      p.protocol !== 'lte',
-                  ).length
-                }
-                adsbFramesDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'adsb').length
-                }
-                acarsMessagesDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'acars').length
-                }
-                vdl2FramesDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'vdl2').length
-                }
-                aprsPacketsDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'aprs').length
-                }
-                tpmsPacketsDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'tpms').length
-                }
-                geoPacketsDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'geo').length
-                }
-                gsmPacketsDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'gsm').length
-                }
-                ltePacketsDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'lte').length
-                }
-                ismPacketsDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'ism').length
-                }
-                dmrPacketsDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'dmr').length
-                }
-                tetraPacketsDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'tetra').length
-                }
-                mpt1327PacketsDecoded={
-                  decodedPackets.filter((p) => p.protocol === 'mpt1327').length
-                }
-                pagerMessagesDecoded={
-                  decodedPackets.filter(
-                    (p) => p.protocol === 'pocsag' || p.protocol === 'flex',
-                  ).length
-                }
+                loraPacketsDecoded={packetCounts.lora}
+                adsbFramesDecoded={packetCounts.adsb}
+                acarsMessagesDecoded={packetCounts.acars}
+                vdl2FramesDecoded={packetCounts.vdl2}
+                aprsPacketsDecoded={packetCounts.aprs}
+                tpmsPacketsDecoded={packetCounts.tpms}
+                geoPacketsDecoded={packetCounts.geo}
+                gsmPacketsDecoded={packetCounts.gsm}
+                ltePacketsDecoded={packetCounts.lte}
+                ismPacketsDecoded={packetCounts.ism}
+                dmrPacketsDecoded={packetCounts.dmr}
+                tetraPacketsDecoded={packetCounts.tetra}
+                mpt1327PacketsDecoded={packetCounts.mpt1327}
+                pagerMessagesDecoded={packetCounts.pager}
                 aircraftCount={adsbAircraft.length}
                 hasLastBurst={lastBurstId !== null && savedBurstsRef.current.has(lastBurstId)}
                 consoleOpen={consoleOpen}
@@ -5723,8 +5770,8 @@ export const App: React.FC = () => {
             <PacketConsole
               {...sharedPacketConsoleProps}
               variant="docked"
-              onExpandFull={() => setViewMode('packets')}
-              onClose={() => setConsoleOpen(false)}
+              onExpandFull={handleExpandPacketConsoleFull}
+              onClose={handleClosePacketConsole}
             />
           )}
         </section>

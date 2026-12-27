@@ -2376,6 +2376,13 @@ input[type='number'] {
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
+.packet-table tbody tr.pkt-virt-spacer,
+.packet-table tbody tr.pkt-virt-spacer:hover {
+  cursor: default;
+  pointer-events: none;
+  background: transparent;
+}
+
 .summary-cell {
   white-space: normal !important;
   max-width: 340px;

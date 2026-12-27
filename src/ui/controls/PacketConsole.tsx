@@ -1,11 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BUILTIN_EXTRACTOR_RULES,
   EXTRACTOR_CATEGORIES,
   buildHighlightSegments,
   extractPacketMatches,
+  getCachedPacketSummarySegments,
   type ExtractedMatch,
   type ExtractorCategory,
+  type HighlightSegment,
 } from '../../decoders/packetExtractors';
 import type {
   AdsbAircraftState,
@@ -125,7 +127,7 @@ function buildPacketSearchCorpus(pkt: DecodedPacket, resolvedAlias: SourceAlias 
   return `${pkt.protocol} ${pkt.sourceLabel}${aliasPart} ${pkt.summary} ${pkt.payloadHex} ${detailParts.join(' ')}`;
 }
 
-export const PacketConsole: React.FC<PacketConsoleProps> = ({
+const PacketConsoleInner: React.FC<PacketConsoleProps> = ({
   variant = 'docked',
   isMobile = false,
   activeSubView,
@@ -236,7 +238,54 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   const [confirmClearAliases, setConfirmClearAliases] = useState(false);
   const aliasFileInputRef = useRef<HTMLInputElement | null>(null);
   const mgrAliasInputRef = useRef<HTMLInputElement | null>(null);
+  const consoleBodyRef = useRef<HTMLDivElement | null>(null);
   const streamPaneRef = useRef<HTMLDivElement | null>(null);
+  const [scrollState, setScrollState] = useState<{ scrollTop: number; height: number }>({
+    scrollTop: 0,
+    height: 600,
+  });
+
+  // Track scroll position + viewport height of the active list scroll container for O(1) virtualization
+  useEffect(() => {
+    const el =
+      view === 'packets' && isFull && !isMobile
+        ? streamPaneRef.current
+        : consoleBodyRef.current;
+    if (!el) return;
+
+    let rafId = 0;
+    const syncMetrics = () => {
+      rafId = 0;
+      const nextTop = el.scrollTop;
+      const nextHeight = el.clientHeight || 600;
+      setScrollState((prev) =>
+        Math.abs(prev.scrollTop - nextTop) < 8 && Math.abs(prev.height - nextHeight) < 8
+          ? prev
+          : { scrollTop: nextTop, height: nextHeight },
+      );
+    };
+
+    const onScroll = () => {
+      if (rafId === 0) {
+        rafId = window.requestAnimationFrame(syncMetrics);
+      }
+    };
+
+    syncMetrics();
+    el.addEventListener('scroll', onScroll, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(onScroll);
+      ro.observe(el);
+    }
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      if (ro) ro.disconnect();
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+    };
+  }, [view, isFull, isMobile]);
+
+  const scrollToPacketByIdRef = useRef<(id: string) => void>(() => {});
 
   const handleSelectPacketFromTimeline = (id: string | null) => {
     setInlineAliasOpen(false);
@@ -246,22 +295,15 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
       setView('packets');
     }
     requestAnimationFrame(() => {
-      const container = streamPaneRef.current;
-      if (!container) return;
-      const rows = container.querySelectorAll<HTMLTableRowElement>('tr[data-pkt-id]');
-      for (const row of rows) {
-        if (row.dataset.pktId === id) {
-          row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          break;
-        }
-      }
+      scrollToPacketByIdRef.current(id);
     });
   };
 
   const aliasLookup = useMemo(() => buildSourceAliasLookup(sourceAliases), [sourceAliases]);
 
-  // Unique unaliased sources currently visible in packet buffer for 1-click quick-pick
+  // Unique unaliased sources currently visible in packet buffer for 1-click quick-pick (only computed on Aliases tab)
   const recentUnaliasedSources = useMemo(() => {
+    if (view !== 'aliases') return [];
     const seen = new Map<string, { sourceLabel: string; protocol: string; count: number }>();
     for (const pkt of packets) {
       if (!pkt.sourceLabel) continue;
@@ -277,7 +319,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
     return Array.from(seen.values())
       .sort((a, b) => b.count - a.count)
       .slice(0, 12);
-  }, [packets, aliasLookup]);
+  }, [view, packets, aliasLookup]);
 
   const filteredAliases = useMemo(() => {
     const q = mgrFilter.trim().toLowerCase();
@@ -590,10 +632,9 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
   const statusBadge = activeLabels.length > 0 ? `${activeLabels.join(' + ')} LIVE` : 'STANDBY';
   const anyActive = activeLabels.length > 0;
 
-  const renderHighlightedText = (text: string, sourceField: string): React.ReactNode => {
-    if (activeRules.length === 0 || !text) return text;
-    const segments = buildHighlightSegments(text, sourceField, activeRules);
-    if (segments.length === 1 && !segments[0].match) return text;
+  const renderSegments = (segments: readonly HighlightSegment[], fallback: string): React.ReactNode => {
+    if (segments.length === 0) return fallback;
+    if (segments.length === 1 && !segments[0].match) return segments[0].text;
     return segments.map((seg, idx) =>
       seg.match ? (
         <mark
@@ -611,6 +652,18 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
         <React.Fragment key={idx}>{seg.text}</React.Fragment>
       ),
     );
+  };
+
+  const renderPacketSummary = (pkt: DecodedPacket): React.ReactNode => {
+    if (activeRules.length === 0 || !pkt.summary) return pkt.summary;
+    const segments = getCachedPacketSummarySegments(pkt, activeRules);
+    return renderSegments(segments, pkt.summary);
+  };
+
+  const renderHighlightedText = (text: string, sourceField: string): React.ReactNode => {
+    if (activeRules.length === 0 || !text) return text;
+    const segments = buildHighlightSegments(text, sourceField, activeRules);
+    return renderSegments(segments, text);
   };
 
   const renderInspector = (pkt: DecodedPacket) => {
@@ -824,6 +877,48 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
       </div>
     );
   };
+
+  const rowEstPx = isMobile ? 64 : 30;
+  const pktOverscan = isMobile ? 10 : 16;
+  const pktStartIdx = Math.max(0, Math.floor(scrollState.scrollTop / rowEstPx) - pktOverscan);
+  const pktVisibleCount = Math.ceil(scrollState.height / rowEstPx) + pktOverscan * 2;
+  const pktEndIdx = Math.min(filteredPackets.length, pktStartIdx + pktVisibleCount);
+  const visiblePackets = filteredPackets.slice(pktStartIdx, pktEndIdx);
+  const pktTopPadPx = pktStartIdx * rowEstPx;
+  const pktBottomPadPx = Math.max(0, (filteredPackets.length - pktEndIdx) * rowEstPx);
+
+  const extRowEstPx = 30;
+  const extStartIdx = Math.max(0, Math.floor(scrollState.scrollTop / extRowEstPx) - 16);
+  const extVisibleCount = Math.ceil(scrollState.height / extRowEstPx) + 32;
+  const extEndIdx = Math.min(extractedFeed.length, extStartIdx + extVisibleCount);
+  const visibleExtractedFeed = extractedFeed.slice(extStartIdx, extEndIdx);
+  const extTopPadPx = extStartIdx * extRowEstPx;
+  const extBottomPadPx = Math.max(0, (extractedFeed.length - extEndIdx) * extRowEstPx);
+
+  const scrollToPacketById = useCallback(
+    (id: string) => {
+      const idx = filteredPackets.findIndex((p) => p.id === id);
+      const container =
+        isFull && !isMobile ? streamPaneRef.current : consoleBodyRef.current;
+      if (container && idx >= 0) {
+        const targetTop = Math.max(0, idx * rowEstPx - (container.clientHeight || 400) * 0.35);
+        container.scrollTop = targetTop;
+      }
+      requestAnimationFrame(() => {
+        const el = isFull && !isMobile ? streamPaneRef.current : consoleBodyRef.current;
+        if (!el) return;
+        const rows = el.querySelectorAll<HTMLElement>('[data-pkt-id]');
+        for (const row of rows) {
+          if (row.dataset.pktId === id) {
+            row.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            break;
+          }
+        }
+      });
+    },
+    [filteredPackets, isFull, isMobile, rowEstPx],
+  );
+  scrollToPacketByIdRef.current = scrollToPacketById;
 
   return (
     <section className={`packet-console ${isFull ? 'is-full' : 'is-docked'} ${isMobile ? 'is-mobile' : ''}`}>
@@ -1165,7 +1260,10 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
         </div>
       )}
 
-      <div className={`packet-console-body ${isFull && view === 'packets' && !isMobile ? 'is-workbench' : ''}`}>
+      <div
+        ref={consoleBodyRef}
+        className={`packet-console-body ${isFull && view === 'packets' && !isMobile ? 'is-workbench' : ''}`}
+      >
         {view === 'packets' && (
           <div className={isFull && !isMobile ? 'packet-workbench' : 'packet-docked-stack'}>
             <div ref={streamPaneRef} className={isFull ? 'packet-stream-pane' : ''}>
@@ -1180,8 +1278,15 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                   No packets match the current filter ({packets.length} total captured).
                 </div>
               ) : isMobile ? (
-                <div className="m-pkt-list">
-                  {filteredPackets.map((pkt) => {
+                <div
+                  className="m-pkt-list"
+                  style={
+                    pktTopPadPx > 0 || pktBottomPadPx > 0
+                      ? { paddingTop: pktTopPadPx, paddingBottom: pktBottomPadPx }
+                      : undefined
+                  }
+                >
+                  {visiblePackets.map((pkt) => {
                     const isSel = pkt.id === selectedId;
                     const matches = matchesByPacketId.get(pkt.id) ?? [];
                     const hasCoord = matches.some((m) => m.category === 'coordinate');
@@ -1228,7 +1333,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                             </span>
                           </div>
                           <div className="m-pkt-row-preview">
-                            {renderHighlightedText(pkt.summary, 'Summary')}
+                            {renderPacketSummary(pkt)}
                           </div>
                         </div>
                         <span className="m-pkt-row-chevron" aria-hidden="true">
@@ -1252,7 +1357,12 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredPackets.map((pkt) => {
+                    {pktTopPadPx > 0 && (
+                      <tr className="pkt-virt-spacer" aria-hidden="true">
+                        <td colSpan={7} style={{ height: pktTopPadPx, padding: 0, border: 0 }} />
+                      </tr>
+                    )}
+                    {visiblePackets.map((pkt) => {
                       const isSel = pkt.id === selectedId;
                       const phyText =
                         pkt.phyLabel ??
@@ -1289,11 +1399,16 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                           </td>
                           <td className="mono">{renderSourceCell(pkt)}</td>
                           <td className="summary-cell">
-                            {renderHighlightedText(pkt.summary, 'Summary')}
+                            {renderPacketSummary(pkt)}
                           </td>
                         </tr>
                       );
                     })}
+                    {pktBottomPadPx > 0 && (
+                      <tr className="pkt-virt-spacer" aria-hidden="true">
+                        <td colSpan={7} style={{ height: pktBottomPadPx, padding: 0, border: 0 }} />
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               )}
@@ -1361,9 +1476,14 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {extractedFeed.map(({ packet, match }, idx) => (
+                  {extTopPadPx > 0 && (
+                    <tr className="pkt-virt-spacer" aria-hidden="true">
+                      <td colSpan={7} style={{ height: extTopPadPx, padding: 0, border: 0 }} />
+                    </tr>
+                  )}
+                  {visibleExtractedFeed.map(({ packet, match }, idx) => (
                     <tr
-                      key={`${packet.id}-${match.ruleId}-${match.start}-${idx}`}
+                      key={`${packet.id}-${match.ruleId}-${match.start}-${extStartIdx + idx}`}
                       className={packet.id === selectedId ? 'selected' : ''}
                       onClick={() => {
                         setSelectedId(packet.id);
@@ -1396,6 +1516,11 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                       <td className="mono">{renderSourceCell(packet)}</td>
                     </tr>
                   ))}
+                  {extBottomPadPx > 0 && (
+                    <tr className="pkt-virt-spacer" aria-hidden="true">
+                      <td colSpan={7} style={{ height: extBottomPadPx, padding: 0, border: 0 }} />
+                    </tr>
+                  )}
                 </tbody>
               </table>
             )}
@@ -2675,3 +2800,5 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
     </section>
   );
 };
+
+export const PacketConsole = memo(PacketConsoleInner);

@@ -398,6 +398,41 @@ function ensureGlobalFlags(flags: string): string {
   return flags.includes('g') ? flags : `${flags}g`;
 }
 
+// Pre-compiled RegExp cache keyed by pattern+flags so hot loops never re-compile RegExps.
+const compiledRegexCache = new Map<string, RegExp | null>();
+
+function getCompiledRegex(rule: PacketExtractorRule): RegExp | null {
+  const flags = ensureGlobalFlags(rule.flags);
+  const key = `${rule.pattern}\0${flags}`;
+  let re = compiledRegexCache.get(key);
+  if (re === undefined) {
+    try {
+      re = new RegExp(rule.pattern, flags);
+    } catch {
+      re = null;
+    }
+    compiledRegexCache.set(key, re);
+  }
+  if (re) re.lastIndex = 0;
+  return re;
+}
+
+const rulesKeyCache = new WeakMap<readonly PacketExtractorRule[], string>();
+
+function getRulesCacheKey(rules: readonly PacketExtractorRule[]): string {
+  let key = rulesKeyCache.get(rules);
+  if (key === undefined) {
+    key = rules.map((r) => r.id).join('|');
+    rulesKeyCache.set(rules, key);
+  }
+  return key;
+}
+
+// Per-packet WeakMap caches so immutable DecodedPackets are only regex-scanned once in their lifetime
+// and automatically garbage-collected when evicted from the in-memory ring.
+const packetMatchesCache = new WeakMap<DecodedPacket, Map<string, ExtractedMatch[]>>();
+const packetSummarySegmentsCache = new WeakMap<DecodedPacket, Map<string, HighlightSegment[]>>();
+
 /**
  * Run active extractor rules against a single string, resolving overlapping spans
  * (preferring longer match, then earlier start) for clean inline highlighting.
@@ -412,12 +447,8 @@ export function extractMatchesFromText(
   const candidates: ExtractedMatch[] = [];
 
   for (const rule of rules) {
-    let re: RegExp;
-    try {
-      re = new RegExp(rule.pattern, ensureGlobalFlags(rule.flags));
-    } catch {
-      continue;
-    }
+    const re = getCompiledRegex(rule);
+    if (!re) continue;
 
     let exec: RegExpExecArray | null;
     while ((exec = re.exec(text)) !== null) {
@@ -500,14 +531,50 @@ export function buildHighlightSegments(
 }
 
 /**
+ * Cached wrapper around `buildHighlightSegments` for a packet's `summary` string,
+ * avoiding repeated regex execution on every React render of the packet table.
+ */
+export function getCachedPacketSummarySegments(
+  packet: DecodedPacket,
+  rules: readonly PacketExtractorRule[],
+): HighlightSegment[] {
+  if (!packet.summary || rules.length === 0) {
+    return packet.summary ? [{ text: packet.summary }] : [];
+  }
+  const rulesKey = getRulesCacheKey(rules);
+  let byRule = packetSummarySegmentsCache.get(packet);
+  if (byRule) {
+    const cached = byRule.get(rulesKey);
+    if (cached) return cached;
+  } else {
+    byRule = new Map<string, HighlightSegment[]>();
+    packetSummarySegmentsCache.set(packet, byRule);
+  }
+  const segs = buildHighlightSegments(packet.summary, 'Summary', rules);
+  byRule.set(rulesKey, segs);
+  return segs;
+}
+
+/**
  * Extract deduplicated interesting matches from a decoded packet's human-readable fields
  * (Summary, Message Text, and string details — never raw hex payloads).
+ * Results are cached per immutable `DecodedPacket` + active rule set.
  */
 export function extractPacketMatches(
   packet: DecodedPacket,
   rules: readonly PacketExtractorRule[],
 ): ExtractedMatch[] {
   if (rules.length === 0) return [];
+
+  const rulesKey = getRulesCacheKey(rules);
+  let byRule = packetMatchesCache.get(packet);
+  if (byRule) {
+    const cached = byRule.get(rulesKey);
+    if (cached) return cached;
+  } else {
+    byRule = new Map<string, ExtractedMatch[]>();
+    packetMatchesCache.set(packet, byRule);
+  }
 
   const all: ExtractedMatch[] = [];
   const seen = new Set<string>();
@@ -537,6 +604,7 @@ export function extractPacketMatches(
     pushUnique(extractMatchesFromText(v, k, rules));
   }
 
+  byRule.set(rulesKey, all);
   return all;
 }
 
