@@ -1,3 +1,4 @@
+import { lookupGsmOperator } from '../gsm/gsmDissector';
 import type {
   DecodedPacket,
   LteCellInfo,
@@ -106,6 +107,20 @@ export function computeLteCrc16(bits24: Uint8Array): number {
   return computeLteCrc16Bits(bits24, 24);
 }
 
+/** 3GPP TS 36.212 §5.1.1 CRC24A (g(D) = D^24 + D^23 + D^18 + D^17 + D^14 + D^11 + D^10 + D^7 + D^6 + D^5 + D^4 + D^3 + D + 1). */
+export function computeLteCrc24ABits(bits: Uint8Array, len: number): number {
+  let crc = 0;
+  for (let i = 0; i < len; i++) {
+    const bit = bits[i] & 1;
+    const msb = (crc >>> 23) & 1;
+    crc = ((crc << 1) & 0xffffff) >>> 0;
+    if (bit ^ msb) {
+      crc = (crc ^ 0x864cfb) >>> 0;
+    }
+  }
+  return crc & 0xffffff;
+}
+
 const LTE_PORT_CRC_MASKS: ReadonlyArray<{ ports: 1 | 2 | 4; mask: number }> = [
   { ports: 1, mask: 0x0000 },
   { ports: 2, mask: 0xffff },
@@ -174,7 +189,7 @@ const SUBBLOCK_COL_PERM = [
   0, 16, 8, 24, 4, 20, 12, 28, 2, 18, 10, 26, 6, 22, 14, 30,
 ];
 
-function buildSubblockInterleaveMap(D: number): Uint8Array {
+function buildSubblockInterleaveMap(D: number): Uint16Array {
   const C = 32;
   const R = Math.ceil(D / C);
   const ND = R * C - D;
@@ -188,11 +203,21 @@ function buildSubblockInterleaveMap(D: number): Uint8Array {
       if (src >= 0) outIdx.push(src);
     }
   }
-  return new Uint8Array(outIdx);
+  return new Uint16Array(outIdx);
 }
 
-const PBCH_SUBBLOCK_MAP = buildSubblockInterleaveMap(40);
-const NPBCH_SUBBLOCK_MAP = buildSubblockInterleaveMap(50);
+const SUBBLOCK_MAP_CACHE = new Map<number, Uint16Array>();
+function getSubblockMap(D: number): Uint16Array {
+  let m = SUBBLOCK_MAP_CACHE.get(D);
+  if (!m) {
+    m = buildSubblockInterleaveMap(D);
+    SUBBLOCK_MAP_CACHE.set(D, m);
+  }
+  return m;
+}
+
+const PBCH_SUBBLOCK_MAP = getSubblockMap(40);
+const NPBCH_SUBBLOCK_MAP = getSubblockMap(50);
 
 /**
  * Wrap-around (3-pass) Tail-Biting Viterbi Decoder for 3 × N soft bits (N = 40 or 50).
@@ -592,6 +617,408 @@ export function decodeNbIotNpbch(
   return null;
 }
 
+// ─── 4G NB-IoT NPDSCH / SIB1-NB Codec & ASN.1 uPER Parser (3GPP TS 36.211/212/213/331) ─
+
+/** 3GPP TS 36.213 Table 16.4.1.3-3 (TBS in bits for schedulingInfoSIB1 = 0..11). */
+export const NBIOT_SIB1_TBS_TABLE = [
+  208, 208, 208, 328, 328, 328, 440, 440, 440, 680, 680, 680,
+] as const;
+
+/** 3GPP TS 36.213 Table 16.4.1.3-4 (Repetitions over 256 radio frames for schedulingInfoSIB1 = 0..11). */
+export const NBIOT_SIB1_REPS_TABLE = [
+  4, 8, 16, 4, 8, 16, 4, 8, 16, 4, 8, 16,
+] as const;
+
+export interface DecodedNbIotSib1 {
+  hyperSfnMsb: number;
+  mcc: number;
+  mnc: number;
+  operator: string | null;
+  country: string | null;
+  tac: number;
+  cellIdentity: number; // 28-bit E-UTRAN Cell Identity
+  enbId: number; // Top 20 bits (physical base station / mast ID)
+  sectorId: number; // Bottom 8 bits (sector / cell number)
+  cellBarred: boolean;
+  intraFreqReselectionAllowed: boolean;
+  qRxLevMinDbm: number;
+  qQualMinDb: number;
+  pMaxDbm: number | null;
+  freqBandIndicator: number;
+  tbsBits: number;
+  repsCombined: number;
+  rawHex: string;
+}
+
+/** Tail-Biting Rate-1/3 K=7 Viterbi Decoder with 24-bit CRC24A verification (for NB-IoT SIB1-NB). */
+function decodeLteTbViterbiCrc24A(
+  s0: Float32Array,
+  s1: Float32Array,
+  s2: Float32Array,
+  D: number,
+): Uint8Array | null {
+  const payloadLen = D - 24;
+  if (payloadLen <= 0) return null;
+  const PASSES = 3;
+  const totalSteps = D * PASSES;
+
+  let prev = new Float32Array(TB_STATES).fill(0);
+  let next = new Float32Array(TB_STATES);
+  const prevStateTbl = new Uint8Array(totalSteps * TB_STATES);
+  const prevBitTbl = new Uint8Array(totalSteps * TB_STATES);
+
+  for (let step = 0; step < totalSteps; step++) {
+    const t = step % D;
+    const y0 = s0[t];
+    const y1 = s1[t];
+    const y2 = s2[t];
+    next.fill(1e12);
+    const rowOff = step * TB_STATES;
+
+    for (let st = 0; st < TB_STATES; st++) {
+      const pm = prev[st];
+      for (let bit = 0; bit < 2; bit++) {
+        const idx = (st << 1) | bit;
+        const e0 = TB_OUT0[idx] ? 1 : -1;
+        const e1 = TB_OUT1[idx] ? 1 : -1;
+        const e2 = TB_OUT2[idx] ? 1 : -1;
+        const bm = -(y0 * e0 + y1 * e1 + y2 * e2);
+        const cand = pm + bm;
+        const ns = TB_NEXT[idx];
+        if (cand < next[ns]) {
+          next[ns] = cand;
+          prevStateTbl[rowOff + ns] = st;
+          prevBitTbl[rowOff + ns] = bit;
+        }
+      }
+    }
+    const tmp = prev;
+    prev = next;
+    next = tmp;
+  }
+
+  const order = Array.from({ length: TB_STATES }, (_, i) => i).sort((a, b) => prev[a] - prev[b]);
+  const bits = new Uint8Array(D);
+  for (let rank = 0; rank < 8; rank++) {
+    let st = order[rank];
+    for (let step = totalSteps - 1; step >= totalSteps - D; step--) {
+      const pos = step - (totalSteps - D);
+      bits[pos] = prevBitTbl[step * TB_STATES + st];
+      st = prevStateTbl[step * TB_STATES + st];
+    }
+    const expectedCrc = computeLteCrc24ABits(bits, payloadLen);
+    let rxCrc = 0;
+    for (let i = 0; i < 24; i++) rxCrc = ((rxCrc << 1) | bits[payloadLen + i]) >>> 0;
+    if (expectedCrc === rxCrc) {
+      return bits.slice(0, payloadLen);
+    }
+  }
+  return null;
+}
+
+/** Computes 3GPP TS 36.211 §10.2.3.1 SIB1-NB NPDSCH Gold scrambling seed for starting SFN `nf0`. */
+export function computeNbIotSib1ScramInit(ncellId: number, nf0: number): number {
+  return (65535 * 32768 + (ncellId + 1) * ((nf0 % 61) + 1)) >>> 0;
+}
+
+/** Builds a valid 3GPP TS 36.331 uPER SystemInformationBlockType1-NB payload bit array (padded to `tbsBits`). */
+export function buildNbIotSib1Bits(opts: {
+  tbsBits?: 208 | 328 | 440 | 680;
+  hyperSfnMsb?: number;
+  mcc: number;
+  mnc: number;
+  mncDigits?: 2 | 3;
+  tac: number;
+  cellIdentity: number;
+  cellBarred?: boolean;
+  intraFreqReselectionAllowed?: boolean;
+  qRxLevMinDbm?: number;
+  qQualMinDb?: number;
+  freqBandIndicator: number;
+}): Uint8Array {
+  const tbs = opts.tbsBits ?? 328;
+  const out = new Uint8Array(tbs);
+  let pos = 0;
+  const writeBits = (val: number, n: number) => {
+    for (let i = n - 1; i >= 0; i--) {
+      if (pos < tbs) out[pos++] = (val >>> i) & 1;
+    }
+  };
+
+  // BCCH-DL-SCH-Message-NB: choice c1 (0), systemInformationBlockType1-r13 (1)
+  writeBits(0, 1);
+  writeBits(1, 1);
+  // SystemInformationBlockType1-NB 10-bit optional bitmap (all optional fields absent = 0)
+  writeBits(0, 10);
+  // hyperSFN-MSB-r13 (8 bits)
+  writeBits((opts.hyperSfnMsb ?? 0) & 0xff, 8);
+  // plmn-IdentityList-r13: 1 PLMN -> 3 bits = 0
+  writeBits(0, 3);
+  // PLMN-IdentityInfo-NB-r13: attachWithoutPDN optional bit (0)
+  writeBits(0, 1);
+  // PLMN-Identity: mcc present (1)
+  writeBits(1, 1);
+  const mccStr = String(opts.mcc).padStart(3, '0').slice(-3);
+  for (let i = 0; i < 3; i++) writeBits(Number(mccStr[i]) & 0x0f, 4);
+  const mncDigits = opts.mncDigits ?? (opts.mnc >= 100 ? 3 : 2);
+  writeBits(mncDigits === 3 ? 1 : 0, 1);
+  const mncStr = String(opts.mnc).padStart(mncDigits, '0').slice(-mncDigits);
+  for (let i = 0; i < mncDigits; i++) writeBits(Number(mncStr[i]) & 0x0f, 4);
+  // cellReservedForOperatorUse-r13: notReserved (1)
+  writeBits(1, 1);
+  // trackingAreaCode-r13 (16 bits)
+  writeBits(opts.tac & 0xffff, 16);
+  // cellIdentity-r13 (28 bits)
+  writeBits(opts.cellIdentity & 0x0fffffff, 28);
+  // cellBarred-r13: 0=barred, 1=notBarred
+  writeBits(opts.cellBarred ? 0 : 1, 1);
+  // intraFreqReselection-r13: 0=allowed, 1=notAllowed
+  writeBits(opts.intraFreqReselectionAllowed === false ? 1 : 0, 1);
+  // cellSelectionInfo-r13: q-RxLevMin (-70..-22 -> 6 bits), q-QualMin (-34..-3 -> 5 bits)
+  const qRxEnc = Math.max(0, Math.min(48, Math.round((opts.qRxLevMinDbm ?? -138) / 2) + 70));
+  const qQualEnc = Math.max(0, Math.min(31, (opts.qQualMinDb ?? -26) + 34));
+  writeBits(qRxEnc, 6);
+  writeBits(qQualEnc, 5);
+  // freqBandIndicator-r13: INTEGER (1..256) -> 8 bits (band - 1)
+  writeBits((opts.freqBandIndicator - 1) & 0xff, 8);
+  // Minimal schedulingInfoList-r13 (1 entry, period=512, rep=4, 0 extra SIBs, TBS=208) + si-WindowLength=320ms
+  writeBits(0, 3); // 1 entry
+  writeBits(3, 3); // rf512
+  writeBits(1, 2); // every4thRF
+  writeBits(0, 5); // 0 extra SIBs
+  writeBits(2, 3); // b208
+  writeBits(1, 3); // ms320
+
+  return out;
+}
+
+/** Encodes a SIB1-NB payload into `numBitsOut` (e.g. 2432 for 2T or 2560 for 1T) scrambled NPDSCH bits for repetition starting at `nf0`. */
+export function encodeNbIotSib1(
+  payloadBits: Uint8Array,
+  ncellId: number,
+  nf0: number,
+  numBitsOut: number,
+): Uint8Array {
+  const A = payloadBits.length;
+  const D = A + 24;
+  const crc = computeLteCrc24ABits(payloadBits, A);
+  const full = new Uint8Array(D);
+  full.set(payloadBits, 0);
+  for (let i = 0; i < 24; i++) full[A + i] = (crc >>> (23 - i)) & 1;
+
+  const [d0, d1, d2] = encodeLteTailBitingConv(full);
+  const sbMap = getSubblockMap(D);
+  const circ = new Uint8Array(3 * D);
+  for (let i = 0; i < D; i++) {
+    const src = sbMap[i];
+    circ[i] = d0[src];
+    circ[D + i] = d1[src];
+    circ[2 * D + i] = d2[src];
+  }
+
+  const gold = generateLteGoldSeq(computeNbIotSib1ScramInit(ncellId, nf0), numBitsOut);
+  const out = new Uint8Array(numBitsOut);
+  for (let i = 0; i < numBitsOut; i++) {
+    out[i] = circ[i % (3 * D)] ^ gold[i];
+  }
+  return out;
+}
+
+/** Parses 3GPP TS 36.331 uPER BCCH-DL-SCH-Message-NB -> SystemInformationBlockType1-NB. */
+export function parseNbIotSib1Asn1(
+  bits: Uint8Array,
+  repsCombined = 1,
+): DecodedNbIotSib1 | null {
+  if (bits.length < 112) return null;
+  let pos = 0;
+  const read = (n: number): number => {
+    let v = 0;
+    for (let i = 0; i < n; i++) {
+      v = ((v << 1) | (pos < bits.length ? bits[pos++] & 1 : 0)) >>> 0;
+    }
+    return v;
+  };
+
+  const msgChoice = read(1); // 0 = c1
+  const c1Choice = read(1); // 1 = systemInformationBlockType1-r13
+  if (msgChoice !== 0 || c1Choice !== 1) return null;
+
+  const optBm = read(10); // 10 top-level OPTIONAL fields in SystemInformationBlockType1-NB
+  const hyperSfnMsb = read(8);
+
+  // cellAccessRelatedInfo-r13
+  const numPlmns = read(3) + 1;
+  let firstMcc = 0;
+  let firstMnc = 0;
+  let hasFirstPlmn = false;
+  for (let pi = 0; pi < numPlmns; pi++) {
+    read(1); // attachWithoutPDN-Connectivity-r13 optional bit
+    const optMcc = read(1);
+    let mcc = firstMcc;
+    if (optMcc) {
+      const d0 = read(4);
+      const d1 = read(4);
+      const d2 = read(4);
+      if (d0 > 9 || d1 > 9 || d2 > 9) return null;
+      mcc = d0 * 100 + d1 * 10 + d2;
+    }
+    const mncLen = read(1) + 2;
+    let mnc = 0;
+    for (let mi = 0; mi < mncLen; mi++) {
+      const d = read(4);
+      if (d > 9) return null;
+      mnc = mnc * 10 + d;
+    }
+    read(1); // cellReservedForOperatorUse-r13
+    if (!hasFirstPlmn) {
+      firstMcc = mcc;
+      firstMnc = mnc;
+      hasFirstPlmn = true;
+    }
+  }
+
+  const tac = read(16);
+  const cellIdentity = read(28);
+  const cellBarred = read(1) === 0;
+  const intraFreqReselectionAllowed = read(1) === 0;
+
+  // cellSelectionInfo-r13 (both q-RxLevMin and q-QualMin are mandatory in SIB1-NB)
+  const qRxLevMinDbm = (read(6) - 70) * 2;
+  const qQualMinDb = read(5) - 34;
+
+  // p-Max-r13 OPTIONAL (MSB of 10-bit optional bitmap)
+  const pMaxDbm = (optBm >>> 9) & 1 ? read(6) - 30 : null;
+  const freqBandIndicator = read(8) + 1;
+
+  const opInfo = lookupGsmOperator(firstMcc, firstMnc);
+  let rawHex = '';
+  const byteLen = Math.ceil(bits.length / 8);
+  for (let bi = 0; bi < byteLen; bi++) {
+    let b = 0;
+    for (let k = 0; k < 8; k++) {
+      const idx = bi * 8 + k;
+      b = (b << 1) | (idx < bits.length ? bits[idx] & 1 : 0);
+    }
+    rawHex += b.toString(16).padStart(2, '0').toUpperCase();
+  }
+
+  return {
+    hyperSfnMsb,
+    mcc: firstMcc,
+    mnc: firstMnc,
+    operator: opInfo.operator,
+    country: opInfo.country,
+    tac,
+    cellIdentity,
+    enbId: cellIdentity >>> 8,
+    sectorId: cellIdentity & 0xff,
+    cellBarred,
+    intraFreqReselectionAllowed,
+    qRxLevMinDbm,
+    qQualMinDb,
+    pMaxDbm,
+    freqBandIndicator,
+    tbsBits: bits.length,
+    repsCombined,
+    rawHex,
+  };
+}
+
+/**
+ * Decodes NB-IoT `SIB1-NB` by soft-combining all complete 16-frame (8-subframe) repetitions present
+ * in `sf4Frames`, descrambling each repetition with `Gold(SI-RNTI, NCellID, nf0 mod 61)`, and running
+ * Tail-Biting Viterbi + 24-bit CRC24A + ASN.1 uPER unpacking.
+ */
+export function decodeNbIotSib1(
+  sf4Frames: ReadonlyArray<Int8Array | Float32Array>,
+  sf4FrameOffsets: Int16Array | readonly number[],
+  ncellId: number,
+  mib: DecodedNbIotMib,
+): DecodedNbIotSib1 | null {
+  if (sf4Frames.length < 8 || mib.schedulingInfoSIB1 > 11) return null;
+
+  const tbs = NBIOT_SIB1_TBS_TABLE[mib.schedulingInfoSIB1];
+  const nReps = NBIOT_SIB1_REPS_TABLE[mib.schedulingInfoSIB1];
+  const bitsPerSf = sf4Frames[0].length;
+  if (bitsPerSf < 200) return null;
+  const repBits = 8 * bitsPerSf;
+
+  // Map exact SFN (0..1023) -> soft-bit array using MIB-NB's verified `sfnBase` & `ttiStartBlock`
+  const bySfn = new Map<number, Int8Array | Float32Array>();
+  const sfnList: number[] = [];
+  for (let i = 0; i < sf4Frames.length; i++) {
+    const nf = (((mib.sfnBase + (sf4FrameOffsets[i] - mib.ttiStartBlock * 8)) % 1024) + 1024) % 1024;
+    if (!bySfn.has(nf)) {
+      bySfn.set(nf, sf4Frames[i]);
+      sfnList.push(nf);
+    }
+  }
+
+  // Determine valid SIB1-NB repetition starting SFNs per 3GPP TS 36.213 Table 16.4.1.3-4
+  const period = nReps === 4 ? 64 : nReps === 8 ? 32 : 16;
+  const startMod =
+    nReps === 4 ? (ncellId % 4) * 16 : nReps === 8 ? (ncellId % 2) * 16 : ncellId % 2;
+
+  const repStarts: number[] = [];
+  const seenStarts = new Set<number>();
+  for (const nf of sfnList) {
+    if (nf % period !== startMod) continue;
+    if (seenStarts.has(nf)) continue;
+    let complete = true;
+    for (let k = 0; k < 8; k++) {
+      if (!bySfn.has((nf + 2 * k) & 1023)) {
+        complete = false;
+        break;
+      }
+    }
+    if (complete) {
+      seenStarts.add(nf);
+      repStarts.push(nf);
+    }
+  }
+
+  if (repStarts.length === 0) return null;
+
+  // Group repetitions inside the same 256-frame SI-period (content stays constant within 256 frames)
+  const comb = new Float32Array(repBits);
+  let repsCombined = 0;
+  const firstPeriod256 = repStarts[0] >> 8;
+
+  for (const nf0 of repStarts) {
+    if ((nf0 >> 8) !== firstPeriod256 && repsCombined > 0) continue;
+    const gold = generateLteGoldSeq(computeNbIotSib1ScramInit(ncellId, nf0), repBits);
+    for (let k = 0; k < 8; k++) {
+      const sf = bySfn.get((nf0 + 2 * k) & 1023)!;
+      const base = k * bitsPerSf;
+      for (let i = 0; i < bitsPerSf; i++) {
+        comb[base + i] += gold[base + i] ? -sf[i] : sf[i];
+      }
+    }
+    repsCombined++;
+  }
+
+  const D = tbs + 24;
+  const acc = new Float32Array(3 * D);
+  for (let i = 0; i < repBits; i++) {
+    acc[i % (3 * D)] += comb[i];
+  }
+
+  const sbMap = getSubblockMap(D);
+  const s0 = new Float32Array(D);
+  const s1 = new Float32Array(D);
+  const s2 = new Float32Array(D);
+  for (let i = 0; i < D; i++) {
+    const dst = sbMap[i];
+    s0[dst] = acc[i];
+    s1[dst] = acc[D + i];
+    s2[dst] = acc[2 * D + i];
+  }
+
+  const payload = decodeLteTbViterbiCrc24A(s0, s1, s2, D);
+  if (!payload) return null;
+  return parseNbIotSib1Asn1(payload, repsCombined);
+}
+
 // ─── Live LTE / NB-IoT Session Tracker ────────────────────────────────────────
 
 export class LteSessionTracker {
@@ -620,8 +1047,18 @@ export class LteSessionTracker {
   private nbSiValueTag: number | null = null;
   private nbHyperSfnLsb: number | null = null;
   private nbAccessBarring: boolean | null = null;
+  private mcc: number | null = null;
+  private mnc: number | null = null;
+  private operator: string | null = null;
+  private country: string | null = null;
+  private tac: number | null = null;
+  private cellIdentity: number | null = null;
+  private enbId: number | null = null;
+  private sectorId: number | null = null;
+  private qRxLevMinDbm: number | null = null;
   private syncCount = 0;
   private mibCount = 0;
+  private sib1Count = 0;
   private seenCells = new Map<string, LteCellInfo>();
   private lastPacketEmitByKey = new Map<string, number>();
 
@@ -649,8 +1086,18 @@ export class LteSessionTracker {
     this.nbSiValueTag = null;
     this.nbHyperSfnLsb = null;
     this.nbAccessBarring = null;
+    this.mcc = null;
+    this.mnc = null;
+    this.operator = null;
+    this.country = null;
+    this.tac = null;
+    this.cellIdentity = null;
+    this.enbId = null;
+    this.sectorId = null;
+    this.qRxLevMinDbm = null;
     this.syncCount = 0;
     this.mibCount = 0;
+    this.sib1Count = 0;
     this.seenCells.clear();
     this.lastPacketEmitByKey.clear();
   }
@@ -679,6 +1126,15 @@ export class LteSessionTracker {
       this.nbSiValueTag = null;
       this.nbHyperSfnLsb = null;
       this.nbAccessBarring = null;
+      this.mcc = null;
+      this.mnc = null;
+      this.operator = null;
+      this.country = null;
+      this.tac = null;
+      this.cellIdentity = null;
+      this.enbId = null;
+      this.sectorId = null;
+      this.qRxLevMinDbm = null;
     }
 
     this.mode = det.mode;
@@ -707,6 +1163,7 @@ export class LteSessionTracker {
 
     let decodedMib: DecodedLteMib | null = null;
     let decodedNbMib: DecodedNbIotMib | null = null;
+    let decodedNbSib1: DecodedNbIotSib1 | null = null;
 
     if (det.mode === 'lte' && det.pbchSoftBits && det.pci !== null) {
       decodedMib = decodeLtePbchFrame(det.pbchSoftBits, det.pci);
@@ -734,6 +1191,34 @@ export class LteSessionTracker {
           this.nbSiValueTag = decodedNbMib.systemInfoValueTag;
           this.nbHyperSfnLsb = decodedNbMib.hyperSfnLsb2;
           this.nbAccessBarring = decodedNbMib.abEnabled;
+
+          if (
+            det.nbSf4Frames &&
+            det.nbSf4FrameOffsets &&
+            det.nbSf4Frames.length >= 8
+          ) {
+            decodedNbSib1 = decodeNbIotSib1(
+              det.nbSf4Frames,
+              det.nbSf4FrameOffsets,
+              det.pci,
+              decodedNbMib,
+            );
+            if (decodedNbSib1) {
+              this.sib1Count++;
+              this.mcc = decodedNbSib1.mcc;
+              this.mnc = decodedNbSib1.mnc;
+              this.operator = decodedNbSib1.operator;
+              this.country = decodedNbSib1.country;
+              this.tac = decodedNbSib1.tac;
+              this.cellIdentity = decodedNbSib1.cellIdentity;
+              this.enbId = decodedNbSib1.enbId;
+              this.sectorId = decodedNbSib1.sectorId;
+              this.qRxLevMinDbm = decodedNbSib1.qRxLevMinDbm;
+              if (decodedNbSib1.freqBandIndicator > 0) {
+                this.band = decodedNbSib1.freqBandIndicator;
+              }
+            }
+          }
         }
       }
     }
@@ -754,6 +1239,13 @@ export class LteSessionTracker {
         txPorts: this.txPorts ?? prev?.txPorts ?? null,
         sfn: this.sfn ?? prev?.sfn ?? null,
         nbOperationMode: this.nbOperationMode ?? prev?.nbOperationMode ?? null,
+        mcc: this.mcc ?? prev?.mcc ?? null,
+        mnc: this.mnc ?? prev?.mnc ?? null,
+        operator: this.operator ?? prev?.operator ?? null,
+        tac: this.tac ?? prev?.tac ?? null,
+        cellIdentity: this.cellIdentity ?? prev?.cellIdentity ?? null,
+        enbId: this.enbId ?? prev?.enbId ?? null,
+        sectorId: this.sectorId ?? prev?.sectorId ?? null,
         snrDb: Number(det.snrDb.toFixed(1)),
         cfoHz: Math.round(det.cfoHz),
         ppmError: this.ppmError,
@@ -763,9 +1255,11 @@ export class LteSessionTracker {
 
       const hasMib = decodedMib !== null || decodedNbMib !== null;
       const lastEmit = this.lastPacketEmitByKey.get(key) ?? 0;
-      const shouldEmit = hasMib
-        ? det.timestampMs - lastEmit >= 8_000
-        : det.timestampMs - lastEmit >= 12_000;
+      const shouldEmit = decodedNbSib1 !== null
+        ? det.timestampMs - lastEmit >= 6_000
+        : hasMib
+          ? det.timestampMs - lastEmit >= 8_000
+          : det.timestampMs - lastEmit >= 12_000;
 
       if (shouldEmit) {
         this.lastPacketEmitByKey.set(key, det.timestampMs);
@@ -773,7 +1267,13 @@ export class LteSessionTracker {
         let summary: string;
         let rawHex = '';
         if (det.mode === 'nbiot') {
-          if (decodedNbMib) {
+          if (decodedNbSib1 && decodedNbMib) {
+            rawHex = decodedNbSib1.rawHex;
+            const opLabel =
+              decodedNbSib1.operator ??
+              `PLMN ${decodedNbSib1.mcc}/${String(decodedNbSib1.mnc).padStart(2, '0')}`;
+            summary = `4G NB-IoT · ${opLabel} · eNB ${decodedNbSib1.enbId} / Sec ${decodedNbSib1.sectorId} · TAC ${decodedNbSib1.tac} · B${decodedNbSib1.freqBandIndicator} · NCellID ${det.pci}`;
+          } else if (decodedNbMib) {
             rawHex = decodedNbMib.rawHex;
             summary = `4G NB-IoT · NCellID ${det.pci} · ${decodedNbMib.operationModeLabel} · ${decodedNbMib.txPorts}T · SFN ${decodedNbMib.sfnBase} · SIB1#${decodedNbMib.schedulingInfoSIB1}`;
           } else {
@@ -800,7 +1300,15 @@ export class LteSessionTracker {
           timestampMs: det.timestampMs,
           freqHz: det.freqHz,
           protocol: 'lte',
-          phyLabel: `${modeTag} · ${hasMib ? (det.mode === 'nbiot' ? 'MIB-NB' : 'MIB') : 'Sync'}`,
+          phyLabel: `${modeTag} · ${
+            decodedNbSib1
+              ? 'SIB1-NB'
+              : hasMib
+                ? det.mode === 'nbiot'
+                  ? 'MIB-NB'
+                  : 'MIB'
+                : 'Sync'
+          }`,
           sf: 7,
           bandwidthHz: det.mode === 'nbiot' ? 180_000 : (this.dlBandwidthMhz ?? 1.4) * 1e6,
           codingRate: '1/3',
@@ -810,7 +1318,12 @@ export class LteSessionTracker {
           crcValid: hasMib ? true : null,
           payloadHex: rawHex,
           payloadBytes,
-          sourceLabel: det.mode === 'nbiot' ? `NCellID ${det.pci}` : `PCI ${det.pci}`,
+          sourceLabel:
+            decodedNbSib1
+              ? `eNB ${decodedNbSib1.enbId} (${decodedNbSib1.operator ?? `${decodedNbSib1.mcc}/${decodedNbSib1.mnc}`})`
+              : det.mode === 'nbiot'
+                ? `NCellID ${det.pci}`
+                : `PCI ${det.pci}`,
           summary,
           details: {
             mode: modeTag,
@@ -831,6 +1344,18 @@ export class LteSessionTracker {
                   siValueTag: this.nbSiValueTag,
                   hyperSfnLsb: this.nbHyperSfnLsb,
                   accessBarring: this.nbAccessBarring,
+                  ...(decodedNbSib1
+                    ? {
+                        operator: decodedNbSib1.operator,
+                        mcc: decodedNbSib1.mcc,
+                        mnc: decodedNbSib1.mnc,
+                        tac: decodedNbSib1.tac,
+                        cellIdentity: decodedNbSib1.cellIdentity,
+                        enbId: decodedNbSib1.enbId,
+                        sectorId: decodedNbSib1.sectorId,
+                        qRxLevMinDbm: decodedNbSib1.qRxLevMinDbm,
+                      }
+                    : {}),
                 }
               : {
                   phich: this.phichDuration ? `${this.phichDuration} (Ng=${this.phichNg})` : null,
@@ -870,8 +1395,18 @@ export class LteSessionTracker {
       nbSiValueTag: this.nbSiValueTag,
       nbHyperSfnLsb: this.nbHyperSfnLsb,
       nbAccessBarring: this.nbAccessBarring,
+      mcc: this.mcc,
+      mnc: this.mnc,
+      operator: this.operator,
+      country: this.country,
+      tac: this.tac,
+      cellIdentity: this.cellIdentity,
+      enbId: this.enbId,
+      sectorId: this.sectorId,
+      qRxLevMinDbm: this.qRxLevMinDbm,
       syncCount: this.syncCount,
       mibCount: this.mibCount,
+      sib1Count: this.sib1Count,
       seenCells: Array.from(this.seenCells.values()).sort((a, b) => b.lastSeenMs - a.lastSeenMs),
     };
   }

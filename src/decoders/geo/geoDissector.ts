@@ -92,7 +92,7 @@ export function buildSyntheticGeoPacket(options: {
   rawPowerUnits: number;
   cumulativeRaw: number;
 }): Uint8Array {
-  const idClean = (options.idHex ?? '97069305').replace(/[^0-9a-fA-F]/g, '').padStart(8, '0');
+  const idClean = (options.idHex ?? 'A1B2C3D4').replace(/[^0-9a-fA-F]/g, '').padStart(8, '0');
   const out = new Uint8Array(11);
   out[0] = parseInt(idClean.slice(0, 2), 16) & 0xff;
   out[1] = parseInt(idClean.slice(2, 4), 16) & 0xff;

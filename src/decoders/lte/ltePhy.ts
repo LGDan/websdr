@@ -304,14 +304,21 @@ const NRS_SF0_SLOTS: ReadonlyArray<[number, number]> = [
   [1, 6],
 ];
 
-export function buildNbIotSf0NrsRef(ncellId: number): NbIotSf0NrsRef {
+export function buildNbIotSfNrsRef(ncellId: number, subframe: number): NbIotSf0NrsRef {
   const invSqrt2 = 0.70710678;
   const r0Re = new Float32Array(4);
   const r0Im = new Float32Array(4);
   const r1Re = new Float32Array(4);
   const r1Im = new Float32Array(4);
+  const nsBase = subframe * 2;
+  const slots: ReadonlyArray<[number, number]> = [
+    [nsBase, 5],
+    [nsBase, 6],
+    [nsBase + 1, 5],
+    [nsBase + 1, 6],
+  ];
   for (let ri = 0; ri < 4; ri++) {
-    const [ns, ls] = NRS_SF0_SLOTS[ri];
+    const [ns, ls] = slots[ri];
     const cInit = (1 << 10) * (7 * (ns + 1) + ls + 1) * (2 * ncellId + 1) + 2 * ncellId + 1;
     const g = generateLteGoldSeq(cInit, 224);
     r0Re[ri] = (1 - 2 * g[218]) * invSqrt2;
@@ -320,6 +327,10 @@ export function buildNbIotSf0NrsRef(ncellId: number): NbIotSf0NrsRef {
     r1Im[ri] = (1 - 2 * g[221]) * invSqrt2;
   }
   return { r0Re, r0Im, r1Re, r1Im };
+}
+
+export function buildNbIotSf0NrsRef(ncellId: number): NbIotSf0NrsRef {
+  return buildNbIotSfNrsRef(ncellId, 0);
 }
 
 // ─── LTE / NB-IoT PHY Scanner Class ──────────────────────────────────────────
@@ -1253,9 +1264,8 @@ export class LtePhyScanner {
 
     if (finalNCellId < 0) return [];
 
-    // 4. Extract 640 ms+ NPBCH (MIB-NB) 80 ms sub-blocks!
-    //    First locate exact 80 ms sub-block alignment `off8 in 0..7` using Rel-14 symbol scrambling `c_f`!
-    const npbchSubblocks = this.extractNbIotNpbchSubblocks(
+    // 4. Extract 640 ms+ NPBCH (MIB-NB) 80 ms sub-blocks & Subframe 4 SIB1-NB equalized frames!
+    const npbchRes = this.extractNbIotNpbchSubblocks(
       finalNCellId,
       finePos,
       bestK0,
@@ -1264,6 +1274,21 @@ export class LtePhyScanner {
       symRotIm,
       maxFrame,
     );
+
+    const sf4Res =
+      npbchRes !== null
+        ? this.extractNbIotSf4Frames(
+            finalNCellId,
+            finePos,
+            bestK0,
+            exactCfoHz,
+            symRotRe,
+            symRotIm,
+            maxFrame,
+            npbchRes.anchorFrame,
+            npbchRes.useTwoPortSfbc,
+          )
+        : null;
 
     const totalCfoHz = exactCfoHz + (bestK0 + 5.5) * 15_000;
     const snrDb = Math.max(
@@ -1287,7 +1312,9 @@ export class LtePhyScanner {
         cfoHz: totalCfoHz,
         ppmError,
         pbchSoftBits: null,
-        npbchSubblocks,
+        npbchSubblocks: npbchRes?.subblocks ?? null,
+        nbSf4Frames: sf4Res?.frames ?? null,
+        nbSf4FrameOffsets: sf4Res?.offsets ?? null,
       },
     ];
   }
@@ -1306,7 +1333,7 @@ export class LtePhyScanner {
     symRotRe: Float32Array,
     symRotIm: Float32Array,
     maxFrame: number,
-  ): Int8Array[] | null {
+  ): { subblocks: Int8Array[]; anchorFrame: number; useTwoPortSfbc: boolean } | null {
     const ratio = this.inputRateHz / LTE_WORK_RATE_HZ;
     const vs = ncellId % 6;
     const vMod3 = ncellId % 3;
@@ -1335,6 +1362,7 @@ export class LtePhyScanner {
     const frameH0Im: Float32Array[] = [];
     const frameH1Re: Float32Array[] = [];
     const frameH1Im: Float32Array[] = [];
+    const frameIndices: number[] = [];
     let p0PowTot = 0;
     let p1PowTot = 0;
 
@@ -1441,6 +1469,7 @@ export class LtePhyScanner {
       frameH0Im.push(H0i);
       frameH1Re.push(H1r);
       frameH1Im.push(H1i);
+      frameIndices.push(f);
     }
 
     const numFrames = frameDataRe.length;
@@ -1566,6 +1595,219 @@ export class LtePhyScanner {
       subblocks.push(q200);
     }
 
-    return subblocks;
+    return {
+      subblocks,
+      anchorFrame: frameIndices[bestOff8] ?? 0,
+      useTwoPortSfbc,
+    };
+  }
+
+  /**
+   * Extracts equalized Subframe 4 NPDSCH soft bits (all 14 symbols, l=0..13) for SIB1-NB decoding.
+   * Extrapolates host-LTE Guard-band/In-band CP phase steps backwards to l=0,1,2 from NPSS `symRot[3..13]`,
+   * estimates per-frame SF4 NRS (ns=8,9; l=5,6) 1T/2T channel gains, and outputs quantized Int8 soft bits
+   * (304 bits for 2T Alamouti SFBC, 320 bits for 1T MRC) on active SIB1-NB frame parities (`offset & 1 === ncellId & 1`).
+   */
+  private extractNbIotSf4Frames(
+    ncellId: number,
+    finePos192: number,
+    k0: number,
+    cfoHz: number,
+    symRotRe: Float32Array,
+    symRotIm: Float32Array,
+    maxFrame: number,
+    anchorFrame: number,
+    useTwoPortSfbc: boolean,
+  ): { frames: Int8Array[]; offsets: Int16Array } | null {
+    const ratio = this.inputRateHz / LTE_WORK_RATE_HZ;
+    const vs = ncellId % 6;
+    const vMod3 = ncellId % 3;
+    const sf4NrsRef = buildNbIotSfNrsRef(ncellId, 4);
+
+    // Build full 14-symbol `symRot14[0..13]`: l=3..13 from NPSS, l=0..2 extrapolated via CP=9 phase step
+    const sr14Re = new Float32Array(14);
+    const sr14Im = new Float32Array(14);
+    for (let li = 0; li < 11; li++) {
+      sr14Re[li + 3] = symRotRe[li];
+      sr14Im[li + 3] = symRotIm[li];
+    }
+    // Average unit step across all CP=9 symbol transitions in l=3..13 (skipping 6->7 which is CP=10)
+    const step9Pairs = [3, 4, 5, 7, 8, 9, 10, 11, 12];
+    let stRe = 0;
+    let stIm = 0;
+    for (const l of step9Pairs) {
+      stRe += sr14Re[l + 1] * sr14Re[l] + sr14Im[l + 1] * sr14Im[l];
+      stIm += sr14Im[l + 1] * sr14Re[l] - sr14Re[l + 1] * sr14Im[l];
+    }
+    const stInv = 1 / (Math.sqrt(stRe * stRe + stIm * stIm) + 1e-9);
+    stRe *= stInv;
+    stIm *= stInv;
+    // Extrapolate backwards: sr[l-1] = sr[l] * conj(step9)
+    for (let l = 2; l >= 0; l--) {
+      sr14Re[l] = sr14Re[l + 1] * stRe + sr14Im[l + 1] * stIm;
+      sr14Im[l] = sr14Im[l + 1] * stRe - sr14Re[l + 1] * stIm;
+    }
+
+    const nrsLs = [5, 6, 12, 13];
+    const nrsLSet = new Set(nrsLs);
+    const parityWanted = ncellId & 1;
+
+    // Precompute data RE positions per symbol for 2T (152 REs = 304 bits) or 1T (160 REs = 320 bits)
+    const numRes = useTwoPortSfbc ? 152 : 160;
+    const bitsPerFrame = numRes * 2;
+    const frames: Int8Array[] = [];
+    const offsetList: number[] = [];
+
+    const interp12 = (accR: Float32Array, accI: Float32Array, has: Uint8Array): [Float32Array, Float32Array] => {
+      const ks: number[] = [];
+      for (let k = 0; k < 12; k++) if (has[k]) ks.push(k);
+      const outR = new Float32Array(12);
+      const outI = new Float32Array(12);
+      for (let k = 0; k < 12; k++) {
+        if (k <= ks[0]) {
+          outR[k] = accR[ks[0]];
+          outI[k] = accI[ks[0]];
+        } else if (k >= ks[ks.length - 1]) {
+          outR[k] = accR[ks[ks.length - 1]];
+          outI[k] = accI[ks[ks.length - 1]];
+        } else {
+          let j = 0;
+          while (j + 1 < ks.length && ks[j + 1] < k) j++;
+          const kL = ks[j];
+          const kR = ks[j + 1];
+          const t = (k - kL) / (kR - kL);
+          outR[k] = accR[kL] + t * (accR[kR] - accR[kL]);
+          outI[k] = accI[kL] + t * (accI[kR] - accI[kL]);
+        }
+      }
+      return [outR, outI];
+    };
+
+    const gridRe = new Float32Array(14 * 12);
+    const gridIm = new Float32Array(14 * 12);
+    const rawBits = new Float32Array(bitsPerFrame);
+
+    for (let f = 0; f <= maxFrame; f++) {
+      const offset = f - anchorFrame;
+      if ((offset & 1) !== parityWanted) continue;
+
+      const b4 = f * LTE_FRAME_LEN + finePos192 - LTE_SF_LEN;
+      if (b4 < 0 || b4 + LTE_SF_LEN >= this.nbLen / ratio) continue;
+
+      for (let l = 0; l < 14; l++) {
+        const srRe = sr14Re[l];
+        const srIm = -sr14Im[l]; // conj(symRot14)
+        this.extractNbOfdmFft(b4 + SF_SYM_DATA_OFFSETS[l], cfoHz);
+        for (let sc = 0; sc < 12; sc++) {
+          const bin = (k0 + sc + 128) & 127;
+          const yr = this.fftRe[bin];
+          const yi = this.fftIm[bin];
+          gridRe[l * 12 + sc] = yr * srRe - yi * srIm;
+          gridIm[l * 12 + sc] = yr * srIm + yi * srRe;
+        }
+      }
+
+      const h0AccRe = new Float32Array(12);
+      const h0AccIm = new Float32Array(12);
+      const h1AccRe = new Float32Array(12);
+      const h1AccIm = new Float32Array(12);
+      const h0Has = new Uint8Array(12);
+      const h1Has = new Uint8Array(12);
+
+      for (let ri = 0; ri < 4; ri++) {
+        const l = nrsLs[ri];
+        const ls = l % 7;
+        const v0 = ls === 5 ? 0 : 3;
+        const v1 = ls === 5 ? 3 : 0;
+        const k0a = (v0 + vs) % 6;
+        const k0b = 6 + k0a;
+        const k1a = (v1 + vs) % 6;
+        const k1b = 6 + k1a;
+        const r0r = sf4NrsRef.r0Re[ri], r0i = sf4NrsRef.r0Im[ri];
+        const r1r = sf4NrsRef.r1Re[ri], r1i = sf4NrsRef.r1Im[ri];
+
+        const addP = (ar: Float32Array, ai: Float32Array, has: Uint8Array, k: number, rr: number, riVal: number) => {
+          const yr = gridRe[l * 12 + k];
+          const yi = gridIm[l * 12 + k];
+          ar[k] += yr * rr + yi * riVal;
+          ai[k] += yi * rr - yr * riVal;
+          has[k] = 1;
+        };
+        addP(h0AccRe, h0AccIm, h0Has, k0a, r0r, r0i);
+        addP(h0AccRe, h0AccIm, h0Has, k0b, r1r, r1i);
+        if (useTwoPortSfbc) {
+          addP(h1AccRe, h1AccIm, h1Has, k1a, r0r, r0i);
+          addP(h1AccRe, h1AccIm, h1Has, k1b, r1r, r1i);
+        }
+      }
+
+      const [H0r, H0i] = interp12(h0AccRe, h0AccIm, h0Has);
+      const [H1r, H1i] = useTwoPortSfbc
+        ? interp12(h1AccRe, h1AccIm, h1Has)
+        : [new Float32Array(12), new Float32Array(12)];
+
+      let bIdx = 0;
+      let rms = 1e-9;
+      for (let l = 0; l < 14; l++) {
+        const isNrsL = nrsLSet.has(l);
+        const ls = l % 7;
+        const k0Only = ((ls === 5 ? 0 : 3) + vs) % 6;
+        const rowK: number[] = [];
+        for (let sc = 0; sc < 12; sc++) {
+          if (isNrsL) {
+            if (useTwoPortSfbc) {
+              if (sc % 3 === vMod3) continue;
+            } else {
+              if (sc % 6 === k0Only) continue;
+            }
+          }
+          rowK.push(sc);
+        }
+
+        if (useTwoPortSfbc) {
+          for (let pi = 0; pi < rowK.length; pi += 2) {
+            const ka = rowK[pi];
+            const kb = rowK[pi + 1];
+            const y0r = gridRe[l * 12 + ka], y0i = gridIm[l * 12 + ka];
+            const y1r = gridRe[l * 12 + kb], y1i = gridIm[l * 12 + kb];
+            const s0r = (H0r[ka] * y0r + H0i[ka] * y0i) + (H1r[kb] * y1r + H1i[kb] * y1i);
+            const s0i = (H0r[ka] * y0i - H0i[ka] * y0r) + (H1i[kb] * y1r - H1r[kb] * y1i);
+            const s1r = (H0r[kb] * y1r + H0i[kb] * y1i) - (H1r[ka] * y0r + H1i[ka] * y0i);
+            const s1i = (H0r[kb] * y1i - H0i[kb] * y1r) - (H1i[ka] * y0r - H1r[ka] * y0i);
+            rawBits[bIdx] = -s0r;
+            rawBits[bIdx + 1] = -s0i;
+            rawBits[bIdx + 2] = -s1r;
+            rawBits[bIdx + 3] = -s1i;
+            rms += s0r * s0r + s0i * s0i + s1r * s1r + s1i * s1i;
+            bIdx += 4;
+          }
+        } else {
+          for (let pi = 0; pi < rowK.length; pi++) {
+            const k = rowK[pi];
+            const yr = gridRe[l * 12 + k], yi = gridIm[l * 12 + k];
+            const sr = H0r[k] * yr + H0i[k] * yi;
+            const si = H0r[k] * yi - H0i[k] * yr;
+            rawBits[bIdx] = -sr;
+            rawBits[bIdx + 1] = -si;
+            rms += sr * sr + si * si;
+            bIdx += 2;
+          }
+        }
+      }
+
+      const scale = 64 / Math.sqrt(rms / bitsPerFrame);
+      const qFrame = new Int8Array(bitsPerFrame);
+      for (let i = 0; i < bitsPerFrame; i++) {
+        qFrame[i] = Math.max(-127, Math.min(127, Math.round(rawBits[i] * scale)));
+      }
+      frames.push(qFrame);
+      offsetList.push(offset);
+    }
+
+    if (frames.length < 8) return null;
+    return {
+      frames,
+      offsets: new Int16Array(offsetList),
+    };
   }
 }

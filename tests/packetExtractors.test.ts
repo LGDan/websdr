@@ -119,30 +119,30 @@ describe('Packet Regex Data Extractors', () => {
     expect(matches.map((m) => m.category)).toEqual(['date', 'time', 'coordinate']);
   });
 
-  it('extracts dot-separated 12h time and c-prefixed coordinates from UK bird sighting pagers', () => {
+  it('extracts dot-separated 12h time and c-prefixed coordinates from pager alerts', () => {
     const pagerMsg =
-      "4U..Flints Grey Phal Connah's Quay off Wepre Riverside car park on River Dee at 3.50pm c53.2217,-3.0514";
+      '4U..Park Sighting near Westminster Bridge car park at 3.50pm c51.5014,-0.1419';
     const matches = extractMatchesFromText(pagerMsg, 'Message Text', BUILTIN_EXTRACTOR_RULES);
 
     expect(matches.map((m) => ({ cat: m.category, value: m.value, norm: m.normalized }))).toEqual([
       { cat: 'time', value: '3.50pm', norm: '03:50 PM' },
-      { cat: 'coordinate', value: 'c53.2217,-3.0514', norm: '53.2217°N, 3.0514°W' },
+      { cat: 'coordinate', value: 'c51.5014,-0.1419', norm: '51.5014°N, 0.1419°W' },
     ]);
 
     // Ensure bare decimals or mode labels do not false-trigger as dot-times
-    const noise = 'Signal +14.50 dB on 2m AM or 1 AM channel abc53.2217,-3.0514';
+    const noise = 'Signal +14.50 dB on 2m AM or 1 AM channel abc51.5014,-0.1419';
     expect(extractMatchesFromText(noise, 'Summary', BUILTIN_EXTRACTOR_RULES)).toEqual([]);
   });
 
   it('extracts UK postcodes and US ZIP / ZIP+4 codes without false-matching altitudes or hex IDs', () => {
     const text =
-      'Park near CH5 4UZ or sw1a1aa (GIR 0AA) · US: Beverly Hills, CA 90210 · ZIP: 10001 · Mail 94107-1234';
+      'Park near OX1 2JD or sw1a1aa (GIR 0AA) · US: Beverly Hills, CA 90210 · ZIP: 10001 · Mail 94107-1234';
     const matches = extractMatchesFromText(text, 'Message Text', BUILTIN_EXTRACTOR_RULES).filter(
       (m) => m.category === 'postal',
     );
 
     expect(matches.map((m) => ({ value: m.value, norm: m.normalized }))).toEqual([
-      { value: 'CH5 4UZ', norm: undefined },
+      { value: 'OX1 2JD', norm: undefined },
       { value: 'sw1a1aa', norm: 'SW1A 1AA' },
       { value: 'GIR 0AA', norm: undefined },
       { value: 'CA 90210', norm: undefined },
@@ -159,15 +159,15 @@ describe('Packet Regex Data Extractors', () => {
   });
 
   it('returns numeric lat/lon coordinates for plotting packet pings on the radar', () => {
-    const birdPager = makePacket({
+    const alertPager = makePacket({
       protocol: 'pocsag',
       summary:
-        "4U..Flints Grey Phal Connah's Quay off Wepre Riverside car park on River Dee at 3.50pm c53.2217,-3.0514",
+        '4U..Park Sighting near Westminster Bridge car park at 3.50pm c51.5014,-0.1419',
     });
-    const coord = extractPacketCoordinate(birdPager);
+    const coord = extractPacketCoordinate(alertPager);
     expect(coord).not.toBeNull();
-    expect(coord!.lat).toBeCloseTo(53.2217, 4);
-    expect(coord!.lon).toBeCloseTo(-3.0514, 4);
+    expect(coord!.lat).toBeCloseTo(51.5014, 4);
+    expect(coord!.lon).toBeCloseTo(-0.1419, 4);
 
     const acarsPkt = makePacket({
       protocol: 'acars',

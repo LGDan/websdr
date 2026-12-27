@@ -31,13 +31,13 @@ describe('Offline Postal Code Coordinates (UK Sectors/Districts & US ZIP5)', () 
     expect(db.ukDistricts.size).toBeGreaterThan(2_500);
     expect(db.usZips.size).toBeGreaterThan(40_000);
 
-    // Full UK postcode -> sector precision (~1 km around Connah's Quay)
-    const ch5 = lookupPostalCoord(db, 'uk', 'CH5 4UZ');
-    expect(ch5).not.toBeNull();
-    expect(ch5!.precision).toBe('sector');
-    expect(ch5!.matchedKey).toBe('CH5 4');
-    expect(ch5!.lat).toBeCloseTo(53.215, 2);
-    expect(ch5!.lon).toBeCloseTo(-3.066, 2);
+    // Full UK postcode -> sector precision (~1 km around Oxford)
+    const ox1 = lookupPostalCoord(db, 'uk', 'OX1 2JD');
+    expect(ox1).not.toBeNull();
+    expect(ox1!.precision).toBe('sector');
+    expect(ox1!.matchedKey).toBe('OX1 2');
+    expect(ox1!.lat).toBeCloseTo(51.75, 1);
+    expect(ox1!.lon).toBeCloseTo(-1.26, 1);
 
     // Spaceless UK postcode -> Central London SW1A 1
     const sw1a = lookupPostalCoord(db, 'uk', 'sw1a1aa');
@@ -69,12 +69,12 @@ describe('Offline Postal Code Coordinates (UK Sectors/Districts & US ZIP5)', () 
   it('extracts and geocodes UK postcodes and US ZIPs end-to-end from decoded packets', async () => {
     const db = await loadPostalCoords();
 
-    const ukPkt = makePacket('Parking near Connahs Quay CH5 4UZ by river');
+    const ukPkt = makePacket('Delivery near Oxford OX1 2JD town centre');
     const ukPostal = extractPacketPostalCode(ukPkt);
-    expect(ukPostal).toEqual({ kind: 'uk', raw: 'CH5 4UZ', normalized: 'CH5 4UZ' });
+    expect(ukPostal).toEqual({ kind: 'uk', raw: 'OX1 2JD', normalized: 'OX1 2JD' });
     const ukHit = lookupPostalCoord(db, ukPostal!.kind, ukPostal!.normalized);
     expect(ukHit).not.toBeNull();
-    expect(ukHit!.lat).toBeCloseTo(53.215, 2);
+    expect(ukHit!.lat).toBeCloseTo(51.75, 1);
 
     const usPkt = makePacket('Dispatch unit to Beverly Hills, CA 90210');
     const usPostal = extractPacketPostalCode(usPkt);

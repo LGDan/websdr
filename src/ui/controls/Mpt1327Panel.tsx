@@ -15,7 +15,7 @@ interface Mpt1327PanelProps {
 }
 
 const MPT1327_BAND_HINTS = [
-  { label: '162–165 VHF', freqHz: 162_701_000 },
+  { label: '162–165 VHF', freqHz: 163_000_000 },
   { label: '175–183 Band III', freqHz: 177_200_000 },
   { label: '410–430 UHF', freqHz: 425_000_000 },
   { label: '450–460 PMR', freqHz: 453_500_000 },
@@ -221,7 +221,7 @@ export const Mpt1327Panel: React.FC<Mpt1327PanelProps> = ({
         <button
           className="btn-tiny"
           onClick={onRunLoopback}
-          title="Synthesize a 1200 bps FFSK MPT-1327 control channel (SYSID 0x1C73, ALH, BCAST, GTC, AHY) and decode through worker"
+          title="Synthesize a 1200 bps FFSK MPT-1327 control channel (SYSID 0x2A4F, ALH, BCAST, GTC, AHY) and decode through worker"
         >
           Test MPT-1327
         </button>

@@ -2204,7 +2204,7 @@ export const PacketConsole: React.FC<PacketConsoleProps> = ({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={
                   useRegex
-                    ? 'Regex pattern (e.g. FL\\d{3}|CH5)…'
+                    ? 'Regex pattern (e.g. FL\\d{3}|SW1A)…'
                     : 'Search text, alias, postcode…'
                 }
                 aria-label="Search decoded packets"

@@ -265,7 +265,7 @@ export function serializeSourceAliases(aliases: readonly SourceAlias[]): string 
  * Parse imported aliases JSON. Accepts:
  * 1. Standard `{ schema: 'websdr-source-aliases', aliases: [...] }` export bundle
  * 2. Plain array of alias objects `[ { sourceKey, alias, ... } ]`
- * 3. Simple key-value dictionary `{ "RIC 1234567": "Rare Bird Alert UK" }`
+ * 3. Simple key-value dictionary `{ "RIC 1234567": "Weather Alert Feed" }`
  */
 export function parseSourceAliasesImport(
   jsonText: string,

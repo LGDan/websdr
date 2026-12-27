@@ -107,7 +107,7 @@ export function lookupPostalCoord(
 
   if (kind === 'uk') {
     const compact = cleaned.replace(/\s+/g, '');
-    // Full UK postcode: outward + 3-char inward (e.g. CH54UZ -> sector "CH5 4", district "CH5")
+    // Full UK postcode: outward + 3-char inward (e.g. OX12JD -> sector "OX1 2", district "OX1")
     if (compact.length >= 5 && /\d[A-Z]{2}$/.test(compact)) {
       const outward = compact.slice(0, -3);
       const sectorDigit = compact.slice(-3, -2);
@@ -135,7 +135,7 @@ export function lookupPostalCoord(
       return null;
     }
 
-    // Sector form ("CH5 4")
+    // Sector form ("OX1 2")
     const sectorMatch = /^([A-Z0-9]{2,4})\s+(\d)$/.exec(cleaned);
     if (sectorMatch) {
       const sectorKey = `${sectorMatch[1]} ${sectorMatch[2]}`;
@@ -162,7 +162,7 @@ export function lookupPostalCoord(
       return null;
     }
 
-    // Outward district only ("CH5", "SW1A")
+    // Outward district only ("OX1", "SW1A")
     const distHit = db.ukDistricts.get(compact);
     if (distHit) {
       return {

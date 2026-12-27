@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { RegionProfile } from '../../data/regionProfiles';
 import { gsmArfcnToFreqHz } from '../../decoders/gsm/gsmDissector';
 import type { GsmDecoderConfig, GsmLiveState } from '../../decoders/types';
@@ -33,12 +33,30 @@ export const GsmPanel: React.FC<GsmPanelProps> = ({
   onClearGsm,
   onRunLoopback,
 }) => {
+  const [copiedId, setCopiedId] = useState(false);
   const fcchLocked = Boolean(state?.fcchLocked);
   const schLocked = Boolean(state?.schLocked);
   const locked = fcchLocked || schLocked;
   const ppmError = state?.ppmError ?? null;
   const suggestedPpm =
     ppmError !== null ? Math.max(-100, Math.min(100, Math.round(currentPpm - ppmError))) : null;
+  const hasTowerIds =
+    state?.mcc !== null &&
+    state?.mcc !== undefined &&
+    state?.mnc !== null &&
+    state?.mnc !== undefined &&
+    state?.lac !== null &&
+    state?.lac !== undefined &&
+    state?.cellId !== null &&
+    state?.cellId !== undefined;
+
+  const handleCopyTowerIds = () => {
+    if (!hasTowerIds || !state) return;
+    const text = `MCC ${state.mcc} MNC ${String(state.mnc).padStart(2, '0')} LAC ${state.lac} CID ${state.cellId}`;
+    void navigator.clipboard?.writeText(text);
+    setCopiedId(true);
+    window.setTimeout(() => setCopiedId(false), 1800);
+  };
 
   return (
     <>
@@ -190,6 +208,38 @@ export const GsmPanel: React.FC<GsmPanelProps> = ({
             </strong>
           </div>
         </div>
+
+        {/* One-Click Tower Location Lookups */}
+        {hasTowerIds && state && (
+          <div className="preset-row" style={{ marginTop: 8 }}>
+            <a
+              className="btn-chip"
+              href={`https://www.cellmapper.net/map?MCC=${state.mcc}&MNC=${state.mnc}&type=GSM`}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Open CellMapper for ${state.operator ?? `${state.mcc}/${state.mnc}`} (search LAC ${state.lac} / CID ${state.cellId})`}
+            >
+              CellMapper ↗
+            </a>
+            <a
+              className="btn-chip"
+              href={`https://opencellid.org/#zoom=12&mcc=${state.mcc}&mnc=${state.mnc}&lac=${state.lac}&cid=${state.cellId}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Look up MCC ${state.mcc} MNC ${state.mnc} LAC ${state.lac} CID ${state.cellId} on OpenCelliD`}
+            >
+              OpenCelliD ↗
+            </a>
+            <button
+              type="button"
+              className="btn-chip"
+              onClick={handleCopyTowerIds}
+              title="Copy MCC / MNC / LAC / CID to clipboard"
+            >
+              {copiedId ? 'Copied!' : `Copy CID ${state.cellId}`}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Neighbour Cell ARFCNs (click to jump!) */}

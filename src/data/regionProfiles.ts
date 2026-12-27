@@ -462,12 +462,12 @@ export const REGION_PROFILES: readonly RegionProfile[] = [
     },
     lte: {
       presets: [
-        { label: 'B20 O2 806M', freqHz: 806_000_000, mode: 'lte', hint: 'UK Band 20 O2 10 MHz (EARFCN 6300)' },
-        { label: 'B20 Voda 816M', freqHz: 816_000_000, mode: 'lte', hint: 'UK Band 20 Vodafone 10 MHz (EARFCN 6400)' },
-        { label: 'B20 EE 796M', freqHz: 796_000_000, mode: 'lte', hint: 'UK Band 20 EE 5 MHz (EARFCN 6200)' },
+        { label: 'B20 Voda 806M', freqHz: 806_000_000, mode: 'lte', hint: 'UK Band 20 Vodafone 10 MHz (EARFCN 6300)' },
+        { label: 'B20 O2 816M', freqHz: 816_000_000, mode: 'lte', hint: 'UK Band 20 O2 10 MHz (EARFCN 6400)' },
+        { label: 'B20 EE 793.5M', freqHz: 793_500_000, mode: 'lte', hint: 'UK Band 20 EE 5 MHz (EARFCN 6175)' },
         { label: 'B8 930.1M', freqHz: 930_100_000, mode: 'lte', hint: 'UK Band 8 900 MHz LTE center (EARFCN 3501)' },
-        { label: 'NB-IoT O2 801.4M', freqHz: 801_402_500, mode: 'nbiot', hint: 'UK O2 Band 20 Guard-Band NB-IoT PRB (-4.5975 MHz from 806 MHz)' },
-        { label: 'NB-IoT Voda 811.4M', freqHz: 811_402_500, mode: 'nbiot', hint: 'UK Vodafone Band 20 Guard-Band NB-IoT PRB (-4.5975 MHz from 816 MHz)' },
+        { label: 'NB-IoT Voda 801.4M', freqHz: 801_402_500, mode: 'nbiot', hint: 'UK Vodafone Band 20 Guard-Band NB-IoT PRB (-4.5975 MHz from 806 MHz)' },
+        { label: 'NB-IoT O2 811.4M', freqHz: 811_402_500, mode: 'nbiot', hint: 'UK O2 Band 20 Guard-Band NB-IoT PRB (-4.5975 MHz from 816 MHz)' },
       ],
     },
   },

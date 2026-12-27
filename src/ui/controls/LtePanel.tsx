@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { RegionProfile } from '../../data/regionProfiles';
 import type { LteDecoderConfig, LteDecoderMode, LteLiveState } from '../../decoders/types';
 import { ToggleSwitch } from './ToggleSwitch';
@@ -36,6 +36,7 @@ export const LtePanel: React.FC<LtePanelProps> = ({
   onClearLte,
   onRunLoopback,
 }) => {
+  const [copiedEnb, setCopiedEnb] = useState(false);
   const locked = Boolean(state?.locked);
   const tunedHz = config.mode === 'nbiot' ? centerFreqHz + vfoOffsetHz : centerFreqHz;
   const ppmError = state?.ppmError ?? null;
@@ -44,6 +45,20 @@ export const LtePanel: React.FC<LtePanelProps> = ({
   const rateTooLowForLte = config.mode === 'lte' && sampleRateHz < 1_900_000;
 
   const isNbIot = (state?.locked ? state.mode : config.mode) === 'nbiot';
+  const hasSib1TowerIds =
+    state?.mcc !== null &&
+    state?.mcc !== undefined &&
+    state?.mnc !== null &&
+    state?.mnc !== undefined &&
+    state?.enbId !== null &&
+    state?.enbId !== undefined;
+
+  const handleCopyEnb = () => {
+    if (!hasSib1TowerIds || !state) return;
+    void navigator.clipboard?.writeText(String(state.enbId));
+    setCopiedEnb(true);
+    window.setTimeout(() => setCopiedEnb(false), 1800);
+  };
 
   return (
     <>
@@ -125,13 +140,15 @@ export const LtePanel: React.FC<LtePanelProps> = ({
         <div className="tetra-cell-head">
           <span className={`tetra-lock-badge ${locked ? 'locked' : ''}`}>
             {locked
-              ? state?.mibCount
-                ? isNbIot
-                  ? 'MIB-NB LOCK'
-                  : 'MIB LOCK'
-                : isNbIot
-                  ? 'NSSS LOCK'
-                  : 'PSS/SSS LOCK'
+              ? state?.sib1Count
+                ? 'SIB1-NB LOCK'
+                : state?.mibCount
+                  ? isNbIot
+                    ? 'MIB-NB LOCK'
+                    : 'MIB LOCK'
+                  : isNbIot
+                    ? 'NSSS LOCK'
+                    : 'PSS/SSS LOCK'
               : config.enabled
                 ? 'SEARCHING'
                 : 'STANDBY'}
@@ -142,7 +159,7 @@ export const LtePanel: React.FC<LtePanelProps> = ({
                 ? `NCellID ${state.pci}`
                 : `PCI ${state.pci} (${state.nId1}/${state.nId2})`
               : config.mode === 'nbiot'
-                ? 'NPSS / NSSS / MIB-NB'
+                ? 'NPSS / MIB / SIB1'
                 : 'PSS / SSS / MIB'}
           </span>
         </div>
@@ -186,6 +203,42 @@ export const LtePanel: React.FC<LtePanelProps> = ({
         )}
 
         <div className="tetra-kv-list mono">
+          {isNbIot && (
+            <>
+              <div className="tetra-kv-row">
+                <span>Operator</span>
+                <strong>
+                  {state?.operator
+                    ? `${state.operator} (${state.mcc}/${String(state.mnc ?? 0).padStart(2, '0')})`
+                    : state?.mcc !== null && state?.mcc !== undefined
+                      ? `MCC ${state.mcc} / MNC ${String(state.mnc ?? 0).padStart(2, '0')}${state.country ? ` (${state.country})` : ''}`
+                      : '—'}
+                </strong>
+              </div>
+              <div className="tetra-kv-row">
+                <span>eNB / Sector</span>
+                <strong
+                  title={
+                    state?.cellIdentity !== null && state?.cellIdentity !== undefined
+                      ? `28-bit E-UTRAN Cell Identity: ${state.cellIdentity} (0x${state.cellIdentity.toString(16).toUpperCase()})`
+                      : undefined
+                  }
+                >
+                  {state?.enbId !== null && state?.enbId !== undefined
+                    ? `eNB ${state.enbId} · Sec ${state.sectorId ?? '—'}`
+                    : '—'}
+                </strong>
+              </div>
+              <div className="tetra-kv-row">
+                <span>TAC / RxMin</span>
+                <strong>
+                  {state?.tac !== null && state?.tac !== undefined
+                    ? `TAC ${state.tac}${state.qRxLevMinDbm !== null ? ` · ${state.qRxLevMinDbm} dBm` : ''}`
+                    : '—'}
+                </strong>
+              </div>
+            </>
+          )}
           <div className="tetra-kv-row">
             <span>Band / EARFCN</span>
             <strong>
@@ -237,12 +290,58 @@ export const LtePanel: React.FC<LtePanelProps> = ({
             </div>
           )}
           <div className="tetra-kv-row">
-            <span>Syncs / {isNbIot ? 'MIB-NB' : 'MIBs'}</span>
+            <span>{isNbIot ? 'Sync / MIB / SIB1' : 'Syncs / MIBs'}</span>
             <strong>
-              {state?.syncCount ?? 0} sync · {state?.mibCount ?? 0} MIB
+              {isNbIot
+                ? `${state?.syncCount ?? 0} · ${state?.mibCount ?? 0} · ${state?.sib1Count ?? 0}`
+                : `${state?.syncCount ?? 0} sync · ${state?.mibCount ?? 0} MIB`}
             </strong>
           </div>
         </div>
+
+        {/* One-Click Tower Location Lookups */}
+        {hasSib1TowerIds && state ? (
+          <div className="preset-row" style={{ marginTop: 8 }}>
+            <a
+              className="btn-chip"
+              href={`https://www.cellmapper.net/map?MCC=${state.mcc}&MNC=${state.mnc}&type=LTE`}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Open CellMapper for ${state.operator ?? `${state.mcc}/${state.mnc}`} — paste eNB ${state.enbId} into Tower Search to pinpoint this exact mast`}
+            >
+              CellMapper ↗
+            </a>
+            <a
+              className="btn-chip"
+              href={`https://opencellid.org/#zoom=12&mcc=${state.mcc}&mnc=${state.mnc}&lac=${state.tac ?? 0}&cid=${state.cellIdentity ?? 0}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Look up MCC ${state.mcc} MNC ${state.mnc} TAC ${state.tac} CID ${state.cellIdentity} on OpenCelliD`}
+            >
+              OpenCelliD ↗
+            </a>
+            <button
+              type="button"
+              className="btn-chip"
+              onClick={handleCopyEnb}
+              title={`Copy eNB ID ${state.enbId} to clipboard for CellMapper Tower Search`}
+            >
+              {copiedEnb ? 'Copied!' : `Copy eNB ${state.enbId}`}
+            </button>
+          </div>
+        ) : locked && state?.pci !== null && state?.pci !== undefined ? (
+          <div className="preset-row" style={{ marginTop: 8 }}>
+            <a
+              className="btn-chip"
+              href="https://www.cellmapper.net/map?type=LTE"
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Open CellMapper LTE map (filter by Band ${state.band ?? '?'} · EARFCN ${state.earfcn ?? '?'} · PCI ${state.pci})`}
+            >
+              CellMapper (PCI {state.pci}) ↗
+            </a>
+          </div>
+        ) : null}
       </div>
 
       {/* Seen Cells List */}
@@ -262,13 +361,19 @@ export const LtePanel: React.FC<LtePanelProps> = ({
                 title={`Tune to ${(cell.freqHz / 1e6).toFixed(3)} MHz`}
               >
                 <span className="tetra-ssi">
-                  {cell.mode === 'nbiot' ? `NB ${cell.pci}` : `PCI ${cell.pci}`}
+                  {cell.enbId !== null && cell.enbId !== undefined
+                    ? `eNB ${cell.enbId}`
+                    : cell.mode === 'nbiot'
+                      ? `NB ${cell.pci}`
+                      : `PCI ${cell.pci}`}
                 </span>
                 <span className="tetra-entity-desc">
                   {cell.mode === 'nbiot'
-                    ? cell.nbOperationMode
-                      ? `${cell.nbOperationMode.split(' ')[0]} ${cell.txPorts ?? '?'}T`
-                      : 'NB-IoT'
+                    ? cell.operator
+                      ? `${cell.operator} · Sec ${cell.sectorId ?? '?'}`
+                      : cell.nbOperationMode
+                        ? `${cell.nbOperationMode.split(' ')[0]} ${cell.txPorts ?? '?'}T`
+                        : 'NB-IoT'
                     : cell.dlBandwidthMhz
                       ? `${cell.dlBandwidthMhz}M ${cell.txPorts ?? '?'}T`
                       : 'LTE'}{' '}
@@ -294,7 +399,7 @@ export const LtePanel: React.FC<LtePanelProps> = ({
           <button
             className="btn-tiny"
             onClick={() => onRunLoopback('nbiot')}
-            title="Synthesize a 180 kHz NB-IoT Guard-Band NPSS/NSSS/NRS/MIB-NB signal (NCellID 102, 2T) and decode"
+            title="Synthesize a 180 kHz NB-IoT Guard-Band NPSS/NSSS/NRS/MIB-NB/SIB1-NB signal (NCellID 284, 2T) and decode"
           >
             Test NB-IoT
           </button>
@@ -307,7 +412,7 @@ export const LtePanel: React.FC<LtePanelProps> = ({
             Place the <strong>VFO cursor</strong> directly on a narrow <strong>180 kHz</strong>{' '}
             NB-IoT carrier (often tucked into the guard-band edges of a 10 MHz LTE carrier, ±4.5975
             MHz from center). Decodes <strong>NPSS</strong>, <strong>NSSS</strong>,{' '}
-            <strong>NRS</strong>, and the 640 ms <strong>NPBCH MIB-NB</strong>.
+            <strong>MIB-NB</strong>, and <strong>SIB1-NB</strong> (Operator, TAC &amp; eNB mast ID).
           </>
         ) : (
           <>

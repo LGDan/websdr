@@ -1064,17 +1064,17 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     if (msg.kind === 'geo') {
       const scanner = new GeoLegatoPhyScanner(512_000);
       const samples = [
-        { rawPowerUnits: 62, cumulativeRaw: 2_454_263, dtMs: 0 },
-        { rawPowerUnits: 64, cumulativeRaw: 2_454_264, dtMs: 2854 },
-        { rawPowerUnits: 333, cumulativeRaw: 2_454_267, dtMs: 5708 },
-        { rawPowerUnits: 334, cumulativeRaw: 2_454_270, dtMs: 8562 },
+        { rawPowerUnits: 62, cumulativeRaw: 100_000, dtMs: 0 },
+        { rawPowerUnits: 64, cumulativeRaw: 100_001, dtMs: 2854 },
+        { rawPowerUnits: 333, cumulativeRaw: 100_004, dtMs: 5708 },
+        { rawPowerUnits: 334, cumulativeRaw: 100_007, dtMs: 8562 },
       ];
       const baseNow = Date.now() - 9000;
       const packets: DecodedPacket[] = [];
       for (const s of samples) {
         scanner.reset();
         const mod = modulateGeoLegatoIq({
-          idHex: '97069305',
+          idHex: 'A1B2C3D4',
           rawPowerUnits: s.rawPowerUnits,
           cumulativeRaw: s.cumulativeRaw,
           sampleRateHz: 512_000,
@@ -1084,7 +1084,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         const frames = scanner.processBasebandIq(
           mod.iq,
           mod.iq.length >>> 1,
-          868_297_000,
+          868_300_000,
           baseNow + s.dtMs,
         );
         for (const f of frames) {
@@ -1406,9 +1406,9 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         [
           buildMpt1327BcastAdjCodeword({
             sysDef: 5,
-            adjSysId: 0x1c72,
-            channel: 517,
-            adjSite: 2,
+            adjSysId: 0x2a4e,
+            channel: 312,
+            adjSite: 1,
           }),
         ],
         [
@@ -1423,14 +1423,14 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         [buildMpt1327AhyCodeword({ prefix: 20, ident1: 3042, ident2: 1105 })],
       ];
       const mod = modulateMpt1327StreamIq({
-        sysId: 0x1c73,
+        sysId: 0x2a4f,
         slots,
         sampleRateHz: 32_000,
         freqOffsetHz: -740,
         snrDb: 22,
       });
       const phy = new Mpt1327PhyScanner(mod.sampleRateHz);
-      const frames = phy.processBasebandIq(mod.iq, mod.iq.length >>> 1, 162_701_000);
+      const frames = phy.processBasebandIq(mod.iq, mod.iq.length >>> 1, 163_000_000);
       const packets: DecodedPacket[] = [];
       for (const f of frames) {
         packets.push(...mpt1327Tracker.processFrame(f));
@@ -1493,7 +1493,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     if (msg.kind === 'nbiot') {
       const iq = modulateSyntheticNbIotIq({
         sampleRateHz: 256_000,
-        ncellId: 102,
+        ncellId: 284,
         txPorts: 2,
         sfnMsb4: 6,
         hyperSfnLsb2: 2,
@@ -1501,12 +1501,17 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         systemInfoValueTag: 17,
         operationMode: 'guardband',
         rasterOffsetKhz: 2.5,
-        cfoHz: 595,
+        mcc: 262,
+        mnc: 1,
+        tac: 12345,
+        cellIdentity: 31_604_737, // eNB 123456, Sector 1
+        freqBandIndicator: 20,
+        cfoHz: 420,
         snrDb: 16,
       });
       const phy = new LtePhyScanner();
       phy.configure(256_000, 'nbiot');
-      const dets = phy.processIq(iq, iq.length >>> 1, 801_402_500, Date.now());
+      const dets = phy.processIq(iq, iq.length >>> 1, 800_000_000, Date.now());
       const packets: DecodedPacket[] = [];
       for (const d of dets) {
         packets.push(...lteTracker.ingestDetection(d));

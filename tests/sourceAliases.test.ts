@@ -21,15 +21,15 @@ describe('Source Aliases Store', () => {
     list = upsertSourceAlias(list, {
       sourceKey: 'ric 1234567',
       protocol: 'pocsag',
-      alias: 'Rare Bird Alert UK',
-      notes: '153.350 MHz birding feed',
+      alias: 'Weather Alert Feed',
+      notes: '153.000 MHz alert feed',
       color: 'emerald',
     });
 
     expect(list).toHaveLength(2);
     const lookup = buildSourceAliasLookup(list);
 
-    expect(lookup.resolve('RIC 1234567', 'pocsag')?.alias).toBe('Rare Bird Alert UK');
+    expect(lookup.resolve('RIC 1234567', 'pocsag')?.alias).toBe('Weather Alert Feed');
     expect(lookup.resolve('  ric 1234567 ', 'flex')?.alias).toBe('Generic Pager');
     expect(lookup.resolve('UNKNOWN', 'pocsag')).toBeNull();
   });
@@ -64,8 +64,8 @@ describe('Source Aliases Store', () => {
       upsertSourceAlias([], {
         sourceKey: 'RIC 0421500',
         protocol: 'pocsag',
-        alias: 'Rare Bird Alert',
-        notes: 'UK bird sightings',
+        alias: 'Weather Alert Feed',
+        notes: 'Regional weather alerts',
         color: 'emerald',
       }),
       {
@@ -85,7 +85,7 @@ describe('Source Aliases Store', () => {
     // Simple hand-written key/value map import
     const simpleMap = parseSourceAliasesImport(
       JSON.stringify({
-        'RIC 0421500': 'RBA Birding Feed',
+        'RIC 0421500': 'Weather Feed',
         'RIC 0999111': 'Local Fire Station',
       }),
     );

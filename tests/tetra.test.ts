@@ -61,7 +61,7 @@ describe('TETRA (ETSI EN 300 392-2) FEC, Interleaver & Scrambler', () => {
 
   it('computes TETRA carrier frequencies and looks up MCC/MNC metadata', () => {
     expect(computeTetraCarrierFreqHz(4, 1626, 0)).toBe(440_650_000);
-    expect(computeTetraCarrierFreqHz(3, 3696, 3)).toBe(392_412_500);
+    expect(computeTetraCarrierFreqHz(3, 3600, 0)).toBe(390_000_000);
     expect(lookupTetraCountry(234)).toBe('United Kingdom');
     expect(lookupTetraNetworkHint(234, 78)).toContain('Airwave');
   });
@@ -73,40 +73,40 @@ describe('TETRA End-to-End pi/4-DQPSK PHY + BSCH/SYSINFO Dissector', () => {
       buildTetraSyncSlotBits({
         mcc: 234,
         mnc: 78,
-        colorCode: 12,
+        colorCode: 7,
         timeslot: 1,
         frameNum: 8,
         multiframeNum: 37,
         freqBand: 3,
-        mainCarrier: 3696,
-        offsetIdx: 3,
-        locationArea: 1382,
+        mainCarrier: 3600,
+        offsetIdx: 0,
+        locationArea: 420,
         airEncryption: true,
       }),
       buildTetraSyncSlotBits({
         mcc: 234,
         mnc: 78,
-        colorCode: 12,
+        colorCode: 7,
         timeslot: 2,
         frameNum: 8,
         multiframeNum: 37,
         freqBand: 3,
-        mainCarrier: 3696,
-        offsetIdx: 3,
-        locationArea: 1382,
+        mainCarrier: 3600,
+        offsetIdx: 0,
+        locationArea: 420,
         airEncryption: true,
       }),
       buildTetraSyncSlotBits({
         mcc: 234,
         mnc: 78,
-        colorCode: 12,
+        colorCode: 7,
         timeslot: 3,
         frameNum: 8,
         multiframeNum: 37,
         freqBand: 3,
-        mainCarrier: 3696,
-        offsetIdx: 3,
-        locationArea: 1382,
+        mainCarrier: 3600,
+        offsetIdx: 0,
+        locationArea: 420,
         airEncryption: true,
       }),
     ];
@@ -120,7 +120,7 @@ describe('TETRA End-to-End pi/4-DQPSK PHY + BSCH/SYSINFO Dissector', () => {
 
     const phy = new TetraPhyScanner(mod.sampleRateHz);
     const tracker = new TetraSessionTracker();
-    const bursts = phy.processBasebandIq(mod.iq, mod.iq.length >>> 1, 420_337_500);
+    const bursts = phy.processBasebandIq(mod.iq, mod.iq.length >>> 1, 425_000_000);
     expect(bursts.length).toBeGreaterThanOrEqual(2);
 
     const packets = bursts.flatMap((b) => tracker.processBurst(b));
@@ -129,15 +129,15 @@ describe('TETRA End-to-End pi/4-DQPSK PHY + BSCH/SYSINFO Dissector', () => {
     expect(st.locked).toBe(true);
     expect(st.mcc).toBe(234);
     expect(st.mnc).toBe(78);
-    expect(st.colorCode).toBe(12);
-    expect(st.locationArea).toBe(1382);
-    expect(st.mainCarrierFreqHz).toBe(392_412_500);
+    expect(st.colorCode).toBe(7);
+    expect(st.locationArea).toBe(420);
+    expect(st.mainCarrierFreqHz).toBe(390_000_000);
     expect(st.airEncryption).toBe(true);
     expect(st.bschDecoded).toBeGreaterThanOrEqual(2);
     expect(st.sysinfoDecoded).toBeGreaterThanOrEqual(2);
     expect(packets.length).toBeGreaterThanOrEqual(1);
     expect(packets[0].protocol).toBe('tetra');
-    expect(packets[0].summary).toContain('LA 1382');
+    expect(packets[0].summary).toContain('LA 420');
   });
 
   it('confirms TETRA Base Station via Signal Detective live probe', () => {

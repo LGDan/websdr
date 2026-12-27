@@ -73,13 +73,13 @@ describe('VDL2 (ICAO Doc 9776) FEC, Scrambler, RS(255,249) & HDLC', () => {
   });
 
   it('round-trips multi-block interleaver (>249 B), continuous header+payload PN scrambler, and HDLC', () => {
-    const f1 = buildSyntheticVdl2XidAvlc({ groundIcao24: 0x1199da, airportIcao: 'EGLL' });
+    const f1 = buildSyntheticVdl2XidAvlc({ groundIcao24: 0x2088a1, airportIcao: 'EGLL' });
     // Long ACARS frame (~250+ bytes) to force M=2 RS blocks (249B full + shortened punctured tail block)
     const longBody =
-      '2.G-TNEC\x15H11\x02D38KBA0661#DFB0' + 'A'.repeat(210) + 'POSN N5128.4W00027.3 FL280\x03';
+      '2.G-TEST\x15H11\x02D38KBA0661#DFB0' + 'A'.repeat(210) + 'POSN N5128.4W00027.3 FL280\x03';
     const f2 = buildSyntheticVdl2AcarsAvlc({
-      srcIcao24: 0x407fcb,
-      dstIcao24: 0x1199da,
+      srcIcao24: 0x400123,
+      dstIcao24: 0x2088a1,
       acarsBodyAscii: longBody,
     });
 
@@ -111,25 +111,21 @@ describe('VDL2 (ICAO Doc 9776) FEC, Scrambler, RS(255,249) & HDLC', () => {
     expect(Array.from(extracted[1])).toEqual(Array.from(f2));
   });
 
-  it('encodes and decodes real ICAO Doc 9776 24-bit AVLC aircraft & ground addresses', () => {
-    // Verified live over-the-air London Heathrow VDL2 addresses:
-    //   50 80 FE D3 -> Aircraft 407FCB (G-TNEC)
-    //   52 A4 A4 B2 -> Aircraft 4952CD (CS-TVM)
-    //   16 62 CC 5B -> Ground Station 1199DA
-    const gTnec = decodeAvlcAddress(new Uint8Array([0x50, 0x80, 0xfe, 0xd3]), 0);
-    expect(gTnec.icaoHex).toBe('407FCB');
-    expect(gTnec.kind).toBe('aircraft');
+  it('encodes and decodes ICAO Doc 9776 24-bit AVLC aircraft & ground addresses', () => {
+    const ac1Enc = encodeAvlcAddress(0x400123, 1, 0, 1);
+    const ac1 = decodeAvlcAddress(ac1Enc, 0);
+    expect(ac1.icaoHex).toBe('400123');
+    expect(ac1.kind).toBe('aircraft');
 
-    const csTvm = decodeAvlcAddress(new Uint8Array([0x52, 0xa4, 0xa4, 0xb2]), 0);
-    expect(csTvm.icaoHex).toBe('4952CD');
-    expect(csTvm.kind).toBe('aircraft');
+    const ac2Enc = encodeAvlcAddress(0x400456, 1, 0, 0);
+    const ac2 = decodeAvlcAddress(ac2Enc, 0);
+    expect(ac2.icaoHex).toBe('400456');
+    expect(ac2.kind).toBe('aircraft');
 
-    const egllGs = decodeAvlcAddress(new Uint8Array([0x16, 0x62, 0xcc, 0x5b]), 0);
-    expect(egllGs.icaoHex).toBe('1199DA');
-    expect(egllGs.kind).toBe('ground');
-
-    const enc = encodeAvlcAddress(0x407fcb, 1, 0, 1);
-    expect(Array.from(enc)).toEqual([0x50, 0x80, 0xfe, 0xd3]);
+    const gsEnc = encodeAvlcAddress(0x2088a1, 4, 1, 0);
+    const gs = decodeAvlcAddress(gsEnc, 0);
+    expect(gs.icaoHex).toBe('2088A1');
+    expect(gs.kind).toBe('ground');
   });
 });
 

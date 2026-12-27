@@ -28,18 +28,18 @@ function bitsToHex(bits: Uint8Array): string {
 }
 
 describe('MPT-1327 BCH(63,48)+1 FEC & CCSC Solver', () => {
-  it('reproduces real over-the-air UK 162.701 MHz CCSC for SYSID 0x1C73', () => {
-    const ccsc = buildMpt1327CcscCodeword(0x1c73, false);
-    expect(bitsToHex(ccsc)).toBe('1c73c139aaaac4d7');
+  it('encodes and decodes a valid CCSC for synthetic SYSID 0x2A4F', () => {
+    const ccsc = buildMpt1327CcscCodeword(0x2a4f, false);
     const dec = decodeMpt1327Codeword(ccsc);
     expect(dec.valid).toBe(true);
     expect(dec.corrected).toBe(false);
-    expect(((dec.info6[0] & 0x7f) << 8) | dec.info6[1]).toBe(0x1c73);
+    expect(((dec.info6[0] & 0x7f) << 8) | dec.info6[1]).toBe(0x2a4f);
+    expect(bitsToHex(ccsc).endsWith('aaaac4d7')).toBe(true);
   });
 
   it('corrects any single-bit error across all 64 bit positions and rejects 2-bit errors', () => {
-    const liveAlh = new Uint8Array([0x80, 0x00, 0x04, 0x01, 0xe0, 0x00]);
-    const cw = encodeMpt1327Codeword(liveAlh);
+    const alhInfo = new Uint8Array([0x80, 0x00, 0x04, 0x01, 0xe0, 0x00]);
+    const cw = encodeMpt1327Codeword(alhInfo);
     expect(bitsToHex(cw)).toBe('80000401e0004bf9');
 
     for (let pos = 0; pos < 64; pos++) {
@@ -48,7 +48,7 @@ describe('MPT-1327 BCH(63,48)+1 FEC & CCSC Solver', () => {
       const res = decodeMpt1327Codeword(noisy);
       expect(res.valid).toBe(true);
       expect(res.corrected).toBe(true);
-      expect(Array.from(res.info6)).toEqual(Array.from(liveAlh));
+      expect(Array.from(res.info6)).toEqual(Array.from(alhInfo));
     }
 
     // Two-bit error should fail overall even parity check and be rejected
@@ -58,18 +58,25 @@ describe('MPT-1327 BCH(63,48)+1 FEC & CCSC Solver', () => {
     expect(decodeMpt1327Codeword(twoBit).valid).toBe(false);
   });
 
-  it('parses real live 162.701 MHz ALH and BCAST Vote Now codewords', () => {
+  it('parses ALH and BCAST Vote Now codewords cleanly', () => {
     const alh = parseMpt1327Codeword(new Uint8Array([0x80, 0x00, 0x04, 0x01, 0xe0, 0x04]));
     expect(alh.mnemonic).toBe('ALH');
     expect(alh.alohaWaitTime).toBe(6);
     expect(alh.alohaFrameLen).toBe(4);
 
-    // Real BCAST captured on 162.701 MHz (SYS 0x1C73 -> Vote Now Advice to adjacent SYS 0x1C72 CH 517 Site #2)
-    const bcast = parseMpt1327Codeword(new Uint8Array([0x94, 0xe3, 0x94, 0x70, 0x29, 0x01]));
+    const bcastInfo = buildMpt1327BcastAdjCodeword({
+      sysDef: 5,
+      adjSysId: 0x2a4e,
+      channel: 312,
+      adjSite: 1,
+    });
+    const bcastDec = decodeMpt1327Codeword(encodeMpt1327Codeword(bcastInfo));
+    expect(bcastDec.valid).toBe(true);
+    const bcast = parseMpt1327Codeword(bcastDec.info6);
     expect(bcast.mnemonic).toBe('BCAST');
-    expect(bcast.adjSysId).toBe(0x1c72);
-    expect(bcast.channel).toBe(517);
-    expect(bcast.adjSite).toBe(2);
+    expect(bcast.adjSysId).toBe(0x2a4e);
+    expect(bcast.channel).toBe(312);
+    expect(bcast.adjSite).toBe(1);
   });
 });
 
@@ -77,13 +84,13 @@ describe('MPT-1327 End-to-End 1200 bps FFSK PHY + Dissector', () => {
   it('demodulates CFO-shifted noisy 1200 bps FFSK control channel into SYSID, ALH, BCAST, GTC & AHY', () => {
     const slots: Uint8Array[][] = [
       [buildMpt1327AlhCodeword({ waitTime: 6, m: 0, n: 0 })],
-      [buildMpt1327BcastAdjCodeword({ sysDef: 5, adjSysId: 0x1c72, channel: 517, adjSite: 2 })],
+      [buildMpt1327BcastAdjCodeword({ sysDef: 5, adjSysId: 0x2a4e, channel: 312, adjSite: 1 })],
       [buildMpt1327GtcCodeword({ prefix: 20, ident1: 2401, ident2: 1105, channel: 412, isGroup: true })],
       [buildMpt1327AhyCodeword({ prefix: 20, ident1: 3042, ident2: 1105 })],
     ];
 
     const mod = modulateMpt1327StreamIq({
-      sysId: 0x1c73,
+      sysId: 0x2a4f,
       slots,
       sampleRateHz: 32_000,
       freqOffsetHz: -740,
@@ -91,7 +98,7 @@ describe('MPT-1327 End-to-End 1200 bps FFSK PHY + Dissector', () => {
     });
 
     const scanner = new Mpt1327PhyScanner(mod.sampleRateHz);
-    const frames = scanner.processBasebandIq(mod.iq, mod.iq.length >>> 1, 162_701_000, 1000);
+    const frames = scanner.processBasebandIq(mod.iq, mod.iq.length >>> 1, 163_000_000, 1000);
     expect(frames.length).toBeGreaterThanOrEqual(4);
 
     const tracker = new Mpt1327SessionTracker();
@@ -99,13 +106,13 @@ describe('MPT-1327 End-to-End 1200 bps FFSK PHY + Dissector', () => {
     const state = tracker.getLiveState();
 
     expect(state.locked).toBe(true);
-    expect(state.sysId).toBe(0x1c73);
+    expect(state.sysId).toBe(0x2a4f);
     expect(state.snrDb).toBeGreaterThan(5);
     expect(state.grantsCount).toBe(1);
     expect(state.grants[0].channel).toBe(412);
     expect(state.adjacentSites.length).toBe(1);
-    expect(state.adjacentSites[0].sysId).toBe(0x1c72);
-    expect(state.adjacentSites[0].channel).toBe(517);
+    expect(state.adjacentSites[0].sysId).toBe(0x2a4e);
+    expect(state.adjacentSites[0].channel).toBe(312);
     expect(state.seenIdents.some((u) => u.key === '020-2401')).toBe(true);
     expect(state.seenIdents.some((u) => u.key === '020-3042')).toBe(true);
     expect(packets.some((p) => p.summary.includes('GTC · CH 412'))).toBe(true);

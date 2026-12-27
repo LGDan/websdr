@@ -14,8 +14,8 @@ interface TetraPanelProps {
 }
 
 const TETRA_BAND_PRESETS = [
-  { label: '392.4 Emg', freqHz: 392_412_500 },
-  { label: '420.3 Com', freqHz: 420_337_500 },
+  { label: '390.0 Emg', freqHz: 390_000_000 },
+  { label: '420.0 Com', freqHz: 420_000_000 },
   { label: '440.6 UHF', freqHz: 440_650_000 },
 ] as const;
 

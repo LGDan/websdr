@@ -219,7 +219,7 @@ export function parseMpt1327Codeword(info6: Uint8Array): Mpt1327ParsedCodeword {
 
   // CAT 4: ALH (Aloha) & BCAST (System Broadcasts — sub=3 with SYSDEF in b1..5, SYS in b6..20!)
   if (cat === 4) {
-    // Check BCAST (verified live on UK 162.701 MHz: b21..26 = 100 011 -> SYSDEF(5) + SYS(15) + CHAN(10) + ADJSITE(4))
+    // Check BCAST (b21..26 = 100 011 -> SYSDEF(5) + SYS(15) + CHAN(10) + ADJSITE(4))
     if (sub === 3 && (pfix !== 0 || ident1 !== 0)) {
       const sysDef = readBits(info6, 1, 5);
       const adjSysId = readBits(info6, 6, 15);

@@ -3,10 +3,13 @@ import { REGION_PROFILES, getRegionProfile } from '../src/data/regionProfiles';
 import {
   buildLteMib24Bits,
   buildNbIotMib34Bits,
+  buildNbIotSib1Bits,
   decodeLtePbchFrame,
   decodeNbIotNpbch,
+  decodeNbIotSib1,
   encodeLtePbch,
   encodeNbIotNpbch,
+  encodeNbIotSib1,
   freqHzToLteEarfcn,
   LteSessionTracker,
 } from '../src/decoders/lte/lteDissector';
@@ -95,7 +98,7 @@ describe('4G LTE & NB-IoT Cell Tower Decoder', () => {
       expectedLabel: string;
     }> = [
       {
-        ncellId: 102,
+        ncellId: 284,
         ports: 2,
         sfnMsb4: 6,
         hyperSfnLsb2: 2,
@@ -107,7 +110,7 @@ describe('4G LTE & NB-IoT Cell Tower Decoder', () => {
         expectedLabel: 'Guard-band (+2.5 kHz)',
       },
       {
-        ncellId: 284,
+        ncellId: 155,
         ports: 1,
         sfnMsb4: 11,
         hyperSfnLsb2: 3,
@@ -201,10 +204,59 @@ describe('4G LTE & NB-IoT Cell Tower Decoder', () => {
     expect(packets[0].summary).toContain('10 MHz');
   });
 
-  it('decodes end-to-end 4G NB-IoT Guard-Band OFDM RF IQ (NPSS + NSSS + NRS + MIB-NB at 256 kHz)', () => {
+  it('round-trips NB-IoT SIB1-NB ASN.1 uPER + TBCC Viterbi + CRC24A', () => {
+    const mib34 = buildNbIotMib34Bits({
+      sfnMsb4: 6,
+      hyperSfnLsb2: 2,
+      schedulingInfoSIB1: 5,
+      systemInfoValueTag: 17,
+      operationMode: 'guardband',
+      rasterOffsetKhz: 2.5,
+    });
+    const npbch1600 = encodeNbIotNpbch(mib34, 284, 2);
+    const subblocks = Array.from({ length: 8 }, (_, sb) => {
+      const a = new Int8Array(200);
+      for (let i = 0; i < 200; i++) a[i] = npbch1600[sb * 200 + i] ? 80 : -80;
+      return a;
+    });
+    const mib = decodeNbIotNpbch(subblocks, 284)!;
+    expect(mib).not.toBeNull();
+
+    const payload = buildNbIotSib1Bits({
+      tbsBits: 328,
+      mcc: 262,
+      mnc: 1,
+      tac: 12345,
+      cellIdentity: 31_604_737, // eNB 123456, Sector 1
+      qRxLevMinDbm: -138,
+      qQualMinDb: -26,
+      freqBandIndicator: 20,
+    });
+    const repBits = encodeNbIotSib1(payload, 284, 384, 8 * 304);
+    const sf4Frames = Array.from({ length: 8 }, (_, k) => {
+      const a = new Int8Array(304);
+      for (let i = 0; i < 304; i++) a[i] = repBits[k * 304 + i] ? 70 : -70;
+      return a;
+    });
+    const sf4Offsets = new Int16Array([0, 2, 4, 6, 8, 10, 12, 14]);
+
+    const sib1 = decodeNbIotSib1(sf4Frames, sf4Offsets, 284, mib);
+    expect(sib1).not.toBeNull();
+    expect(sib1!.mcc).toBe(262);
+    expect(sib1!.mnc).toBe(1);
+    expect(sib1!.operator).toBe('Telekom DE');
+    expect(sib1!.tac).toBe(12345);
+    expect(sib1!.cellIdentity).toBe(31_604_737);
+    expect(sib1!.enbId).toBe(123456);
+    expect(sib1!.sectorId).toBe(1);
+    expect(sib1!.freqBandIndicator).toBe(20);
+    expect(sib1!.qRxLevMinDbm).toBe(-138);
+  });
+
+  it('decodes end-to-end 4G NB-IoT Guard-Band OFDM RF IQ (NPSS + NSSS + NRS + MIB-NB + SIB1-NB at 256 kHz)', () => {
     const iq = modulateSyntheticNbIotIq({
       sampleRateHz: 256_000,
-      ncellId: 102,
+      ncellId: 284,
       txPorts: 2,
       sfnMsb4: 6,
       hyperSfnLsb2: 2,
@@ -212,7 +264,12 @@ describe('4G LTE & NB-IoT Cell Tower Decoder', () => {
       systemInfoValueTag: 17,
       operationMode: 'guardband',
       rasterOffsetKhz: 2.5,
-      cfoHz: 595,
+      mcc: 262,
+      mnc: 1,
+      tac: 12345,
+      cellIdentity: 31_604_737, // eNB 123456, Sector 1
+      freqBandIndicator: 20,
+      cfoHz: 420,
       snrDb: 16,
     });
 
@@ -220,18 +277,19 @@ describe('4G LTE & NB-IoT Cell Tower Decoder', () => {
     phy.configure(256_000, 'nbiot');
     const tracker = new LteSessionTracker();
 
-    const dets = phy.processIq(iq, iq.length >>> 1, 801_402_500, 1_700_000_000_000);
+    const dets = phy.processIq(iq, iq.length >>> 1, 800_000_000, 1_700_000_000_000);
     expect(dets.length).toBe(1);
     expect(dets[0].mode).toBe('nbiot');
-    expect(dets[0].pci).toBe(102);
+    expect(dets[0].pci).toBe(284);
     expect(dets[0].npbchSubblocks).toBeTruthy();
+    expect(dets[0].nbSf4Frames).toBeTruthy();
 
     const packets = tracker.ingestDetection(dets[0]);
     const st = tracker.getState();
     expect(st.locked).toBe(true);
     expect(st.mode).toBe('nbiot');
     expect(st.band).toBe(20);
-    expect(st.pci).toBe(102);
+    expect(st.pci).toBe(284);
     expect(st.txPorts).toBe(2);
     expect(st.sfn).toBe(384);
     expect(st.nbHyperSfnLsb).toBe(2);
@@ -240,10 +298,17 @@ describe('4G LTE & NB-IoT Cell Tower Decoder', () => {
     expect(st.nbAccessBarring).toBe(false);
     expect(st.nbOperationMode).toBe('Guard-band (+2.5 kHz)');
     expect(st.mibCount).toBe(1);
+    expect(st.sib1Count).toBe(1);
+    expect(st.mcc).toBe(262);
+    expect(st.mnc).toBe(1);
+    expect(st.operator).toBe('Telekom DE');
+    expect(st.tac).toBe(12345);
+    expect(st.enbId).toBe(123456);
+    expect(st.sectorId).toBe(1);
     expect(packets.length).toBe(1);
-    expect(packets[0].summary).toContain('NB-IoT');
-    expect(packets[0].summary).toContain('NCellID 102');
-    expect(packets[0].summary).toContain('Guard-band (+2.5 kHz)');
+    expect(packets[0].summary).toContain('Telekom DE');
+    expect(packets[0].summary).toContain('eNB 123456');
+    expect(packets[0].summary).toContain('TAC 12345');
   });
 
   it('scopes UK cellular presets strictly to the UK region profile', () => {

@@ -26,13 +26,13 @@ export const EXTRACTOR_CATEGORIES: readonly ExtractorCategoryMeta[] = [
     id: 'coordinate',
     label: 'Coordinates',
     shortLabel: 'Coord',
-    description: 'Decimal lat/lon, DMS, APRS, ACARS (5128N00027W), and pager (c53.2217,-3.0514)',
+    description: 'Decimal lat/lon, DMS, APRS, ACARS (5128N00027W), and pager (c51.5014,-0.1419)',
   },
   {
     id: 'postal',
     label: 'Postcodes / ZIPs',
     shortLabel: 'Postal',
-    description: 'UK postcodes (SW1A 1AA, CH5 4UZ) and US ZIP / ZIP+4 codes (CA 90210, 10001-2345)',
+    description: 'UK postcodes (SW1A 1AA, OX1 2JD) and US ZIP / ZIP+4 codes (CA 90210, 10001-2345)',
   },
 ];
 
@@ -315,7 +315,7 @@ export const BUILTIN_EXTRACTOR_RULES: readonly PacketExtractorRule[] = [
     id: 'coord-decimal-signed',
     name: 'Signed Decimal Lat/Lon',
     category: 'coordinate',
-    description: 'Matches signed decimal pairs like 51.4700, -0.4543 or pager c53.2217,-3.0514',
+    description: 'Matches signed decimal pairs like 51.4700, -0.4543 or pager c51.5014,-0.1419',
     pattern: String.raw`(?<![A-Za-z0-9.])(?:[cC](?=[+-]?\d))?([+-]?\d{1,2}\.\d{2,6})\s*,\s*([+-]?\d{1,3}\.\d{2,6})(?![A-Za-z0-9]|\.\d)`,
     flags: 'g',
     defaultEnabled: true,
@@ -360,7 +360,7 @@ export const BUILTIN_EXTRACTOR_RULES: readonly PacketExtractorRule[] = [
     id: 'postal-uk',
     name: 'UK Postcode',
     category: 'postal',
-    description: 'Matches Royal Mail UK postcodes (e.g. SW1A 1AA, CH5 4UZ, M1 1AE, GIR 0AA)',
+    description: 'Matches Royal Mail UK postcodes (e.g. SW1A 1AA, OX1 2JD, M1 1AE, GIR 0AA)',
     pattern: String.raw`\b(GIR\s?0AA|[A-PR-UWYZ](?:\d{1,2}|[A-HK-Y]\d{1,2}|\d[A-HJKPS-UW]|[A-HK-Y]\d[ABEHMNPRV-Y])\s?\d[ABD-HJLNP-UW-Z]{2})\b`,
     flags: 'gi',
     defaultEnabled: true,

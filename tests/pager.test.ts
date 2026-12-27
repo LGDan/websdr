@@ -54,14 +54,14 @@ describe('BCH(31,21) + Overall Parity FEC (POCSAG & FLEX)', () => {
     expect(flexTwoErr.word & 0x1fffff).toBe(0x0abcde);
   });
 
-  it('decodes live-captured 153.024 MHz Motorola FLEX FIWs (Cycle 4, Frames 57-59)', () => {
-    // Exact 32-bit MSB-shifted FIWs captured off-air on 153.024 MHz
-    const liveFiws = [
+  it('decodes Motorola FLEX FIWs (Cycle 4, Frames 57-59)', () => {
+    // 32-bit MSB-shifted FLEX FIW vectors (Cycle 4, Frames 57-59)
+    const fiwVectors = [
       { wordMsb: 0x029c7abd, expectedCycle: 4, expectedFrame: 57 },
       { wordMsb: 0xf25c7c5a, expectedCycle: 4, expectedFrame: 58 },
       { wordMsb: 0x72dc7c8b, expectedCycle: 4, expectedFrame: 59 },
     ];
-    for (const sample of liveFiws) {
+    for (const sample of fiwVectors) {
       const fiw = decodeFlexFiw(sample.wordMsb);
       expect(fiw.valid).toBe(true);
       expect(fiw.bchErrors).toBe(0);

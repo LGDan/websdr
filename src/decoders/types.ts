@@ -818,6 +818,10 @@ export interface LteRawDetection {
   pbchSoftBits: Int8Array | null;
   /** NB-IoT 80 ms combined NPBCH sub-blocks (each 200 soft bits, >= 8 blocks for 640 ms TTI). */
   npbchSubblocks?: Int8Array[] | null;
+  /** NB-IoT Subframe 4 equalized soft-bit frames (304 bits for 2T or 320 bits for 1T) for SIB1-NB decoding. */
+  nbSf4Frames?: Int8Array[] | null;
+  /** Frame offsets relative to `npbchSubblocks[0]` (where offset 0 is the first `nf mod 8 == 0` frame). */
+  nbSf4FrameOffsets?: Int16Array | null;
 }
 
 export interface LteCellInfo {
@@ -833,6 +837,13 @@ export interface LteCellInfo {
   txPorts: number | null;
   sfn: number | null;
   nbOperationMode?: string | null;
+  mcc?: number | null;
+  mnc?: number | null;
+  operator?: string | null;
+  tac?: number | null;
+  cellIdentity?: number | null;
+  enbId?: number | null;
+  sectorId?: number | null;
   snrDb: number;
   cfoHz: number;
   ppmError: number | null;
@@ -865,8 +876,18 @@ export interface LteLiveState {
   nbSiValueTag: number | null;
   nbHyperSfnLsb: number | null;
   nbAccessBarring: boolean | null;
+  mcc: number | null;
+  mnc: number | null;
+  operator: string | null;
+  country: string | null;
+  tac: number | null;
+  cellIdentity: number | null;
+  enbId: number | null;
+  sectorId: number | null;
+  qRxLevMinDbm: number | null;
   syncCount: number;
   mibCount: number;
+  sib1Count: number;
   seenCells: LteCellInfo[];
 }
 

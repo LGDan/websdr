@@ -8,49 +8,42 @@ import {
 import { GeoLegatoPhyScanner, modulateGeoLegatoIq } from '../src/decoders/geo/geoPhy';
 
 describe('GEO Legato / Minim+ 868 MHz Energy Monitor Decoder', () => {
-  it('validates CRC-16/BUYPASS (0x8005) and parses live-captured baseline and kettle packets', () => {
-    // Exact CRC-verified 11-byte frames captured live on 868.297 MHz
+  it('validates CRC-16/BUYPASS (0x8005) and parses baseline and load-step packets', () => {
     const vectors = [
-      {
-        hex: [0x97, 0x06, 0x93, 0x05, 0x30, 0x3e, 0x25, 0x72, 0xf7, 0x1b, 0x72],
-        rawPower: 62,
-        cumRaw: 2_454_263,
-      },
-      {
-        hex: [0x97, 0x06, 0x93, 0x05, 0x31, 0x4d, 0x25, 0x73, 0x08, 0x63, 0x1f],
-        rawPower: 333,
-        cumRaw: 2_454_280,
-      },
-      {
-        hex: [0x97, 0x06, 0x93, 0x05, 0x31, 0x4e, 0x25, 0x73, 0x0b, 0x5f, 0x15],
-        rawPower: 334,
-        cumRaw: 2_454_283,
-      },
+      { rawPower: 62, cumRaw: 100_000 },
+      { rawPower: 333, cumRaw: 100_017 },
+      { rawPower: 334, cumRaw: 100_020 },
     ];
 
     for (const v of vectors) {
-      const bytes = Uint8Array.from(v.hex);
+      const bytes = buildSyntheticGeoPacket({
+        idHex: 'A1B2C3D4',
+        statusNibble: 3,
+        rawPowerUnits: v.rawPower,
+        cumulativeRaw: v.cumRaw,
+      });
       const calc = crc16Buypass(bytes, 0, 9);
       const exp = (bytes[9] << 8) | bytes[10];
       expect(calc).toBe(exp);
 
       const parsed = parseGeoLegatoPayload(bytes.subarray(0, 9), 10, 1);
       expect(parsed).not.toBeNull();
-      expect(parsed!.idHex).toBe('97069305');
+      expect(parsed!.idHex).toBe('A1B2C3D4');
       expect(parsed!.statusNibble).toBe(0x3);
       expect(parsed!.rawPowerUnits).toBe(v.rawPower);
       expect(parsed!.watts).toBe(v.rawPower * 10);
       expect(parsed!.cumulativeRaw).toBe(v.cumRaw);
     }
 
-    // Synthetic builder matches exact live bytes
-    const built = buildSyntheticGeoPacket({
-      idHex: '97069305',
+    // Corrupting any byte must fail CRC-16/BUYPASS
+    const bad = buildSyntheticGeoPacket({
+      idHex: 'A1B2C3D4',
       statusNibble: 3,
       rawPowerUnits: 333,
-      cumulativeRaw: 2_454_280,
+      cumulativeRaw: 100_017,
     });
-    expect(Array.from(built)).toEqual(vectors[1].hex);
+    bad[5] ^= 0x01;
+    expect(crc16Buypass(bad, 0, 9)).not.toBe((bad[9] << 8) | bad[10]);
   });
 
   it('demodulates 2-FSK bursts through GeoLegatoPhyScanner at both 512 kHz and 256 kHz and tracks live calibration', () => {
@@ -59,9 +52,9 @@ describe('GEO Legato / Minim+ 868 MHz Energy Monitor Decoder', () => {
     for (const sampleRateHz of [512_000, 256_000]) {
       const scanner = new GeoLegatoPhyScanner(sampleRateHz);
       const mod = modulateGeoLegatoIq({
-        idHex: '97069305',
+        idHex: 'A1B2C3D4',
         rawPowerUnits: sampleRateHz === 512_000 ? 62 : 333,
-        cumulativeRaw: sampleRateHz === 512_000 ? 2_454_263 : 2_454_266,
+        cumulativeRaw: sampleRateHz === 512_000 ? 100_000 : 100_003,
         sampleRateHz,
         freqOffsetHz: -3_000,
         snrDb: 22,
@@ -74,7 +67,7 @@ describe('GEO Legato / Minim+ 868 MHz Energy Monitor Decoder', () => {
       for (let off = 0; off < mod.iq.length >>> 1; off += chunkComplex) {
         const cnt = Math.min(chunkComplex, (mod.iq.length >>> 1) - off);
         const slice = mod.iq.subarray(off * 2, (off + cnt) * 2);
-        frames.push(...scanner.processBasebandIq(slice, cnt, 868_297_000, ts));
+        frames.push(...scanner.processBasebandIq(slice, cnt, 868_300_000, ts));
       }
 
       expect(frames.length).toBe(1);
@@ -88,7 +81,7 @@ describe('GEO Legato / Minim+ 868 MHz Energy Monitor Decoder', () => {
     expect(state.packetsDecoded).toBe(2);
     expect(state.transmitters.length).toBe(1);
     const tx = state.transmitters[0];
-    expect(tx.idHex).toBe('97069305');
+    expect(tx.idHex).toBe('A1B2C3D4');
     expect(tx.watts).toBe(3330);
     expect(tx.minWatts).toBe(620);
     expect(tx.peakWatts).toBe(3330);

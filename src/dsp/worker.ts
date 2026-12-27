@@ -313,6 +313,10 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
           if (d.npbchSubblocks) {
             for (const sb of d.npbchSubblocks) lteTransfers.push(sb.buffer);
           }
+          if (d.nbSf4Frames) {
+            for (const sf of d.nbSf4Frames) lteTransfers.push(sf.buffer);
+          }
+          if (d.nbSf4FrameOffsets) lteTransfers.push(d.nbSf4FrameOffsets.buffer);
         }
         postOutbound(
           {

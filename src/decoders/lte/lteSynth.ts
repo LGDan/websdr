@@ -1,13 +1,18 @@
 import {
   buildLteMib24Bits,
   buildNbIotMib34Bits,
+  buildNbIotSib1Bits,
   encodeLtePbch,
   encodeNbIotNpbch,
+  encodeNbIotSib1,
+  NBIOT_SIB1_REPS_TABLE,
+  NBIOT_SIB1_TBS_TABLE,
   type NbIotOperationMode,
 } from './lteDissector';
 import {
   buildLteSssSequence,
   buildNbIotSf0NrsRef,
+  buildNbIotSfNrsRef,
   buildNbIotSymbolScramPhasors,
   fft128,
   LTE_PSS_FREQ_IM,
@@ -45,6 +50,11 @@ export interface SyntheticNbIotOptions {
   systemInfoValueTag?: number;
   operationMode?: NbIotOperationMode;
   rasterOffsetKhz?: -7.5 | -2.5 | 2.5 | 7.5;
+  mcc?: number;
+  mnc?: number;
+  tac?: number;
+  cellIdentity?: number;
+  freqBandIndicator?: number;
   cfoHz?: number;
   snrDb?: number;
 }
@@ -204,7 +214,7 @@ export function modulateSyntheticLteFrameIq(opts: SyntheticLteOptions = {}): Flo
  */
 export function modulateSyntheticNbIotIq(opts: SyntheticNbIotOptions = {}): Float32Array {
   const targetFs = opts.sampleRateHz ?? 256_000;
-  const ncellId = (opts.ncellId ?? 102) % 504;
+  const ncellId = (opts.ncellId ?? 284) % 504;
   const txPorts = opts.txPorts ?? 2;
   const sfnMsb4 = (opts.sfnMsb4 ?? 6) & 0x0f;
   const schedulingInfoSIB1 = (opts.schedulingInfoSIB1 ?? 5) & 0x0f;
@@ -240,7 +250,39 @@ export function modulateSyntheticNbIotIq(opts: SyntheticNbIotOptions = {}): Floa
   });
   const npbch1600 = encodeNbIotNpbch(mib34, ncellId, txPorts);
   const nrsRef = buildNbIotSf0NrsRef(ncellId);
+  const sf4NrsRef = buildNbIotSfNrsRef(ncellId, 4);
   const phTables = Array.from({ length: 8 }, (_, j) => buildNbIotSymbolScramPhasors(ncellId, j));
+
+  // Build SIB1-NB payload & scheduling parameters
+  const sib1Sched = Math.min(11, schedulingInfoSIB1);
+  const sib1Tbs = NBIOT_SIB1_TBS_TABLE[sib1Sched] as 208 | 328 | 440 | 680;
+  const sib1Reps = NBIOT_SIB1_REPS_TABLE[sib1Sched];
+  const sib1Period = sib1Reps === 4 ? 64 : sib1Reps === 8 ? 32 : 16;
+  const sib1StartMod =
+    sib1Reps === 4 ? (ncellId % 4) * 16 : sib1Reps === 8 ? (ncellId % 2) * 16 : ncellId % 2;
+  const sib1BitsPerSf = txPorts === 2 ? 304 : 320;
+  const sib1Payload = buildNbIotSib1Bits({
+    tbsBits: sib1Tbs,
+    hyperSfnMsb: 0,
+    mcc: opts.mcc ?? 262,
+    mnc: opts.mnc ?? 1,
+    tac: opts.tac ?? 12345,
+    cellIdentity: opts.cellIdentity ?? 31_604_737, // eNB 123456, Sector 1
+    qRxLevMinDbm: -138,
+    qQualMinDb: -26,
+    freqBandIndicator: opts.freqBandIndicator ?? 20,
+  });
+  const sfnBase = sfnMsb4 * 64;
+  const sib1RepCache = new Map<number, Uint8Array>();
+  const getSib1RepBits = (nf0: number): Uint8Array => {
+    let b = sib1RepCache.get(nf0);
+    if (!b) {
+      b = encodeNbIotSib1(sib1Payload, ncellId, nf0, 8 * sib1BitsPerSf);
+      sib1RepCache.set(nf0, b);
+    }
+    return b;
+  };
+  const sf4NrsLs = new Set([5, 6, 12, 13]);
 
   // Optional 2-port channel gains (simulate realistic MIMO with different phases on Port 0 vs Port 1)
   const h0Re = 0.85, h0Im = 0.25;
@@ -334,6 +376,93 @@ export function modulateSyntheticNbIotIq(opts: SyntheticNbIotOptions = {}): Floa
           }
         }
         pos = writeOfdmSym(fRe, fIm, cp, bufI, bufQ, pos);
+      }
+    }
+
+    // 1b. Subframe 4: SIB1-NB NPDSCH + NRS (on active SIB1-NB frames)
+    const nfAbs = (sfnBase + f) & 1023;
+    const modPer = nfAbs % sib1Period;
+    const relFromStart = (modPer - sib1StartMod + sib1Period) % sib1Period;
+    if (relFromStart < 16 && (relFromStart & 1) === 0) {
+      const kSf = relFromStart >> 1; // 0..7
+      const nf0 = (nfAbs - relFromStart + 1024) & 1023;
+      const repBits = getSib1RepBits(nf0);
+      const sfBits = repBits.subarray(kSf * sib1BitsPerSf, (kSf + 1) * sib1BitsPerSf);
+      let symIdx = 0;
+      pos = fStart + 4 * 1920;
+      for (let slot = 0; slot < 2; slot++) {
+        for (let l = 0; l < 7; l++) {
+          const cp = l === 0 ? 10 : 9;
+          const lTot = slot * 7 + l;
+          const fRe = new Float32Array(128);
+          const fIm = new Float32Array(128);
+
+          const isNrsL = sf4NrsLs.has(lTot);
+          const k0Only = ((l === 5 ? 0 : 3) + vs) % 6;
+          const rowSc: number[] = [];
+          for (let sc = 0; sc < 12; sc++) {
+            if (isNrsL) {
+              if (txPorts === 2) {
+                if (sc % 3 === vMod3) continue;
+              } else {
+                if (sc % 6 === k0Only) continue;
+              }
+            }
+            rowSc.push(sc);
+          }
+
+          if (txPorts === 2) {
+            for (let pi = 0; pi < rowSc.length; pi += 2) {
+              const ka = rowSc[pi];
+              const kb = rowSc[pi + 1];
+              const s0r = sfBits[symIdx * 2] ? -invSqrt2 : invSqrt2;
+              const s0i = sfBits[symIdx * 2 + 1] ? -invSqrt2 : invSqrt2;
+              const s1r = sfBits[(symIdx + 1) * 2] ? -invSqrt2 : invSqrt2;
+              const s1i = sfBits[(symIdx + 1) * 2 + 1] ? -invSqrt2 : invSqrt2;
+              const y0r = h0Re * s0r - h0Im * s0i - (h1Re * s1r + h1Im * s1i);
+              const y0i = h0Re * s0i + h0Im * s0r + (h1Re * s1i - h1Im * s1r);
+              const y1r = h0Re * s1r - h0Im * s1i + (h1Re * s0r + h1Im * s0i);
+              const y1i = h0Re * s1i + h0Im * s1r + (h1Im * s0r - h1Re * s0i);
+              fRe[(k0 + ka + 128) & 127] = y0r;
+              fIm[(k0 + ka + 128) & 127] = y0i;
+              fRe[(k0 + kb + 128) & 127] = y1r;
+              fIm[(k0 + kb + 128) & 127] = y1i;
+              symIdx += 2;
+            }
+          } else {
+            for (let pi = 0; pi < rowSc.length; pi++) {
+              const ka = rowSc[pi];
+              const sr = sfBits[symIdx * 2] ? -invSqrt2 : invSqrt2;
+              const si = sfBits[symIdx * 2 + 1] ? -invSqrt2 : invSqrt2;
+              fRe[(k0 + ka + 128) & 127] = h0Re * sr - h0Im * si;
+              fIm[(k0 + ka + 128) & 127] = h0Re * si + h0Im * sr;
+              symIdx++;
+            }
+          }
+
+          if (l === 5 || l === 6) {
+            const ri = slot * 2 + (l === 5 ? 0 : 1);
+            const v0 = l === 5 ? 0 : 3;
+            const v1 = l === 5 ? 3 : 0;
+            const k0a = (v0 + vs) % 6;
+            const k0b = 6 + k0a;
+            const k1a = (v1 + vs) % 6;
+            const k1b = 6 + k1a;
+            const r0r = sf4NrsRef.r0Re[ri], r0i = sf4NrsRef.r0Im[ri];
+            const r1r = sf4NrsRef.r1Re[ri], r1i = sf4NrsRef.r1Im[ri];
+            fRe[(k0 + k0a + 128) & 127] = h0Re * r0r - h0Im * r0i;
+            fIm[(k0 + k0a + 128) & 127] = h0Re * r0i + h0Im * r0r;
+            fRe[(k0 + k0b + 128) & 127] = h0Re * r1r - h0Im * r1i;
+            fIm[(k0 + k0b + 128) & 127] = h0Re * r1i + h0Im * r1r;
+            if (txPorts === 2) {
+              fRe[(k0 + k1a + 128) & 127] = h1Re * r0r - h1Im * r0i;
+              fIm[(k0 + k1a + 128) & 127] = h1Re * r0i + h1Im * r0r;
+              fRe[(k0 + k1b + 128) & 127] = h1Re * r1r - h1Im * r1i;
+              fIm[(k0 + k1b + 128) & 127] = h1Re * r1i + h1Im * r1r;
+            }
+          }
+          pos = writeOfdmSym(fRe, fIm, cp, bufI, bufQ, pos);
+        }
       }
     }
 

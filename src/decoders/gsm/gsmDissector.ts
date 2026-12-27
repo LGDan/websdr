@@ -141,10 +141,25 @@ const GSM_OPERATORS: Record<string, string> = {
   '260-03': 'Orange PL',
   '240-01': 'Telia SE',
   '240-07': 'Tele2 SE',
+  // Switzerland (228) & Norway (242)
+  '228-01': 'Swisscom CH',
+  '228-02': 'Sunrise CH',
+  '228-03': 'Salt CH',
+  '242-01': 'Telenor NO',
+  '242-02': 'Telia NO',
+  '242-14': 'Ice NO',
   // North America (310/311/302)
   '310-260': 'T-Mobile US',
   '310-410': 'AT&T US',
+  '311-480': 'Verizon US',
+  '302-220': 'Telus CA',
+  '302-610': 'Bell CA',
   '302-720': 'Rogers CA',
+  // Japan (440)
+  '440-10': 'NTT Docomo JP',
+  '440-20': 'SoftBank JP',
+  '440-50': 'KDDI au JP',
+  '440-51': 'KDDI au JP',
   // Australia (505)
   '505-01': 'Telstra AU',
   '505-02': 'Optus AU',
@@ -171,6 +186,8 @@ const MCC_COUNTRIES: Record<number, string> = {
   302: 'Canada',
   310: 'United States',
   311: 'United States',
+  440: 'Japan',
+  441: 'Japan',
   505: 'Australia',
   530: 'New Zealand',
 };

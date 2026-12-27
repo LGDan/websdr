@@ -205,7 +205,7 @@ describe('VHF ACARS 2400 bps AM-MSK PHY & ARINC 618/620 Dissector', () => {
   });
 
   it('parses human-readable Heathrow SQ squitters, SA media advisories, and OOOI events', () => {
-    // Real over-the-air Heathrow Ground Station Squitter captured by user!
+    // Standard ARINC 620 Ground Station Squitter format (EGLL)
     const sqBytes = enc.encode('2.......\x15SQA\x0202XALHREGLL15128N00027WB136975/ARINC\x03');
     const sqPkt = dissectAcarsFrame({
       timestampMs: 1_700_000_000_000,
