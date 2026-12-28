@@ -35,6 +35,7 @@ export interface SpectrumWaterfallProps {
   monitorChannels: readonly MonitorChannel[];
   monitorConfig: MonitorConfig;
   activeMonitorId: string | null;
+  activeMonitorIds?: readonly string[];
   pinMode: boolean;
   labels?: readonly FrequencyLabel[];
   highlightedLabelId?: string | null;
@@ -103,6 +104,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
   monitorChannels,
   monitorConfig,
   activeMonitorId,
+  activeMonitorIds,
   pinMode,
   labels = [],
   highlightedLabelId = null,
@@ -311,6 +313,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     monitorChannels,
     monitorConfig,
     activeMonitorId,
+    activeMonitorIds,
     labels,
     highlightedLabelId,
   });
@@ -325,6 +328,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
     monitorChannels,
     monitorConfig,
     activeMonitorId,
+    activeMonitorIds,
     labels,
     highlightedLabelId,
   };
@@ -399,6 +403,7 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
         monitorChannels: monChannels,
         monitorConfig: monCfg,
         activeMonitorId: activeMonId,
+        activeMonitorIds: activeMonIds,
         labels: freqLabels,
         highlightedLabelId: highlightedLblId,
       } = s;
@@ -749,28 +754,39 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             if (chX < -10 || chX > w + 10) continue;
 
             const isDmrGrant = ch.id.startsWith('dmr-grant-');
-            const isActive = ch.id === activeMonId;
+            const isPrimaryActive = ch.id === activeMonId;
+            const isFollowed =
+              isPrimaryActive ||
+              (activeMonIds !== undefined && activeMonIds.includes(ch.id));
 
-            if (isDmrGrant && isActive) {
+            if (isDmrGrant && isFollowed) {
               const halfBw = (ch.bandwidthHz || 12_500) * 0.5;
               const gx0 = offsetToX(chOffset - halfBw, w);
               const gx1 = offsetToX(chOffset + halfBw, w);
-              ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+              ctx.fillStyle = isPrimaryActive
+                ? 'rgba(16, 185, 129, 0.16)'
+                : 'rgba(16, 185, 129, 0.09)';
               ctx.fillRect(gx0, plotTop, Math.max(2 * dpr, gx1 - gx0), plotH);
             }
 
             ctx.save();
-            if (!isActive) {
+            if (!isFollowed) {
               ctx.setLineDash([3 * dpr, 3 * dpr]);
             }
             ctx.strokeStyle = !ch.enabled
               ? 'rgba(148, 163, 184, 0.35)'
-              : isActive
+              : isPrimaryActive
                 ? '#34d399'
-                : isDmrGrant
-                  ? 'rgba(34, 211, 238, 0.88)'
-                  : 'rgba(251, 191, 36, 0.85)';
-            ctx.lineWidth = isActive ? Math.max(2, 2 * dpr) : Math.max(1, dpr);
+                : isFollowed
+                  ? 'rgba(52, 211, 153, 0.78)'
+                  : isDmrGrant
+                    ? 'rgba(34, 211, 238, 0.88)'
+                    : 'rgba(251, 191, 36, 0.85)';
+            ctx.lineWidth = isPrimaryActive
+              ? Math.max(2, 2 * dpr)
+              : isFollowed
+                ? Math.max(1.5, 1.5 * dpr)
+                : Math.max(1, dpr);
             ctx.beginPath();
             ctx.moveTo(chX, plotTop);
             ctx.lineTo(chX, plotBottom);
@@ -788,13 +804,15 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
 
             ctx.fillStyle = !ch.enabled
               ? 'rgba(30, 41, 59, 0.85)'
-              : isActive
-                ? 'rgba(16, 185, 129, 0.92)'
-                : isDmrGrant
-                  ? 'rgba(8, 145, 178, 0.92)'
-                  : 'rgba(217, 119, 6, 0.88)';
+              : isPrimaryActive
+                ? 'rgba(16, 185, 129, 0.95)'
+                : isFollowed
+                  ? 'rgba(16, 185, 129, 0.76)'
+                  : isDmrGrant
+                    ? 'rgba(8, 145, 178, 0.92)'
+                    : 'rgba(217, 119, 6, 0.88)';
             ctx.fillRect(pillX, pillY, pillW, pillH);
-            ctx.fillStyle = isActive ? '#052e16' : '#f8fafc';
+            ctx.fillStyle = isFollowed ? '#052e16' : '#f8fafc';
             ctx.textAlign = 'center';
             ctx.fillText(tagText, pillX + pillW / 2, pillY + 11 * dpr);
             ctx.textAlign = 'left';

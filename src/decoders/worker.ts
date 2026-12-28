@@ -1229,23 +1229,28 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
       const channelKey = b.channelKey ?? `f:${Math.round(b.freqHz / 500) * 500}`;
       const meta = dmrTrafficMetas.get(channelKey) ?? null;
       const tracker = getOrCreateDmrChannelTracker(channelKey);
+      // Decode both TS1 and TS2 simultaneously on followed traffic channels when voiceSlot === 'any'
+      // (a single LCN frequently carries two concurrent calls on TS1 and TS2 at the same time!).
       const slotFilter: DmrVoiceSlotFilter = !wantAudio
         ? 'off'
-        : meta
-          ? meta.slot === 1
-            ? 'ts1'
-            : 'ts2'
+        : dmrVoiceSlot !== 'off'
+          ? dmrVoiceSlot
           : 'any';
       const { packet, audioPcm, timeslot, callEnded, audioMeta } =
         tracker.processBurstWithVoice(b, slotFilter, dmrAudioRateHz, dmrLogControlPackets);
       if (packet) packets.push(packet);
       if (audioPcm && audioPcm.length > 0 && audioMeta) {
-        const resolvedSrcId = audioMeta.srcId ?? meta?.srcId ?? null;
-        const resolvedDstId = audioMeta.dstId ?? meta?.dstId ?? null;
+        const metaMatchesSlot = !meta || audioMeta.timeslot === meta.slot;
+        const resolvedSrcId = audioMeta.srcId ?? (metaMatchesSlot ? meta?.srcId ?? null : null);
+        const resolvedDstId = audioMeta.dstId ?? (metaMatchesSlot ? meta?.dstId ?? null : null);
         const resolvedDstIsGroup =
-          audioMeta.dstId !== null ? audioMeta.dstIsGroup : meta?.dstIsGroup ?? false;
+          audioMeta.dstId !== null
+            ? audioMeta.dstIsGroup
+            : metaMatchesSlot
+              ? meta?.dstIsGroup ?? false
+              : false;
         const playLive = decideDmrPlayLive({
-          wantLive: wantLive && (!meta || audioMeta.timeslot === meta.slot),
+          wantLive,
           source: 'traffic',
           channelKey,
           siteLabel: meta?.siteLabel ?? null,

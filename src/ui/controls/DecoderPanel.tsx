@@ -108,6 +108,7 @@ interface DecoderPanelProps {
   dmrTier3TrunkTrack: boolean;
   dmrTier3Plan: DmrTier3LcnPlan;
   dmrTier3Traffic: DmrTier3ActiveTraffic | null;
+  dmrTier3Traffics?: readonly DmrTier3ActiveTraffic[];
   audioVolume?: number;
   audioMuted?: boolean;
   tetraConfig: TetraDecoderConfig;
@@ -271,6 +272,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   dmrTier3TrunkTrack,
   dmrTier3Plan,
   dmrTier3Traffic,
+  dmrTier3Traffics,
   audioVolume = 0.6,
   audioMuted = false,
   tetraConfig,
@@ -1372,6 +1374,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                       <span className="dmr-t3-live-dot" aria-hidden="true" />
                       FOLLOWING {(dmrTier3Traffic.freqHz / 1e6).toFixed(4)} MHz · LCN{' '}
                       {dmrTier3Traffic.lpcn} · TS{dmrTier3Traffic.timeslot}
+                      {dmrTier3Traffics && dmrTier3Traffics.length > 1
+                        ? ` (+${dmrTier3Traffics.length - 1} TCH)`
+                        : ''}
                     </div>
                     <div className="dmr-t3-following-sub mono">
                       {resolveDmrLabel('radio', dmrTier3Traffic.srcId, dmrBook) ??
@@ -1469,12 +1474,19 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                     const inSpan =
                       targetFreqHz !== null &&
                       Math.abs(targetFreqHz - centerFreqHz) <= sampleRateHz * 0.46;
-                    const isFollowing =
-                      dmrTier3Traffic !== null &&
-                      (dmrTier3Traffic.grantId === g.id ||
-                        (targetFreqHz !== null &&
-                          Math.abs(dmrTier3Traffic.freqHz - targetFreqHz) <= 500));
-                    const isManualFollow = isFollowing && Boolean(dmrTier3Traffic?.manual);
+                    const activeList =
+                      dmrTier3Traffics && dmrTier3Traffics.length > 0
+                        ? dmrTier3Traffics
+                        : dmrTier3Traffic
+                          ? [dmrTier3Traffic]
+                          : [];
+                    const followedTap = activeList.find(
+                      (t) =>
+                        t.grantId === g.id ||
+                        (targetFreqHz !== null && Math.abs(t.freqHz - targetFreqHz) <= 500),
+                    );
+                    const isFollowing = Boolean(followedTap);
+                    const isManualFollow = Boolean(followedTap?.manual);
                     return (
                       <div
                         key={g.id}

@@ -1731,34 +1731,8 @@ export const App: React.FC = () => {
           audio.clearBuffer();
           lastLiveDmrSpeakerKeyRef.current = null;
         }
-        if (msg.fromTrafficTap) {
-          const endedTap = dmrTier3TrafficsRef.current.find((t) => t.channelKey === channelKey);
-          if (endedTap && !endedTap.manual) {
-            freedDmrGrantIdsRef.current.add(endedTap.grantId);
-            const remaining = dmrTier3TrafficsRef.current.filter((t) => t.channelKey !== channelKey);
-            dmrTier3TrafficsRef.current = remaining;
-            setDmrTier3Traffics(remaining);
-            worker.postMessage({
-              type: 'config',
-              partial: {
-                dmrTrafficFreqsHz: remaining.map((t) => t.freqHz),
-                dmrTrafficFreqHz: remaining[0]?.freqHz ?? null,
-              },
-            } satisfies DspWorkerInbound);
-            decoderWorker.postMessage({
-              type: 'setDmrTrafficTaps',
-              taps: remaining.map((t) => ({
-                channelKey: t.channelKey,
-                freqHz: t.freqHz,
-                lpcn: t.lpcn,
-                slot: t.timeslot,
-                srcId: t.srcId,
-                dstId: t.dstId,
-                dstIsGroup: t.dstIsGroup,
-              })),
-            } satisfies DecoderWorkerInbound);
-          }
-        }
+        // Keep auto-followed traffic taps alive across brief PTT pauses between replies;
+        // they release cleanly via P_CLEAR or the 3.5 s per-channel hang timer.
       } else if (msg.type === 'dabEnsemble') {
         setDabEnsemble(msg.ensemble);
       } else if (msg.type === 'dabAudioStatus') {
@@ -4320,7 +4294,7 @@ export const App: React.FC = () => {
         if (byKey.size >= 6) break;
         if (g.cleared || freedDmrGrantIdsRef.current.has(g.id)) continue;
         if (!TIER3_VOICE_GRANT_OPCODES.has(g.opcode)) continue;
-        if (now - g.timestampMs > 4_000) continue;
+        if (now - g.timestampMs > 10_000) continue;
         const freqHz = resolveTier3GrantFreqHz(g.lpcn, g.txFreqHz, sitePlan);
         if (freqHz === null) continue;
         if (allCcFreqs.some((ccF) => Math.abs(freqHz - ccF) <= 5_000)) continue;
@@ -4382,8 +4356,8 @@ export const App: React.FC = () => {
     const timer = window.setInterval(() => {
       const now = Date.now();
       const cur = dmrTier3TrafficsRef.current;
-      // Only auto-expire automatic trunk-followed channels on silence; manual follows stay locked until unfollowed
-      const expired = cur.filter((t) => !t.manual && now - t.lastActivityMs >= 3_000);
+      // Only auto-expire automatic trunk-followed channels on silence (3.5 s hang time); manual follows stay locked until unfollowed
+      const expired = cur.filter((t) => !t.manual && now - t.lastActivityMs >= 3_500);
       if (expired.length === 0) return;
       for (const t of expired) {
         finalizeDmrRecSlot(`${t.channelKey}:1`);
@@ -6168,6 +6142,11 @@ export const App: React.FC = () => {
       ? `dmr-grant-${Math.round(activeSpeakerTraffic.freqHz / 1_000)}`
       : null);
 
+  const waterfallActiveMonitorIds = useMemo<string[]>(() => {
+    if (!dmrConfig.enabled || dmrTier3Traffics.length === 0) return [];
+    return dmrTier3Traffics.map((t) => `dmr-grant-${Math.round(t.freqHz / 1_000)}`);
+  }, [dmrConfig.enabled, dmrTier3Traffics]);
+
   const activeMainView =
     viewMode === 'radar' ? (
       <AdsbRadarView
@@ -6284,6 +6263,7 @@ export const App: React.FC = () => {
         monitorChannels={waterfallMonitorChannels}
         monitorConfig={monitorConfig}
         activeMonitorId={waterfallActiveMonitorId}
+        activeMonitorIds={waterfallActiveMonitorIds}
         pinMode={pinMode}
         labels={frequencyLabels}
         highlightedLabelId={highlightedLabelId}
@@ -6519,6 +6499,7 @@ export const App: React.FC = () => {
                 dmrTier3TrunkTrack={dmrTier3TrunkTrack}
                 dmrTier3Plan={activeTier3Plan}
                 dmrTier3Traffic={activeSpeakerTraffic}
+                dmrTier3Traffics={dmrTier3Traffics}
                 audioVolume={radio.volume}
                 audioMuted={radio.muted}
                 tetraConfig={tetraConfig}
