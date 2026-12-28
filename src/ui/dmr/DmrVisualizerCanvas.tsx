@@ -745,13 +745,47 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
   };
 
   return (
-    <div className="dmr-stage-wrap">
-      <canvas
-        ref={canvasRef}
-        className="dmr-stage-canvas"
-        onClick={handleClick}
-        aria-label="Live DMR TDMA and conversation activity visualizer"
-      />
+    <div className="dmr-stage-card">
+      <div className="dmr-stage-wrap">
+        <canvas
+          ref={canvasRef}
+          className="dmr-stage-canvas"
+          onClick={handleClick}
+          aria-label="Live DMR TDMA and conversation activity visualizer"
+        />
+      </div>
+      <div className="dmr-legend-bar" aria-label="Visualizer key">
+        <span className="dmr-legend-heading">KEY</span>
+        <span className="dmr-legend-item" title="Live unencrypted voice currently routed to speaker">
+          <span className="dmr-key-line speaking" aria-hidden="true" />
+          Live voice
+        </span>
+        <span className="dmr-legend-item" title="Active RF call or Tier III channel grant">
+          <span className="dmr-key-line active" aria-hidden="true" />
+          Active link / grant
+        </span>
+        <span className="dmr-legend-item" title="Recently ended transmission fading out">
+          <span className="dmr-key-line recent" aria-hidden="true" />
+          Recent / ended
+        </span>
+        <span className="dmr-legend-item" title="Encrypted DMR voice or data call">
+          <span className="dmr-key-line encrypted" aria-hidden="true" />
+          Encrypted
+        </span>
+        <span className="dmr-legend-item" title="Emergency priority grant">
+          <span className="dmr-key-line emergency" aria-hidden="true" />
+          Emergency
+        </span>
+        <span className="dmr-legend-sep" aria-hidden="true">·</span>
+        <span className="dmr-legend-item" title="Right-hand channel node colour (overridden by saved Contact colour)">
+          <span className="dmr-key-dot tg" aria-hidden="true" />
+          Talkgroup
+        </span>
+        <span className="dmr-legend-item" title="Private / direct radio-to-radio call">
+          <span className="dmr-key-dot priv" aria-hidden="true" />
+          Private
+        </span>
+      </div>
     </div>
   );
 };

@@ -345,11 +345,11 @@ export class DmrPhyScanner {
         if (candStart - this.lastSyncEmitSample >= 100 * sps) {
           const hit = this.correlateSyncAt(candStart);
           if (hit) {
-            // Refine peak timing over ±0.6 * sps in 0.25-sample steps
+            // Refine peak timing over ±0.7 * sps in 0.25-sample steps for dead-center 4-FSK eye sampling
             let bestStart = candStart;
             let bestHit = hit;
             const searchSpan = Math.ceil(sps * 0.7);
-            for (let delta = -searchSpan; delta <= searchSpan; delta += 0.5) {
+            for (let delta = -searchSpan; delta <= searchSpan; delta += 0.25) {
               const t = candStart + delta;
               if (t + 24 * sps >= this.totalSamples - 2) continue;
               const h2 = this.correlateSyncAt(t);
@@ -370,10 +370,33 @@ export class DmrPhyScanner {
               });
 
               // Remove any pending follow-ups that collide with this fresh sync burst
-              // (e.g., Terminator with LC arriving right on Burst 42 or next Voice A!)
+              // (e.g., Terminator with LC arriving right on Burst B..F or next Voice A!)
               this.pendingFollowups = this.pendingFollowups.filter(
                 (f) => Math.abs(f.syncStartSample - bestStart) > 40 * sps,
               );
+
+              // On Base Station (continuous TDMA), TS1 and TS2 share one master symbol clock
+              // spaced by exactly 144 symbols (30 ms). If a USB sample drop or oscillator drift
+              // shifts the frame grid, re-anchor pending BS Voice B..F follow-ups to the live BS sync!
+              if (bestHit.def.isBs && bestHit.corr >= 0.93 && this.pendingFollowups.length > 0) {
+                const slotSamples = (DMR_FRAME_SYMBOLS / 2) * sps; // 144 symbols
+                const frameSamples = DMR_FRAME_SYMBOLS * sps; // 288 symbols
+                for (const f of this.pendingFollowups) {
+                  if (!f.isBs) continue;
+                  const diff = f.syncStartSample - bestStart;
+                  if (diff <= 0) continue;
+                  const m = Math.round((diff - slotSamples) / frameSamples);
+                  if (m < 0) continue;
+                  const expected = bestStart + slotSamples + m * frameSamples;
+                  const errSyms = Math.abs(f.syncStartSample - expected) / sps;
+                  if (errSyms > 0.15 && errSyms < 45) {
+                    f.syncStartSample = expected;
+                    f.cfoHz = bestHit.cfoHz;
+                    f.unitHz = bestHit.unitHz;
+                  }
+                }
+                this.pendingFollowups.sort((a, b) => a.syncStartSample - b.syncStartSample);
+              }
 
               // If this is a Voice Sync (Burst A), schedule Bursts B..F (+1..+5 frames = +288 syms each)
               if (bestHit.def.isVoice) {
@@ -383,13 +406,38 @@ export class DmrPhyScanner {
                 }
                 const refPwr = refPwrSum / 12;
 
+                // For BS voice bursts, decode Voice A's own 0-error CACH slot so B..F stay
+                // locked to the same timeslot even if a single follow-up CACH is hit by noise/drop.
+                let inheritedSlot = bestHit.def.fixedSlot;
+                const voiceABurstStart = bestStart - 54 * sps;
+                if (
+                  inheritedSlot === null &&
+                  bestHit.def.isBs &&
+                  this.totalSamples - (voiceABurstStart - 12 * sps) < this.ringSize - 16
+                ) {
+                  const invUnit = 1 / bestHit.unitHz;
+                  const cBits = new Uint8Array(24);
+                  for (let ck = 0; ck < 12; ck++) {
+                    const fmVal = this.sampleRing(this.fmRing, voiceABurstStart - (12 - ck) * sps);
+                    const d = quantizeDibit((fmVal - bestHit.cfoHz) * invUnit);
+                    cBits[ck * 2] = (d >>> 1) & 1;
+                    cBits[ck * 2 + 1] = d & 1;
+                  }
+                  const s0 = cBits[0] ^ cBits[4] ^ cBits[8] ^ cBits[14];
+                  const s1 = cBits[4] ^ cBits[8] ^ cBits[12] ^ cBits[18];
+                  const s2 = cBits[0] ^ cBits[4] ^ cBits[12] ^ cBits[22];
+                  if (s0 === 0 && s1 === 0 && s2 === 0) {
+                    inheritedSlot = cBits[4] === 0 ? 1 : 2;
+                  }
+                }
+
                 for (let k = 1; k <= 5; k++) {
                   this.pendingFollowups.push({
                     syncStartSample: bestStart + k * DMR_FRAME_SYMBOLS * sps,
                     burstIndex: k,
                     syncKind: bestHit.def.kind,
                     isBs: bestHit.def.isBs,
-                    fixedSlot: bestHit.def.fixedSlot,
+                    fixedSlot: inheritedSlot,
                     cfoHz: bestHit.cfoHz,
                     unitHz: bestHit.unitHz,
                     corr: bestHit.corr,
@@ -492,13 +540,21 @@ export class DmrPhyScanner {
       dibits[k] = quantizeDibit((fmVal - cfoHz) * invUnit);
     }
 
-    // Optional CACH (12 dibits = 24 bits immediately preceding burst on BS transmissions)
+    // Optional CACH (12 dibits = 24 bits immediately preceding burst on continuous BS transmissions)
+    // Note: fmRing is delayed by the RRC filter group delay (rrcHalf) relative to pwrRing!
     let cachDibits: Uint8Array | null = null;
     if (isBs && this.totalSamples - (burstStart - 12 * sps) < this.ringSize - 16) {
-      cachDibits = new Uint8Array(12);
-      for (let k = 0; k < 12; k++) {
-        const fmVal = this.sampleRing(this.fmRing, burstStart - (12 - k) * sps);
-        cachDibits[k] = quantizeDibit((fmVal - cfoHz) * invUnit);
+      const rrcHalf = (this.rrcTaps.length - 1) * 0.5;
+      let cachPwrSum = 0;
+      for (let k = 0; k < 8; k += 2) {
+        cachPwrSum += this.sampleRing(this.pwrRing, burstStart - rrcHalf - (11 - k) * sps);
+      }
+      if (cachPwrSum / 4 >= burstPwr * 0.4) {
+        cachDibits = new Uint8Array(12);
+        for (let k = 0; k < 12; k++) {
+          const fmVal = this.sampleRing(this.fmRing, burstStart - (12 - k) * sps);
+          cachDibits[k] = quantizeDibit((fmVal - cfoHz) * invUnit);
+        }
       }
     }
 

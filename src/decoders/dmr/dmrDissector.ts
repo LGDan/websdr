@@ -782,6 +782,19 @@ export function decodeEmbeddedLc128(bits128: Uint8Array): {
   };
 }
 
+/**
+ * Decodes the 7-bit TACT field from the 24-bit BS CACH burst (ETSI TS 102 361-1 Clause 7.1.3, Table 7.2)
+ * using Hamming(7,4,3) single-bit error correction.
+ *
+ * Bit interleaving positions inside the 24-bit CACH:
+ *   TACT[0] (AT)    = bits[0]
+ *   TACT[1] (TC)    = bits[4]   (0 => next burst is TS1, 1 => next burst is TS2)
+ *   TACT[2] (LCSS1) = bits[8]
+ *   TACT[3] (LCSS0) = bits[12]
+ *   TACT[4] (H2)    = bits[14]
+ *   TACT[5] (H1)    = bits[18]
+ *   TACT[6] (H0)    = bits[22]
+ */
 function decodeCachTimeslot(cachDibits: Uint8Array | null): 1 | 2 | null {
   if (!cachDibits || cachDibits.length < 12) return null;
   const bits = new Uint8Array(24);
@@ -790,19 +803,26 @@ function decodeCachTimeslot(cachDibits: Uint8Array | null): 1 | 2 | null {
     bits[i * 2 + 1] = cachDibits[i] & 1;
   }
   const at = bits[0];
-  const tc = bits[1];
-  const ls1 = bits[2];
-  const ls0 = bits[4];
-  const h2 = bits[8];
-  const h1 = bits[14];
-  const h0 = bits[19];
+  let tc = bits[4];
+  const ls1 = bits[8];
+  const ls0 = bits[12];
+  const h2 = bits[14];
+  const h1 = bits[18];
+  const h0 = bits[22];
+
+  // Standard ETSI Hamming(7,4) parity checks:
+  // H2 = AT ^ TC ^ LCSS1, H1 = TC ^ LCSS1 ^ LCSS0, H0 = AT ^ TC ^ LCSS0
   const s0 = at ^ tc ^ ls1 ^ h2;
   const s1 = tc ^ ls1 ^ ls0 ^ h1;
   const s2 = at ^ tc ^ ls0 ^ h0;
-  if (s0 === 0 && s1 === 0 && s2 === 0) {
-    return tc === 0 ? 1 : 2;
+  const syn = (s0 << 2) | (s1 << 1) | s2;
+
+  // Syndrome 0b111 corresponds to a single-bit error specifically in TC!
+  if (syn === 0b111) {
+    tc ^= 1;
   }
-  return null;
+  // Every 3-bit syndrome 0..7 maps uniquely to either 0 errors or a 1-bit error in one of the 7 TACT bits.
+  return tc === 0 ? 1 : 2;
 }
 
 /** Helper for loopback / unit tests: builds a valid 132-dibit DMR Data/Control burst. */
@@ -1179,37 +1199,53 @@ export class DmrSessionTracker {
       let piEnc = this.slots[slot]?.encrypted ?? false;
       let packet: DecodedPacket | null = null;
 
-      if (qr.valid) {
-        this.framesDecoded++;
+      if (qr.valid && qr.errors <= 1) {
         const cc = (qr.data7 >>> 3) & 0xf;
-        piEnc = ((qr.data7 >>> 2) & 1) === 1;
+        const embPi = ((qr.data7 >>> 2) & 1) === 1;
         const lcss = qr.data7 & 0x3;
-        this.lastColorCode = cc;
-
-        if (this.slots[slot]) {
-          this.slots[slot]!.colorCode = cc;
-          if (piEnc) this.slots[slot]!.encrypted = true;
-        }
-
-        const acc = this.embAcc[slot];
-        acc.colorCode = cc;
-        acc.piEncrypted = piEnc;
-
-        if (burst.voiceBurstIndex >= 1 && burst.voiceBurstIndex <= 4 && lcss !== 0) {
-          const fragIdx = burst.voiceBurstIndex - 1;
-          const bitOff = fragIdx * 32;
-          for (let k = 0; k < 16; k++) {
-            const d = burst.dibits[58 + k] & 3;
-            acc.bits[bitOff + k * 2] = (d >>> 1) & 1;
-            acc.bits[bitOff + k * 2 + 1] = d & 1;
+        // Reject noisy 1-bit QR false matches whose color code disagrees with an established slot CC
+        const knownCc = this.slots[slot]?.colorCode ?? this.lastColorCode;
+        const ccConsistent = knownCc === null || cc === knownCc || qr.errors === 0;
+        if (ccConsistent) {
+          this.framesDecoded++;
+          this.lastColorCode = cc;
+          if (this.slots[slot]) {
+            this.slots[slot]!.colorCode = cc;
+            // Only latch encryption from EMB when QR(16,7) decoded cleanly with 0 bit errors
+            if (embPi && qr.errors === 0) {
+              piEnc = true;
+              this.slots[slot]!.encrypted = true;
+            }
           }
-          acc.fragsMask |= 1 << fragIdx;
 
-          if (acc.fragsMask === 0b1111) {
-            acc.fragsMask = 0;
-            const res = decodeEmbeddedLc128(acc.bits);
-            if (res.checksumOk && res.parityErrors <= 2) {
-              packet = this.handleEmbeddedOrFullLc(burst, slot, cc, res.lc, piEnc, res.bytes9, 'Voice');
+          const acc = this.embAcc[slot];
+          acc.colorCode = cc;
+          acc.piEncrypted = piEnc;
+
+          if (burst.voiceBurstIndex >= 1 && burst.voiceBurstIndex <= 4 && lcss !== 0) {
+            const fragIdx = burst.voiceBurstIndex - 1;
+            const bitOff = fragIdx * 32;
+            for (let k = 0; k < 16; k++) {
+              const d = burst.dibits[58 + k] & 3;
+              acc.bits[bitOff + k * 2] = (d >>> 1) & 1;
+              acc.bits[bitOff + k * 2 + 1] = d & 1;
+            }
+            acc.fragsMask |= 1 << fragIdx;
+
+            if (acc.fragsMask === 0b1111) {
+              acc.fragsMask = 0;
+              const res = decodeEmbeddedLc128(acc.bits);
+              if (res.checksumOk && res.parityErrors <= 2) {
+                packet = this.handleEmbeddedOrFullLc(
+                  burst,
+                  slot,
+                  cc,
+                  res.lc,
+                  piEnc,
+                  res.bytes9,
+                  'Voice',
+                );
+              }
             }
           }
         }

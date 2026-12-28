@@ -367,6 +367,40 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
           </div>
         )}
       </div>
+
+      <div className="dmr-legend-bar" aria-label="Transmission timeline key">
+        <span className="dmr-legend-heading">KEY</span>
+        <span className="dmr-legend-item" title="Swimlane labels: Tier III Dual-Tap Traffic Channel and Main VFO Timeslots 1 & 2">
+          <span className="dmr-key-lane tch mono">TCH</span>
+          Traffic
+          <span className="dmr-key-lane mono">TS1/2</span>
+          VFO slots
+        </span>
+        <span className="dmr-legend-sep" aria-hidden="true">·</span>
+        <span className="dmr-legend-item" title="Bar fill colour identifies the Talkgroup or saved Contact colour">
+          <span className="dmr-key-bar multi" aria-hidden="true" />
+          Talkgroup / Contact
+        </span>
+        <span className="dmr-legend-item" title="Encrypted transmission (no clear voice decoded)">
+          <span className="dmr-key-bar enc" aria-hidden="true" />
+          Encrypted
+        </span>
+        <span className="dmr-legend-item" title="Bright border highlights live or selected bars">
+          <span className="dmr-key-bar live" aria-hidden="true" />
+          Live / selected
+        </span>
+        <span className="dmr-legend-item" title="Click bar to play its recorded WAV clip">
+          <span className="dmr-key-play" aria-hidden="true">▶</span>
+          Clip ready
+        </span>
+        <span className="dmr-legend-sep" aria-hidden="true">·</span>
+        <span className="dmr-legend-item" title="Right-edge playhead hairline: green when live scrolling, amber when paused">
+          <span className="dmr-key-hairline live" aria-hidden="true" />
+          Now
+          <span className="dmr-key-hairline paused" aria-hidden="true" />
+          Paused
+        </span>
+      </div>
     </div>
   );
 };

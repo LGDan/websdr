@@ -192,9 +192,13 @@ export class Ambe3600x2450Decoder {
 
   // Fast deterministic PRNG for unvoiced synthesis
   private randState = 0x13579bdf;
-  // Upsampler state (8 kHz -> target audio sample rate)
-  private lastSample8k = 0;
-  private lpOut = 0;
+  // Upsampler & speech conditioning state (8 kHz -> target audio sample rate)
+  private hist8k = new Float32Array(3); // [s[-3], s[-2], s[-1]] for cubic Catmull-Rom
+  private lpStage1 = 0;
+  private lpStage2 = 0;
+  private dcPrevIn = 0;
+  private dcPrevOut = 0;
+  private agcGain = 2.2;
 
   constructor() {
     this.reset();
@@ -202,8 +206,12 @@ export class Ambe3600x2450Decoder {
 
   reset(): void {
     this.initMbeParms();
-    this.lastSample8k = 0;
-    this.lpOut = 0;
+    this.hist8k.fill(0);
+    this.lpStage1 = 0;
+    this.lpStage2 = 0;
+    this.dcPrevIn = 0;
+    this.dcPrevOut = 0;
+    this.agcGain = 2.2;
   }
 
   private initMbeParms(): void {
@@ -327,11 +335,15 @@ export class Ambe3600x2450Decoder {
 
     // 5. Decode MBE parameters & synthesize 160 samples @ 8 kHz
     const bad = this.decodeAmbe2450Parms(ambeD);
-    if (bad === 2 || bad === 3) {
-      this.curMp.repeat = 0;
-    } else if (errsTotal > 3) {
+    if (bad === 2 || bad === 3 || errsTotal > 3) {
+      // Smooth error/erasure concealment: repeat previous frame with gentle amplitude decay
+      // instead of abruptly injecting 20 ms hard-zero holes!
       copyMbeParms(this.prevMp, this.curMp);
-      this.curMp.repeat++;
+      this.curMp.repeat = this.prevMp.repeat + 1;
+      const decay = bad === 3 ? 0.55 : 0.72;
+      for (let l = 1; l <= this.curMp.L; l++) {
+        this.curMp.Ml[l] *= decay;
+      }
     } else {
       this.curMp.repeat = 0;
     }
@@ -339,22 +351,42 @@ export class Ambe3600x2450Decoder {
     const out = new Float32Array(160);
     let valid = false;
 
-    if (bad === 0 && this.curMp.repeat <= 3) {
+    if (this.curMp.repeat <= 4) {
       copyMbeParms(this.curMp, this.prevMp);
       this.spectralAmpEnhance(this.curMp);
       this.synthesizeSpeech(this.raw8k, uvQuality);
       copyMbeParms(this.curMp, this.prevMpEnhanced);
 
-      // Scale mbelib float amplitude (mbelib floattoshort multiplies by 7 / 32768)
-      const scale = 7 / 32768;
+      // Scale mbelib float amplitude and apply gentle voice AGC + soft limiting
+      // so clean AMBE speech sits comfortably around -14 dBFS without clipping spikes.
+      const baseScale = 7 / 32768;
+      let frameSumSq = 0;
       for (let n = 0; n < 160; n++) {
-        let s = this.raw8k[n] * scale;
-        if (!Number.isFinite(s)) s = 0;
-        else if (s > 0.98) s = 0.98;
-        else if (s < -0.98) s = -0.98;
+        const s = Number.isFinite(this.raw8k[n]) ? this.raw8k[n] * baseScale : 0;
+        frameSumSq += s * s;
+      }
+      const frameRms = Math.sqrt(frameSumSq / 160);
+      if (frameRms > 0.008) {
+        const targetGain = Math.max(0.8, Math.min(3.4, 0.16 / frameRms));
+        const rate = targetGain < this.agcGain ? 0.35 : 0.08;
+        this.agcGain += (targetGain - this.agcGain) * rate;
+      }
+      const gain = baseScale * this.agcGain;
+      for (let n = 0; n < 160; n++) {
+        let s = Number.isFinite(this.raw8k[n]) ? this.raw8k[n] * gain : 0;
+        // Gentle DC blocker (~75 Hz @ 8 kHz)
+        const hp = s - this.dcPrevIn + 0.94 * this.dcPrevOut;
+        this.dcPrevIn = s;
+        this.dcPrevOut = hp;
+        // Soft-knee limiter above 0.75 to avoid harsh digital clipping
+        if (Math.abs(hp) > 0.75) {
+          s = Math.tanh(hp * 1.15) * 0.94;
+        } else {
+          s = hp;
+        }
         out[n] = s;
       }
-      valid = true;
+      valid = bad === 0 && this.curMp.repeat === 0;
     } else {
       this.initMbeParms();
     }
@@ -703,30 +735,60 @@ export class Ambe3600x2450Decoder {
     }
   }
 
-  /** Smoothly upsamples 8 kHz MBE speech to targetRateHz (e.g. 48 kHz) with gentle 3.6 kHz LPF. */
+  /**
+   * Smoothly upsamples 8 kHz MBE speech to targetRateHz (e.g. 48 kHz) using
+   * Catmull-Rom cubic interpolation + 2-stage 3.4 kHz reconstruction LPF.
+   */
   private upsample8k(pcm8k: Float32Array, targetRateHz: number): Float32Array {
     if (Math.abs(targetRateHz - 8_000) < 10) return pcm8k;
+    const nIn = pcm8k.length;
     const ratio = targetRateHz / 8_000;
-    const outLen = Math.round(pcm8k.length * ratio);
+    const outLen = Math.round(nIn * ratio);
     const out = new Float32Array(outLen);
-    // Gentle 1-pole reconstruction smoothing at ~3.5 kHz removes 8 kHz imaging harmonics
-    const alpha = Math.min(1, (2 * Math.PI * 3_500) / (2 * Math.PI * 3_500 + targetRateHz));
-    let lp = this.lpOut;
-    const prev0 = this.lastSample8k;
+    // 2-pole cascaded smoothing at ~3.4 kHz cleanly suppresses 8 kHz imaging without muffling speech
+    const alpha = Math.min(1, (2 * Math.PI * 3_400) / (2 * Math.PI * 3_400 + targetRateHz));
+    let lp1 = this.lpStage1;
+    let lp2 = this.lpStage2;
+    const h0 = this.hist8k[0];
+    const h1 = this.hist8k[1];
+    const h2 = this.hist8k[2];
+
+    const getSample = (i: number): number => {
+      if (i >= 0) return i < nIn ? pcm8k[i] : pcm8k[nIn - 1];
+      if (i === -1) return h2;
+      if (i === -2) return h1;
+      return h0;
+    };
 
     for (let i = 0; i < outLen; i++) {
       const pos = i / ratio;
       const idx = Math.floor(pos);
-      const frac = pos - idx;
-      const s0 = idx === 0 ? prev0 : pcm8k[idx - 1];
-      const s1 = pcm8k[Math.min(pcm8k.length - 1, idx)];
-      const interp = s0 + (s1 - s0) * frac;
-      lp += alpha * (interp - lp);
-      out[i] = lp;
+      const t = pos - idx;
+      const p0 = getSample(idx - 2);
+      const p1 = getSample(idx - 1);
+      const p2 = getSample(idx);
+      const p3 = getSample(idx + 1);
+      // Catmull-Rom cubic spline interpolation
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const interp =
+        0.5 *
+        (2 * p1 +
+          (-p0 + p2) * t +
+          (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+          (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+      lp1 += alpha * (interp - lp1);
+      lp2 += alpha * (lp1 - lp2);
+      out[i] = lp2;
     }
 
-    this.lastSample8k = pcm8k[pcm8k.length - 1] ?? 0;
-    this.lpOut = lp;
+    if (nIn >= 3) {
+      this.hist8k[0] = pcm8k[nIn - 3];
+      this.hist8k[1] = pcm8k[nIn - 2];
+      this.hist8k[2] = pcm8k[nIn - 1];
+    }
+    this.lpStage1 = lp1;
+    this.lpStage2 = lp2;
     return out;
   }
 }

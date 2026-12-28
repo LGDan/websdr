@@ -607,4 +607,47 @@ describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
     expect(afterDel.length).toBe(1);
     expect(afterDel.some((c) => c.key === 'tg:9001')).toBe(false);
   });
+
+  it('decodes ETSI TS 102 361-1 CACH TACT timeslots (TS1/TS2) with 1-bit Hamming(7,4) correction', () => {
+    // Helper to build a 12-dibit (24-bit) CACH with valid ETSI Table 7.2 TACT interleaving
+    const makeCach = (at: number, tc: number, ls1: number, ls0: number, flipBit?: number) => {
+      const bits = new Uint8Array(24);
+      const h2 = at ^ tc ^ ls1;
+      const h1 = tc ^ ls1 ^ ls0;
+      const h0 = at ^ tc ^ ls0;
+      bits[0] = at;
+      bits[4] = tc;
+      bits[8] = ls1;
+      bits[12] = ls0;
+      bits[14] = h2;
+      bits[18] = h1;
+      bits[22] = h0;
+      if (flipBit !== undefined) bits[flipBit] ^= 1;
+      const dibits = new Uint8Array(12);
+      for (let i = 0; i < 12; i++) dibits[i] = (bits[i * 2] << 1) | bits[i * 2 + 1];
+      return dibits;
+    };
+
+    const dummyVoice = new Uint8Array(132);
+    const tracker = new DmrSessionTracker();
+    const mkBurst = (cachDibits: Uint8Array) => ({
+      timestampMs: 1000,
+      freqHz: 439_000_000,
+      cfoHz: 0,
+      snrDb: 20,
+      corr: 0.99,
+      syncKind: 'bs_voice' as const,
+      voiceBurstIndex: 0,
+      fixedSlot: null,
+      dibits: dummyVoice,
+      cachDibits,
+    });
+
+    expect(tracker.processBurstWithVoice(mkBurst(makeCach(1, 0, 0, 1)), 'off').timeslot).toBe(1);
+    expect(tracker.processBurstWithVoice(mkBurst(makeCach(0, 1, 1, 1)), 'off').timeslot).toBe(2);
+    // Flip bit 4 (TC itself) -> Hamming(7,4) syndrome 0b111 corrects TC back to 1 (TS2)!
+    expect(tracker.processBurstWithVoice(mkBurst(makeCach(0, 1, 1, 1, 4)), 'off').timeslot).toBe(2);
+    // Flip bit 4 on TS1 -> corrects TC back to 0 (TS1)!
+    expect(tracker.processBurstWithVoice(mkBurst(makeCach(1, 0, 1, 0, 4)), 'off').timeslot).toBe(1);
+  });
 });

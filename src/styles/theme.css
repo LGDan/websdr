@@ -9367,10 +9367,9 @@ input[type='checkbox']:focus-visible {
   background: rgba(7, 11, 19, 0.6);
 }
 
-.dmr-stage-wrap {
-  position: relative;
-  width: 100%;
-  height: 196px;
+.dmr-stage-card {
+  display: flex;
+  flex-direction: column;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: #070d19;
@@ -9378,11 +9377,182 @@ input[type='checkbox']:focus-visible {
   box-shadow: inset 0 1px 0 rgba(125, 211, 252, 0.08);
 }
 
+.dmr-stage-wrap {
+  position: relative;
+  width: 100%;
+  height: 186px;
+  background: #070d19;
+  overflow: hidden;
+}
+
 .dmr-stage-canvas {
   display: block;
   width: 100%;
   height: 100%;
   cursor: pointer;
+}
+
+/* ── Compact Telemetry Key Bars (Visualizer & Timeline) ── */
+
+.dmr-legend-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 11px;
+  padding: 5px 10px;
+  border-top: 1px solid rgba(30, 45, 74, 0.7);
+  background: rgba(10, 17, 31, 0.9);
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.2;
+}
+
+.dmr-legend-heading {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #64748b;
+}
+
+.dmr-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.dmr-legend-sep {
+  color: #334155;
+  user-select: none;
+}
+
+.dmr-key-line {
+  position: relative;
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  border-top: 2px solid #22d3ee;
+  flex-shrink: 0;
+}
+
+.dmr-key-line.speaking {
+  border-top-color: #34d399;
+  border-top-width: 2.5px;
+}
+
+.dmr-key-line.speaking::after,
+.dmr-key-line.active::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+
+.dmr-key-line.speaking::after {
+  background: #ecfdf5;
+  box-shadow: 0 0 5px #34d399;
+}
+
+.dmr-key-line.active {
+  border-top-color: #22d3ee;
+}
+
+.dmr-key-line.active::after {
+  background: #22d3ee;
+}
+
+.dmr-key-line.recent {
+  border-top: 1.5px dashed rgba(34, 211, 238, 0.65);
+}
+
+.dmr-key-line.encrypted {
+  border-top-color: #fbbf24;
+}
+
+.dmr-key-line.emergency {
+  border-top-color: #f87171;
+}
+
+.dmr-key-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dmr-key-dot.tg {
+  background: #a78bfa;
+}
+
+.dmr-key-dot.priv {
+  background: #22d3ee;
+}
+
+.dmr-key-lane {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(30, 41, 59, 0.75);
+  color: #94a3b8;
+}
+
+.dmr-key-lane.tch {
+  color: #67e8f9;
+  background: rgba(14, 116, 144, 0.25);
+}
+
+.dmr-key-bar {
+  display: inline-block;
+  width: 16px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.dmr-key-bar.multi {
+  background: linear-gradient(90deg, #22d3ee 0%, #a78bfa 50%, #34d399 100%);
+  opacity: 0.85;
+}
+
+.dmr-key-bar.enc {
+  background: #fbbf24;
+  opacity: 0.85;
+}
+
+.dmr-key-bar.live {
+  background: rgba(52, 211, 153, 0.7);
+  border: 1.5px solid #ecfdf5;
+}
+
+.dmr-key-play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  color: #f8fafc;
+}
+
+.dmr-key-hairline {
+  display: inline-block;
+  width: 2px;
+  height: 10px;
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+.dmr-key-hairline.live {
+  background: #34d399;
+}
+
+.dmr-key-hairline.paused {
+  background: #fbbf24;
+  margin-left: 3px;
 }
 
 .dmr-timeline-card {
