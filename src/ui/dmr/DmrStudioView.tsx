@@ -28,6 +28,7 @@ import {
   type SourceAliasColor,
 } from '../../sdr/sourceAliasesStore';
 import { ToggleSwitch } from '../controls/ToggleSwitch';
+import { DmrHelpModal } from './DmrHelpModal';
 import { DmrTimeline } from './DmrTimeline';
 import {
   DmrVisualizerCanvas,
@@ -170,6 +171,7 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
   const [convFilterKey, setConvFilterKey] = useState<string | null>(null);
   const [t3PlanOpen, setT3PlanOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   // Audio playback state for recorded DMR clips
   const clipAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -604,6 +606,16 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
             title="Clear DMR live session, heard radios, and transmission history"
           >
             Reset
+          </button>
+
+          <button
+            type="button"
+            className="btn-tiny"
+            onClick={() => setHelpOpen(true)}
+            title="Open DMR Studio guide, how DMR works, and acronym glossary"
+            aria-label="Open DMR Studio help guide"
+          >
+            ? Guide
           </button>
         </div>
       </div>
@@ -1835,6 +1847,8 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
           </div>
         )}
       </div>
+
+      <DmrHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );
 };
