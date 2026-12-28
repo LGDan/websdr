@@ -28,6 +28,7 @@ import {
   type SourceAliasColor,
 } from '../../sdr/sourceAliasesStore';
 import { ToggleSwitch } from '../controls/ToggleSwitch';
+import { DmrConversationTimeline } from './DmrConversationTimeline';
 import { DmrHelpModal } from './DmrHelpModal';
 import { DmrTimeline } from './DmrTimeline';
 import {
@@ -206,6 +207,8 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
   const [activeTab, setActiveTab] = useState<StudioTab>('conversations');
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
   const [convFilterKey, setConvFilterKey] = useState<string | null>(null);
+  const convOrderRef = useRef<Map<string, { rank: number; lastSeenMs: number }>>(new Map());
+  const convOrderSeqRef = useRef(0);
   const [t3PlanOpen, setT3PlanOpen] = useState(false);
   const [selectedSiteKey, setSelectedSiteKey] = useState<string | null>(null);
   const [newTsccMhz, setNewTsccMhz] = useState('');
@@ -455,8 +458,14 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
     }
   };
 
-  // Group transmissions into conversations (ordered by most recent activity)
+  // Group transmissions into conversations with stable, anti-flicker ordering:
+  // concurrent active conversations never swap places as bursts arrive or between brief pauses;
+  // a conversation only promotes back to the top after waking up from >= 20 s of silence.
   const conversations = useMemo(() => {
+    if (dmrTransmissions.length === 0) {
+      convOrderRef.current.clear();
+      return [];
+    }
     interface ConvGroup {
       key: string;
       dstIsGroup: boolean;
@@ -466,6 +475,7 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
       color: string;
       active: boolean;
       lastActivityMs: number;
+      latestStartMs: number;
       participants: Set<number>;
       items: DmrTransmissionRecord[];
     }
@@ -510,6 +520,7 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
           color: dstContact ? COLOR_HEX[dstContact.color] : tx.dstIsGroup ? '#a78bfa' : '#38bdf8',
           active: false,
           lastActivityMs: tx.endedAtMs,
+          latestStartMs: tx.startedAtMs,
           participants: new Set<number>(),
           items: [],
         };
@@ -518,13 +529,35 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
       g.items.push(tx);
       if (tx.active) g.active = true;
       if (tx.endedAtMs > g.lastActivityMs) g.lastActivityMs = tx.endedAtMs;
+      if (tx.startedAtMs > g.latestStartMs) g.latestStartMs = tx.startedAtMs;
       if (tx.srcId !== null) g.participants.add(tx.srcId);
     }
 
-    const list = Array.from(map.values()).sort((a, b) => {
-      if (a.active !== b.active) return a.active ? -1 : 1;
-      return b.lastActivityMs - a.lastActivityMs;
-    });
+    const orderMap = convOrderRef.current;
+    // Assign stable ranks (oldest-first when initializing so most recent lands on top)
+    const unseen = Array.from(map.values())
+      .filter((g) => !orderMap.has(g.key))
+      .sort((a, b) => a.latestStartMs - b.latestStartMs);
+    for (const g of unseen) {
+      orderMap.set(g.key, {
+        rank: ++convOrderSeqRef.current,
+        lastSeenMs: g.lastActivityMs,
+      });
+    }
+    for (const g of map.values()) {
+      const entry = orderMap.get(g.key)!;
+      // Only bump an existing conversation back to the top if it woke up after >= 20s idle
+      if (g.latestStartMs - entry.lastSeenMs >= 20_000) {
+        entry.rank = ++convOrderSeqRef.current;
+      }
+      if (g.lastActivityMs > entry.lastSeenMs) {
+        entry.lastSeenMs = g.lastActivityMs;
+      }
+    }
+
+    const list = Array.from(map.values()).sort(
+      (a, b) => (orderMap.get(b.key)?.rank ?? 0) - (orderMap.get(a.key)?.rank ?? 0),
+    );
     if (convFilterKey) {
       const filtered = list.filter((c) => c.key === convFilterKey);
       if (filtered.length > 0) return filtered;
@@ -1008,117 +1041,20 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                         </div>
                       </header>
 
-                      <div className="dmr-overs-list">
-                        {conv.items.slice(0, 12).map((tx) => {
-                          const srcContact =
-                            tx.srcId !== null
-                              ? contactByKey.get(makeDmrBookKey('radio', tx.srcId))
-                              : undefined;
-                          const srcLabel = resolveDmrLabel(
-                            'radio',
-                            tx.srcId,
-                            dmrBook,
-                            tx.talkerAlias,
-                          );
-                          const country = lookupAmateurDmrCountry(tx.srcId);
-                          const clip = tx.clipId ? clipById.get(tx.clipId) ?? null : null;
-                          const isPlaying = clip !== null && playingClipId === clip.id;
-                          const durSec = Math.max(0.1, (tx.endedAtMs - tx.startedAtMs) / 1000);
-                          const avatarColor = srcContact
-                            ? COLOR_HEX[srcContact.color]
-                            : tx.source === 'traffic'
-                              ? '#34d399'
-                              : '#22d3ee';
-
-                          return (
-                            <div
-                              key={tx.id}
-                              className={`dmr-over-row ${tx.active ? 'is-live' : ''} ${selectedTxId === tx.id ? 'is-selected' : ''}`}
-                              onClick={() => setSelectedTxId(tx.id)}
-                            >
-                              <div
-                                className="dmr-avatar"
-                                style={{
-                                  borderColor: avatarColor,
-                                  color: avatarColor,
-                                }}
-                              >
-                                {initialsOf(srcLabel, tx.srcId)}
-                              </div>
-
-                              <div className="dmr-over-body">
-                                <div className="dmr-over-top">
-                                  <span className="dmr-over-caller">
-                                    {srcLabel ?? (tx.srcId !== null ? `Radio ${tx.srcId}` : 'Voice')}
-                                  </span>
-                                  {tx.srcId !== null && srcLabel && (
-                                    <span className="mono dmr-over-id">{tx.srcId}</span>
-                                  )}
-                                  {country && <span className="dmr-country-pill">{country}</span>}
-                                  {tx.encrypted && (
-                                    <span className="dmr-sec-pill enc">ENC</span>
-                                  )}
-                                  {tx.isSpeakingLive && tx.active && (
-                                    <span className="dmr-speaking-mini">🔊 ON AIR</span>
-                                  )}
-                                </div>
-                                <div className="dmr-over-meta mono">
-                                  <span>
-                                    {tx.siteLabel ? `${tx.siteLabel} · ` : ''}
-                                    {tx.source === 'traffic' && tx.lpcn !== null
-                                      ? `TCH LCN ${tx.lpcn} · TS${tx.timeslot}`
-                                      : `TS${tx.timeslot} · CC${tx.colorCode}`}
-                                  </span>
-                                  <span>{tx.active ? 'LIVE' : `${durSec.toFixed(1)}s`}</span>
-                                  <span>{formatClock(tx.startedAtMs)}</span>
-                                </div>
-                              </div>
-
-                              <div className="dmr-over-actions">
-                                {clip && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className={`dmr-clip-play ${isPlaying ? 'playing' : ''}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleTogglePlayClip(clip);
-                                      }}
-                                      title={isPlaying ? 'Stop playback' : 'Play recorded over'}
-                                    >
-                                      {isPlaying ? '■' : '▶'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="btn-tiny"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleDownloadClip(clip, srcLabel);
-                                      }}
-                                      title="Download 16-bit WAV"
-                                    >
-                                      WAV
-                                    </button>
-                                  </>
-                                )}
-                                {tx.srcId !== null && (
-                                  <button
-                                    type="button"
-                                    className="fav-icon-btn"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      openContactEditor('radio', tx.srcId!, srcLabel ?? '');
-                                    }}
-                                    title={`Edit contact for Radio ${tx.srcId}`}
-                                  >
-                                    ✎
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                      <DmrConversationTimeline
+                        items={conv.items}
+                        active={conv.active}
+                        dmrBook={dmrBook}
+                        contactByKey={contactByKey}
+                        clipById={clipById}
+                        selectedTxId={selectedTxId}
+                        playingClipId={playingClipId}
+                        onSelectTx={(tx) => setSelectedTxId(tx.id)}
+                        onTogglePlayClip={handleTogglePlayClip}
+                        onEditRadio={(kind, id, currentAlias) =>
+                          openContactEditor(kind, id, currentAlias)
+                        }
+                      />
                     </section>
                   ))}
                 </div>

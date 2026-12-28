@@ -1172,22 +1172,26 @@ export const App: React.FC = () => {
           finalizeDmrRecSlot(bufKey);
         }
       }
-      let closedAnyTx = false;
       for (const [bufKey, activeTx] of Array.from(dmrActiveTxRef.current.entries())) {
         if (now - activeTx.record.endedAtMs >= 1_600) {
           dmrActiveTxRef.current.delete(bufKey);
-          closedAnyTx = true;
         }
       }
-      if (closedAnyTx) {
-        setDmrTransmissions((prev) =>
-          prev.map((tx) =>
-            tx.active && now - tx.endedAtMs >= 1_600
-              ? { ...tx, active: false, isSpeakingLive: false }
-              : tx,
-          ),
+      setDmrTransmissions((prev) => {
+        let changed = false;
+        for (const tx of prev) {
+          if (tx.active && now - tx.endedAtMs >= 1_600) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        return prev.map((tx) =>
+          tx.active && now - tx.endedAtMs >= 1_600
+            ? { ...tx, active: false, isSpeakingLive: false }
+            : tx,
         );
-      }
+      });
     }, 450);
     return () => window.clearInterval(timer);
   }, [finalizeDmrRecSlot]);
@@ -1425,6 +1429,7 @@ export const App: React.FC = () => {
             (cur.record.dstId === info!.dstId || cur.record.dstId === null || info!.dstId === null) &&
             slotSeenMs - cur.record.endedAtMs < 2_000;
           if (!cur || !sameCaller) {
+            const supersededId = cur?.record.id ?? null;
             const newRec: DmrTransmissionRecord = {
               id: `dmr-tx-${slotSeenMs}-cc${slotNum}-${Math.random().toString(36).slice(2, 6)}`,
               startedAtMs: slotSeenMs,
@@ -1446,7 +1451,15 @@ export const App: React.FC = () => {
               snrDb: msg.state.snrDb,
             };
             dmrActiveTxRef.current.set(k, { record: newRec, lastPushMs: nowStateMs });
-            setDmrTransmissions((prev) => [newRec, ...prev].slice(0, 160));
+            setDmrTransmissions((prev) => {
+              const closedPrev = prev.map((tx) =>
+                tx.active &&
+                (tx.id === supersededId || (tx.channelKey === 'cc' && tx.timeslot === slotNum))
+                  ? { ...tx, active: false, isSpeakingLive: false }
+                  : tx,
+              );
+              return [newRec, ...closedPrev].slice(0, 160);
+            });
           } else {
             const updated: DmrTransmissionRecord = {
               ...cur.record,
@@ -1580,6 +1593,7 @@ export const App: React.FC = () => {
             activeTxEntry.record.dstId === msg.dstId);
 
         if (!activeTxEntry || !sameTx) {
+          const supersededId = activeTxEntry?.record.id ?? null;
           const newRec: DmrTransmissionRecord = {
             id: `dmr-tx-${now}-${bufKey.replace(/[^a-z0-9]/gi, '')}-${Math.random().toString(36).slice(2, 6)}`,
             startedAtMs: now,
@@ -1603,7 +1617,15 @@ export const App: React.FC = () => {
           };
           activeTxEntry = { record: newRec, lastPushMs: now };
           dmrActiveTxRef.current.set(bufKey, activeTxEntry);
-          setDmrTransmissions((prev) => [newRec, ...prev].slice(0, 160));
+          setDmrTransmissions((prev) => {
+            const closedPrev = prev.map((tx) =>
+              tx.active &&
+              (tx.id === supersededId || (tx.channelKey === channelKey && tx.timeslot === slot))
+                ? { ...tx, active: false, isSpeakingLive: false }
+                : tx,
+            );
+            return [newRec, ...closedPrev].slice(0, 160);
+          });
         } else {
           const prevRec = activeTxEntry.record;
           const nextRec: DmrTransmissionRecord = {
