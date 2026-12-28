@@ -4269,6 +4269,7 @@ input[type='number'] {
 
 .dmr-voice-box,
 .dmr-clips-box,
+.dmr-t3-box,
 .dmr-sms-box,
 .dmr-book-box {
   display: flex;
@@ -4278,6 +4279,133 @@ input[type='number'] {
   border-radius: 6px;
   background: rgba(15, 23, 42, 0.55);
   border: 1px solid var(--border);
+}
+
+.dmr-t3-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #67e8f9;
+  background: rgba(6, 182, 212, 0.16);
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  vertical-align: middle;
+}
+
+.dmr-t3-box {
+  border-color: rgba(34, 211, 238, 0.28);
+  background: rgba(8, 22, 40, 0.65);
+}
+
+.dmr-t3-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+  font-size: 11px;
+}
+
+.dmr-t3-meta-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--text-muted);
+}
+
+.dmr-t3-meta-item strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.dmr-t3-plan-row {
+  display: grid;
+  grid-template-columns: 1.3fr 0.8fr 0.9fr;
+  gap: 4px;
+  padding-top: 2px;
+}
+
+.dmr-t3-plan-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+.dmr-t3-plan-field input {
+  width: 100%;
+  padding: 3px 5px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--text);
+}
+
+.dmr-t3-grants {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.dmr-t3-grant-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  font-size: 11px;
+}
+
+.dmr-t3-grant-row.cleared {
+  opacity: 0.55;
+  border-color: var(--border);
+}
+
+.dmr-t3-grant-row.emergency {
+  border-color: rgba(239, 68, 68, 0.65);
+  background: rgba(127, 29, 29, 0.22);
+}
+
+.dmr-t3-grant-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.dmr-t3-grant-ids {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.dmr-t3-grant-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.dmr-t3-adj-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dmr-t3-adj-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: rgba(30, 41, 59, 0.8);
+  border: 1px solid var(--border);
+  color: #cbd5e1;
 }
 
 .dmr-voice-header-right {

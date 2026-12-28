@@ -356,6 +356,23 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   const [playingClipId, setPlayingClipId] = useState<string | null>(null);
   const [editingRadioId, setEditingRadioId] = useState<number | null>(null);
   const [editingRadioLabel, setEditingRadioLabel] = useState('');
+  const [t3PlanOpen, setT3PlanOpen] = useState(false);
+  const [t3BaseMhz, setT3BaseMhz] = useState<string>('');
+  const [t3RefLcn, setT3RefLcn] = useState<string>('0');
+  const [t3StepKhz, setT3StepKhz] = useState<string>('12.5');
+
+  const resolveT3GrantFreqHz = (lpcn: number, absTxFreqHz: number | null): number | null => {
+    if (absTxFreqHz !== null) return absTxFreqHz;
+    if (lpcn >= 4095) return null;
+    const baseMhz = Number.parseFloat(t3BaseMhz);
+    const refLcn = Number.parseInt(t3RefLcn, 10);
+    const stepKhz = Number.parseFloat(t3StepKhz);
+    if (!Number.isFinite(baseMhz) || baseMhz < 30 || baseMhz > 1700) return null;
+    if (!Number.isFinite(stepKhz) || stepKhz <= 0 || stepKhz > 100) return null;
+    const r = Number.isFinite(refLcn) ? refLcn : 0;
+    const hz = Math.round(baseMhz * 1_000_000 + (lpcn - r) * stepKhz * 1000);
+    return hz >= 24_000_000 && hz <= 1_766_000_000 ? hz : null;
+  };
 
   useEffect(() => {
     return () => {
@@ -1071,7 +1088,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
       ) : activeDecoder === 'dmr' ? (
         <>
           <div className="card-header">
-            <span className="device-meta">DMR Tier II (4-FSK · 9600 bps)</span>
+            <span className="device-meta">
+              DMR Tier II / III (4-FSK · 9600 bps)
+              {dmrState?.tier3?.detected && (
+                <span className="dmr-t3-badge">TIER III TSCC</span>
+              )}
+            </span>
             <div className="header-actions">
               {dmrState && dmrState.framesDecoded > 0 && (
                 <button className="btn-tiny" onClick={onClearDmr} title="Reset DMR slot display">
@@ -1255,6 +1277,144 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* DMR Tier III Trunking Site Card & Active Channel Grants */}
+          {dmrState?.tier3?.detected && (
+            <div className="dmr-t3-box">
+              <div className="field-label-row">
+                <span>
+                  Tier III Site{' '}
+                  <strong className="accent-text mono">
+                    {dmrState.tier3.siteLabel ?? 'Detected'}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  className="btn-tiny"
+                  onClick={() => setT3PlanOpen((v) => !v)}
+                  title="Configure optional LCN base frequency and channel step to make relative LCN grants 1-click tunable"
+                >
+                  {t3PlanOpen ? 'Hide LCN Map' : 'LCN Map'}
+                </button>
+              </div>
+
+              <div className="dmr-t3-meta-grid mono">
+                <div className="dmr-t3-meta-item">
+                  <span>Model</span>
+                  <strong>
+                    {dmrState.tier3.model ?? '—'} · Net {dmrState.tier3.netId ?? '—'} / Site{' '}
+                    {dmrState.tier3.siteId ?? '—'}
+                  </strong>
+                </div>
+                <div className="dmr-t3-meta-item">
+                  <span>SysCode</span>
+                  <strong>
+                    {dmrState.tier3.sysCodeHex ?? '—'} ({dmrState.tier3.par ?? '—'})
+                  </strong>
+                </div>
+                <div className="dmr-t3-meta-item">
+                  <span>Service</span>
+                  <strong>
+                    {dmrState.tier3.serviceFunction ?? '—'}
+                    {dmrState.tier3.regRequired ? ' · Reg' : ''}
+                  </strong>
+                </div>
+                <div className="dmr-t3-meta-item">
+                  <span>TSCC</span>
+                  <strong>
+                    {dmrState.tier3.alohaCount} Aloha · {dmrState.tier3.grantCount} Grants
+                  </strong>
+                </div>
+              </div>
+
+              {t3PlanOpen && (
+                <div className="dmr-t3-plan-row">
+                  <label className="dmr-t3-plan-field">
+                    <span>Base MHz</span>
+                    <input
+                      type="text"
+                      className="mono"
+                      placeholder="e.g. 450.000"
+                      value={t3BaseMhz}
+                      onChange={(e) => setT3BaseMhz(e.target.value)}
+                    />
+                  </label>
+                  <label className="dmr-t3-plan-field">
+                    <span>Ref LCN</span>
+                    <input
+                      type="text"
+                      className="mono"
+                      placeholder="0"
+                      value={t3RefLcn}
+                      onChange={(e) => setT3RefLcn(e.target.value)}
+                    />
+                  </label>
+                  <label className="dmr-t3-plan-field">
+                    <span>Step kHz</span>
+                    <input
+                      type="text"
+                      className="mono"
+                      placeholder="12.5"
+                      value={t3StepKhz}
+                      onChange={(e) => setT3StepKhz(e.target.value)}
+                    />
+                  </label>
+                </div>
+              )}
+
+              {dmrState.tier3.activeGrants.length > 0 && (
+                <div className="dmr-t3-grants">
+                  {dmrState.tier3.activeGrants.slice(0, 8).map((g) => {
+                    const srcLabel = resolveDmrLabel('radio', g.srcId, dmrBook);
+                    const dstLabel = resolveDmrLabel(g.dstIsGroup ? 'tg' : 'radio', g.dstId, dmrBook);
+                    const targetFreqHz = resolveT3GrantFreqHz(g.lpcn, g.txFreqHz);
+                    return (
+                      <div
+                        key={g.id}
+                        className={`dmr-t3-grant-row ${g.cleared ? 'cleared' : ''} ${g.emergency ? 'emergency' : ''}`}
+                      >
+                        <div className="dmr-t3-grant-main">
+                          <div className="dmr-t3-grant-ids mono">
+                            {srcLabel ?? g.srcId} →{' '}
+                            {dstLabel ?? `${g.dstIsGroup ? 'TG ' : ''}${g.dstId}`}
+                          </div>
+                          <div className="dmr-t3-grant-sub mono">
+                            LCN {g.lpcn} · TS{g.timeslot} · {g.callType.split(' ')[0]}
+                            {g.emergency ? ' · EMERG' : ''}
+                            {g.cleared ? ' · Cleared' : ''}
+                            {targetFreqHz !== null
+                              ? ` · ${(targetFreqHz / 1e6).toFixed(4)} MHz`
+                              : ''}
+                          </div>
+                        </div>
+                        {targetFreqHz !== null && (
+                          <button
+                            type="button"
+                            className="btn-tiny"
+                            onClick={() => onTuneDmrBand(targetFreqHz)}
+                            title={`Tune VFO to ${(targetFreqHz / 1e6).toFixed(5)} MHz (LCN ${g.lpcn} TS${g.timeslot})`}
+                          >
+                            Tune
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {dmrState.tier3.adjacentSites.length > 0 && (
+                <div className="dmr-t3-adj-list mono">
+                  {dmrState.tier3.adjacentSites.map((adj) => (
+                    <span key={adj.sysCodeHex} className="dmr-t3-adj-pill">
+                      Adj {adj.siteLabel}
+                      {adj.lpcn !== null ? ` LCN ${adj.lpcn}` : ''}
+                    </span>
+                  ))}
                 </div>
               )}
             </div>

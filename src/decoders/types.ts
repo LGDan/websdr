@@ -485,6 +485,58 @@ export interface DmrCallSummary {
   lastSeenMs: number;
 }
 
+export type DmrTier3Model = 'Tiny' | 'Small' | 'Large' | 'Huge';
+
+export interface DmrTier3Grant {
+  id: string;
+  timestampMs: number;
+  opcode: number;
+  callType: string;
+  lpcn: number;
+  lsn: number;
+  timeslot: 1 | 2;
+  srcId: number;
+  dstId: number;
+  dstIsGroup: boolean;
+  emergency: boolean;
+  ovcm: boolean;
+  /** Exact downlink RF frequency in Hz when resolved via MBC Absolute Parameters (LPCN=4095) */
+  txFreqHz: number | null;
+  rxFreqHz: number | null;
+  cleared: boolean;
+}
+
+export interface DmrTier3AdjacentSite {
+  sysCodeHex: string;
+  siteLabel: string;
+  model: DmrTier3Model;
+  netId: number;
+  siteId: number;
+  lpcn: number | null;
+  lastSeenMs: number;
+}
+
+export interface DmrTier3State {
+  detected: boolean;
+  sysCodeHex: string | null;
+  model: DmrTier3Model | null;
+  netId: number | null;
+  siteId: number | null;
+  siteLabel: string | null;
+  par: string | null;
+  version: number | null;
+  regRequired: boolean;
+  activeNetwork: boolean;
+  serviceFunction: string | null;
+  ccFreqHz: number;
+  alohaCount: number;
+  bcastCount: number;
+  grantCount: number;
+  lastAnnouncement: string | null;
+  activeGrants: DmrTier3Grant[];
+  adjacentSites: DmrTier3AdjacentSite[];
+}
+
 export interface DmrLiveState {
   active: boolean;
   freqHz: number;
@@ -498,6 +550,7 @@ export interface DmrLiveState {
   slot2: DmrCallSummary | null;
   seenRadios: DmrSeenRadio[];
   recentMessages: DmrTextMessage[];
+  tier3?: DmrTier3State | null;
 }
 
 export interface DabDecoderConfig {

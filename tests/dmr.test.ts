@@ -27,6 +27,8 @@ import {
   encodeGolay20_8,
   encodeQr16_7,
   extractSmsOrLrrpFromDataPayload,
+  parseDmrTier3MbcAbsFreq,
+  parseDmrTier3SysCode,
 } from '../src/decoders/dmr/dmrDissector';
 import { DmrPhyScanner, modulateDmrBurstsIq } from '../src/decoders/dmr/dmrPhy';
 
@@ -47,14 +49,16 @@ describe('RFI warning markers', () => {
 
 describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
   it('corrects up to 3-bit errors in Golay(20,8) and 2-bit errors in QR(16,7,6)', () => {
-    // Verified over-the-air codewords
-    expect(encodeGolay20_8(0x02)).toBe(0x0293e);
+    // Verified ETSI TS 102 361-1 Annex B.3.1 over-the-air codewords
+    expect(encodeGolay20_8(0x09)).toBe(0x0952d); // CC 0, DT 9 (Idle)
+    expect(encodeGolay20_8(0x03)).toBe(0x031d5); // CC 0, DT 3 (CSBK)
+    const cw02 = encodeGolay20_8(0x02);
     expect(encodeQr16_7(0x01)).toBe(0x0273);
     expect(encodeQr16_7(0x02)).toBe(0x04e5);
     expect(encodeQr16_7(0x03)).toBe(0x0696);
 
     // Flip 3 bits in Golay(20,8)
-    const noisyGolay = 0x0293e ^ (1 << 0) ^ (1 << 7) ^ (1 << 16);
+    const noisyGolay = cw02 ^ (1 << 0) ^ (1 << 7) ^ (1 << 16);
     const g = decodeGolay20_8(noisyGolay);
     expect(g.valid).toBe(true);
     expect(g.errors).toBe(3);
@@ -391,5 +395,145 @@ describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
       .filter((b) => b.voiceBurstIndex >= 0)
       .map((b) => b.voiceBurstIndex);
     expect(voiceIndices).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  it('decodes ETSI TS 102 361-4 DMR Tier III C_ALOHA, C_BCAST, TV_GRANT, P_CLEAR, and MBC Absolute Frequency Grants', () => {
+    // 1. Verify SysCode decoding across all 4 network models (Tiny, Small, Large, Huge)
+    const sTiny = parseDmrTier3SysCode((0 << 14) | (15 << 5) | (3 << 2) | 1);
+    expect(sTiny.model).toBe('Tiny');
+    expect(sTiny.siteLabel).toBe('T15-3');
+
+    const sSmall = parseDmrTier3SysCode((1 << 14) | (12 << 7) | (7 << 2) | 3);
+    expect(sSmall.model).toBe('Small');
+    expect(sSmall.siteLabel).toBe('S12-7');
+    expect(sSmall.par).toBe('Cat A+B');
+
+    const sLarge = parseDmrTier3SysCode((2 << 14) | (5 << 10) | (42 << 2) | 2);
+    expect(sLarge.model).toBe('Large');
+    expect(sLarge.siteLabel).toBe('L5-42');
+
+    const sHuge = parseDmrTier3SysCode((3 << 14) | (2 << 12) | (310 << 2) | 3);
+    expect(sHuge.model).toBe('Huge');
+    expect(sHuge.siteLabel).toBe('H2-310');
+
+    // 2. Build synthetic Tier III TSCC CSBKs: C_ALOHA, TV_GRANT, MBC Absolute Freq PV_GRANT, and P_CLEAR
+    const makeCsbk = (payload10: number[], mask = 0xa5a5) => {
+      const buf = new Uint8Array(12);
+      buf.set(payload10, 0);
+      const crc = computeDmrCrcCcitt(buf, 10, mask);
+      buf[10] = (crc >>> 8) & 0xff;
+      buf[11] = crc & 0xff;
+      return buf;
+    };
+
+    // C_ALOHA (0x19) for synthetic site L5-42 (0x94AA)
+    const sys16 = sLarge.raw16;
+    const alohaBytes = makeCsbk([
+      0x99, 0x00, 0x05, 0x80, 0xf8,
+      (sys16 >>> 8) & 0xff, sys16 & 0xff,
+      0x00, 0x00, 0x00,
+    ]);
+
+    // TV_GRANT (0x31): LPCN=120 (0x078), TS2 (bit3=1), Emergency=1 (bit1=1), TG=4201 (0x001069), Src=123456 (0x01E240)
+    const tvGrantBytes = makeCsbk([
+      0xb1, 0x00,
+      0x07, 0x8a, // LPCN 0x078, slot=TS2(1<<3), emerg=1(1<<1)
+      0x00, 0x10, 0x69,
+      0x01, 0xe2, 0x40,
+    ]);
+
+    // MBC Header (dt=4, mask=0xAAAA) PV_GRANT (0x30) with LPCN=4095 (0xFFF, TS1) + MBC Continuation (dt=5) CG_AP for 452.125 MHz / 462.125 MHz
+    const mbcHdrBytes = makeCsbk(
+      [
+        0x30, 0x00,
+        0xff, 0xf0, // LPCN 4095, TS1
+        0x03, 0x0d, 0x40, // Dst 200000
+        0x01, 0x86, 0xa0, // Src 100000
+      ],
+      0xaaaa,
+    );
+
+    // Pack MBC Continuation bits: bit0=LB(1), bit1=0, bits2..5=CC(3), bits6..17=LPCN(210),
+    // bits18..27=TX_Int(452), bits28..40=TX_Step(1000 -> 125 kHz), bits41..50=RX_Int(462), bits51..63=RX_Step(1000)
+    const mbcContBytes = new Uint8Array(12);
+    const writeBits = (buf: Uint8Array, start: number, len: number, val: number) => {
+      for (let i = 0; i < len; i++) {
+        const bit = (val >>> (len - 1 - i)) & 1;
+        const pos = start + i;
+        if (bit) buf[pos >>> 3] |= 1 << (7 - (pos & 7));
+      }
+    };
+    writeBits(mbcContBytes, 0, 1, 1); // LB = 1
+    writeBits(mbcContBytes, 2, 4, 3); // CC = 3
+    writeBits(mbcContBytes, 6, 12, 210); // LPCN = 210
+    writeBits(mbcContBytes, 18, 10, 452); // TX 452 MHz
+    writeBits(mbcContBytes, 28, 13, 1000); // +125 kHz = 452.125 MHz
+    writeBits(mbcContBytes, 41, 10, 462); // RX 462 MHz
+    writeBits(mbcContBytes, 51, 13, 1000); // +125 kHz = 462.125 MHz
+
+    const absParsed = parseDmrTier3MbcAbsFreq(mbcContBytes);
+    expect(absParsed.lpcn).toBe(210);
+    expect(absParsed.txFreqHz).toBe(452_125_000);
+    expect(absParsed.rxFreqHz).toBe(462_125_000);
+
+    // P_CLEAR (0x2E) releasing LPCN=120
+    const clearBytes = makeCsbk([
+      0xae, 0x00,
+      0x07, 0x80,
+      0x00, 0x10, 0x69,
+      0x01, 0xe2, 0x40,
+    ]);
+
+    const feedDataBurst = (tracker: DmrSessionTracker, dt: number, bytes12: Uint8Array, tsMs: number) => {
+      const dibits = buildDmrDataBurstDibits({
+        syncHex: 'DFF57D75DF5D',
+        colorCode: 3,
+        dataType: dt,
+        infoBytes12: bytes12,
+      });
+      return tracker.processBurst({
+        timestampMs: tsMs,
+        freqHz: 451_000_000,
+        cfoHz: 0,
+        snrDb: 22,
+        corr: 0.99,
+        syncKind: 'bs_data',
+        voiceBurstIndex: -1,
+        fixedSlot: 1,
+        dibits,
+        cachDibits: null,
+      });
+    };
+
+    const tracker = new DmrSessionTracker();
+    const pAloha1 = feedDataBurst(tracker, 3, alohaBytes, 1000);
+    const pAloha2 = feedDataBurst(tracker, 3, alohaBytes, 1060); // throttled duplicate!
+    const pTv = feedDataBurst(tracker, 3, tvGrantBytes, 1200);
+    const pMbcH = feedDataBurst(tracker, 4, mbcHdrBytes, 1400);
+    const pMbcC = feedDataBurst(tracker, 5, mbcContBytes, 1460);
+    const pClear = feedDataBurst(tracker, 3, clearBytes, 2000);
+
+    expect(pAloha1?.summary).toContain('L5-42');
+    expect(pAloha2).toBeNull();
+    expect(pTv?.summary).toContain('TV_GRANT');
+    expect(pTv?.summary).toContain('TG 4201');
+    expect(pTv?.summary).toContain('LCN 120');
+    expect(pTv?.summary).toContain('EMERGENCY');
+    expect(pMbcH).toBeNull();
+    expect(pMbcC?.summary).toContain('PV_GRANT');
+    expect(pMbcC?.summary).toContain('452.12500 MHz');
+    expect(pClear?.summary).toContain('P_CLEAR');
+
+    const st = tracker.getLiveState();
+    expect(st.tier3?.detected).toBe(true);
+    expect(st.tier3?.siteLabel).toBe('L5-42');
+    expect(st.tier3?.alohaCount).toBe(2);
+    expect(st.tier3?.grantCount).toBe(2);
+    expect(st.tier3?.activeGrants.length).toBe(2);
+    const mbcGrant = st.tier3?.activeGrants.find((g) => g.lpcn === 210);
+    expect(mbcGrant?.txFreqHz).toBe(452_125_000);
+    expect(mbcGrant?.cleared).toBe(false);
+    const clearedGrant = st.tier3?.activeGrants.find((g) => g.lpcn === 120);
+    expect(clearedGrant?.cleared).toBe(true);
   });
 });
