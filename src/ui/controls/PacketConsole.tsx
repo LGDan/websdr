@@ -978,15 +978,30 @@ const PacketConsoleInner: React.FC<PacketConsoleProps> = ({
         </div>
         <div className="header-actions">
           {isFull && packetLogPrefs && onUpdatePacketLogPrefs && (
-            <button
-              type="button"
-              className={`btn-tiny ${logSettingsOpen ? 'btn-play' : ''}`}
-              onClick={() => setLogSettingsOpen((o) => !o)}
-              title="IndexedDB persistent packet log settings, full JSONL export & import"
-            >
-              {packetLogPrefs.enabled && <span className="tab-dot live" style={{ marginRight: 4 }} />}
-              DB Log ({storedPacketCount.toLocaleString()})
-            </button>
+            <>
+              <ToggleSwitch
+                checked={packetLogPrefs.enabled}
+                disabled={!indexedDbAvailable}
+                onChange={(enabled) => onUpdatePacketLogPrefs({ enabled })}
+                label="Save to DB"
+                variant="green"
+                ariaLabel="Enable or disable saving packets to IndexedDB database"
+                title={
+                  indexedDbAvailable
+                    ? 'Enable or disable automatic saving of incoming packets to the browser IndexedDB database'
+                    : 'IndexedDB is unavailable in this browser'
+                }
+              />
+              <button
+                type="button"
+                className={`btn-tiny ${logSettingsOpen ? 'btn-play' : ''}`}
+                onClick={() => setLogSettingsOpen((o) => !o)}
+                title="IndexedDB persistent packet log settings, full JSONL export & import"
+              >
+                {packetLogPrefs.enabled && <span className="tab-dot live" style={{ marginRight: 4 }} />}
+                DB Log ({storedPacketCount.toLocaleString()})
+              </button>
+            </>
           )}
           {isFull && view === 'packets' && filteredPackets.length > 0 && (
             <button

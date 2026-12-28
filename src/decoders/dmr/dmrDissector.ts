@@ -1122,6 +1122,7 @@ export class DmrSessionTracker {
     burst: DmrRawBurst,
     voiceSlot: DmrVoiceSlotFilter = 'off',
     audioSampleRateHz = 48_000,
+    logControlPackets = true,
   ): DmrBurstProcessResult {
     this.burstCounter++;
     this.lastFreqHz = burst.freqHz;
@@ -1341,7 +1342,7 @@ export class DmrSessionTracker {
       if (fid === 0x00) {
         const t3Res = this.handleTier3Csbk(burst, slot, cc, dtName, opcode, bptc.bytes, crcOk, null);
         if (t3Res !== undefined) {
-          return { packet: t3Res, audioPcm: null, timeslot: slot };
+          return { packet: logControlPackets ? t3Res : null, audioPcm: null, timeslot: slot };
         }
       }
 
@@ -1373,6 +1374,10 @@ export class DmrSessionTracker {
         active: false,
         lastSeenMs: burst.timestampMs,
       };
+
+      if (!logControlPackets) {
+        return { packet: null, audioPcm: null, timeslot: slot };
+      }
 
       return {
         packet: {
@@ -1455,7 +1460,7 @@ export class DmrSessionTracker {
               absFreq,
             );
             if (t3Res !== undefined) {
-              return { packet: t3Res, audioPcm: null, timeslot: slot };
+              return { packet: logControlPackets ? t3Res : null, audioPcm: null, timeslot: slot };
             }
           }
         }

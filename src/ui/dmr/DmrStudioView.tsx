@@ -1202,6 +1202,7 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                                 aria-hidden="true"
                               />
                               {chLabel} · {(tr.freqHz / 1e6).toFixed(4)} MHz
+                              {tr.manual ? ' · Locked' : ''}
                               {isSpeaker ? ' 🔊' : ''}
                             </div>
                             <div className="dmr-parallel-ch-sub mono">
@@ -1567,7 +1568,13 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                           const inSpan =
                             targetFreqHz !== null &&
                             Math.abs(targetFreqHz - centerFreqHz) <= sampleRateHz * 0.46;
-                          const isFollowing = dmrTier3Traffics.some((t) => t.grantId === g.id);
+                          const followedTap = dmrTier3Traffics.find(
+                            (t) =>
+                              t.grantId === g.id ||
+                              (targetFreqHz !== null && Math.abs(t.freqHz - targetFreqHz) <= 500),
+                          );
+                          const isFollowing = Boolean(followedTap);
+                          const isManualFollow = Boolean(followedTap?.manual);
                           return (
                             <div
                               key={g.id}
@@ -1598,8 +1605,23 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                                       activeSiteObj.siteLabel,
                                     )
                                   }
+                                  title={
+                                    isManualFollow
+                                      ? `Locked onto ${(targetFreqHz / 1e6).toFixed(4)} MHz — click to unfollow`
+                                      : isFollowing
+                                        ? `Auto-following ${(targetFreqHz / 1e6).toFixed(4)} MHz — click to keep locked until you unfollow`
+                                        : inSpan
+                                          ? `Follow ${(targetFreqHz / 1e6).toFixed(4)} MHz and stay locked until you click Unfollow`
+                                          : `Retune Main VFO to ${(targetFreqHz / 1e6).toFixed(4)} MHz (outside current span)`
+                                  }
                                 >
-                                  {isFollowing ? 'Live' : inSpan ? 'Follow' : 'Tune'}
+                                  {isManualFollow
+                                    ? 'Unfollow'
+                                    : isFollowing
+                                      ? 'Pin Live'
+                                      : inSpan
+                                        ? 'Follow'
+                                        : 'Tune'}
                                 </button>
                               )}
                             </div>

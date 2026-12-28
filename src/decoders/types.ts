@@ -423,6 +423,8 @@ export interface DmrDecoderConfig {
   enabled: boolean;
   /** Live unencrypted AMBE+2 voice playback slot selector. */
   voiceSlot: DmrVoiceSlotFilter;
+  /** Emit CSBK / MBC control-channel signalling (TSCC ALOHA, broadcasts, grants, beacons) to Packet Console & DB. */
+  logControlPackets: boolean;
 }
 
 export interface DmrRawBurst {
@@ -539,6 +541,8 @@ export interface DmrTier3ActiveTraffic {
   callType: string;
   startedAtMs: number;
   lastActivityMs: number;
+  /** True when the user explicitly clicked Follow — stays locked until manually unfollowed. */
+  manual?: boolean;
 }
 
 export type DmrAudioFocus =

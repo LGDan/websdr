@@ -1170,6 +1170,20 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
             </span>
           </div>
 
+          <div className="kv-row">
+            <span title="Log CSBK / MBC control-channel traffic (Tier III ALOHA, broadcasts, grants, beacons) to Packet Console & DB. DMR Studio still tracks all sites and grants when off.">
+              Log control packets to console
+            </span>
+            <ToggleSwitch
+              checked={dmrConfig.logControlPackets}
+              onChange={(logControlPackets) => onUpdateDmrConfig({ logControlPackets })}
+              onLabel="On"
+              offLabel="Off"
+              ariaLabel="Log DMR control packets to console"
+              title="Toggle logging of DMR control signalling (CSBK / Tier III TSCC beacons, broadcasts, grants) to Packet Console and DB. Voice headers, SMS, GPS, and Talker Aliases are still logged."
+            />
+          </div>
+
           {/* Live AMBE+2 Voice Audio & Clip Recorder */}
           <div className="dmr-voice-box">
             <div className="field-label-row">
@@ -1455,7 +1469,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                     const inSpan =
                       targetFreqHz !== null &&
                       Math.abs(targetFreqHz - centerFreqHz) <= sampleRateHz * 0.46;
-                    const isFollowing = dmrTier3Traffic?.grantId === g.id;
+                    const isFollowing =
+                      dmrTier3Traffic !== null &&
+                      (dmrTier3Traffic.grantId === g.id ||
+                        (targetFreqHz !== null &&
+                          Math.abs(dmrTier3Traffic.freqHz - targetFreqHz) <= 500));
+                    const isManualFollow = isFollowing && Boolean(dmrTier3Traffic?.manual);
                     return (
                       <div
                         key={g.id}
@@ -1481,12 +1500,22 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                             className={`btn-tiny ${isFollowing ? 'btn-play' : ''}`}
                             onClick={() => onFollowDmrTier3Grant(g, targetFreqHz)}
                             title={
-                              inSpan
-                                ? `Follow ${(targetFreqHz / 1e6).toFixed(5)} MHz (LCN ${g.lpcn} TS${g.timeslot}) on simultaneous dual-tap while keeping CC locked`
-                                : `Retune Main VFO to ${(targetFreqHz / 1e6).toFixed(5)} MHz (outside current SDR span)`
+                              isManualFollow
+                                ? `Locked onto ${(targetFreqHz / 1e6).toFixed(5)} MHz — click to unfollow`
+                                : isFollowing
+                                  ? `Auto-following ${(targetFreqHz / 1e6).toFixed(5)} MHz — click to keep locked until you unfollow`
+                                  : inSpan
+                                    ? `Follow ${(targetFreqHz / 1e6).toFixed(5)} MHz (LCN ${g.lpcn} TS${g.timeslot}) and stay locked until you click Unfollow`
+                                    : `Retune Main VFO to ${(targetFreqHz / 1e6).toFixed(5)} MHz (outside current SDR span)`
                             }
                           >
-                            {isFollowing ? 'Live' : inSpan ? 'Follow' : 'Tune'}
+                            {isManualFollow
+                              ? 'Unfollow'
+                              : isFollowing
+                                ? 'Pin Live'
+                                : inSpan
+                                  ? 'Follow'
+                                  : 'Tune'}
                           </button>
                         )}
                       </div>

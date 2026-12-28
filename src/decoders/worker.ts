@@ -356,6 +356,7 @@ let lrptLastConstellation: Float32Array = new Float32Array(0);
 let dmrVoiceSlot: DmrVoiceSlotFilter = 'off';
 let dmrRecordEnabled = false;
 let dmrAudioRateHz = 48_000;
+let dmrLogControlPackets = true;
 let lastAircraftPostMs = 0;
 let lastDabPostMs = 0;
 let lastDabAudioStatusPostMs = 0;
@@ -1123,7 +1124,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
       const channelKey = b.channelKey ?? 'cc';
       const tracker = getOrCreateDmrChannelTracker(channelKey);
       const { packet, audioPcm, timeslot, callEnded, audioMeta } =
-        tracker.processBurstWithVoice(b, effectiveSlot, dmrAudioRateHz);
+        tracker.processBurstWithVoice(b, effectiveSlot, dmrAudioRateHz, dmrLogControlPackets);
       if (packet) packets.push(packet);
       if (audioPcm && audioPcm.length > 0 && audioMeta) {
         const isControl = channelKey === 'cc' || channelKey.startsWith('tscc:');
@@ -1194,7 +1195,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
             : 'ts2'
           : 'any';
       const { packet, audioPcm, timeslot, callEnded, audioMeta } =
-        tracker.processBurstWithVoice(b, slotFilter, dmrAudioRateHz);
+        tracker.processBurstWithVoice(b, slotFilter, dmrAudioRateHz, dmrLogControlPackets);
       if (packet) packets.push(packet);
       if (audioPcm && audioPcm.length > 0 && audioMeta) {
         const resolvedDstId = audioMeta.dstId ?? meta?.dstId ?? null;
@@ -1314,6 +1315,11 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
       dmrAudioRateHz = msg.audioSampleRateHz;
     }
     postOut({ type: 'dmrState', state: buildMergedDmrState() });
+    return;
+  }
+
+  if (msg.type === 'setDmrLogControl') {
+    dmrLogControlPackets = msg.enabled;
     return;
   }
 

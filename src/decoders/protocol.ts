@@ -141,6 +141,7 @@ export type DecoderWorkerInbound =
       recordEnabled?: boolean;
       audioSampleRateHz?: number;
     }
+  | { type: 'setDmrLogControl'; enabled: boolean }
   | { type: 'clearDmr' }
   | { type: 'clearTetra' }
   | { type: 'clearMpt1327' }

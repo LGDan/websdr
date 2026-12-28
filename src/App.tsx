@@ -703,6 +703,13 @@ export const App: React.FC = () => {
     setPacketLogPrefs((prev) => {
       const next: PacketLogPrefs = { ...prev, ...partial };
       savePacketLogPrefs(next);
+      if (!next.enabled) {
+        pendingPersistQueueRef.current = [];
+        if (persistFlushTimerRef.current !== null) {
+          window.clearTimeout(persistFlushTimerRef.current);
+          persistFlushTimerRef.current = null;
+        }
+      }
       if (next.maxPackets < prev.maxPackets) {
         void prunePacketLogDb(next.maxPackets).then((count) => setStoredPacketCount(count));
       }
@@ -936,9 +943,19 @@ export const App: React.FC = () => {
   const [lteState, setLteState] = useState<LteLiveState | null>(null);
   const [ismConfig, setIsmConfig] = useState<IsmDecoderConfig>(INITIAL_ISM_CONFIG);
   const [dabConfig, setDabConfig] = useState<DabDecoderConfig>(INITIAL_DAB_CONFIG);
-  const [dmrConfig, setDmrConfig] = useState<DmrDecoderConfig>({
-    enabled: false,
-    voiceSlot: 'off',
+  const [dmrConfig, setDmrConfig] = useState<DmrDecoderConfig>(() => {
+    let logControlPackets = true;
+    try {
+      const saved = localStorage.getItem('websdr.dmr.logControlPackets.v1');
+      if (saved === 'false') logControlPackets = false;
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      enabled: false,
+      voiceSlot: 'off',
+      logControlPackets,
+    };
   });
   const lastDmrVoiceSlotRef = useRef<Exclude<DmrVoiceSlotFilter, 'off'>>('any');
   const [dmrState, setDmrState] = useState<DmrLiveState | null>(null);
@@ -994,6 +1011,7 @@ export const App: React.FC = () => {
   const [lastBurstId, setLastBurstId] = useState<string | null>(null);
   const [burstsDetected, setBurstsDetected] = useState(0);
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const consoleDismissedRef = useRef(false);
 
   // Sonic Antenna Tuner + Signal Detective state (Tune tab)
   const [tuneSubTab, setTuneSubTab] = useState<'detective' | 'antenna'>('detective');
@@ -1338,6 +1356,10 @@ export const App: React.FC = () => {
       type: 'module',
     });
     decoderWorkerRef.current = decoderWorker;
+    decoderWorker.postMessage({
+      type: 'setDmrLogControl',
+      enabled: dmrConfigRef.current.logControlPackets,
+    });
 
     const flushPendingUiPackets = () => {
       if (pendingUiPacketsTimerRef.current !== null) {
@@ -1348,7 +1370,9 @@ export const App: React.FC = () => {
       if (batch.length === 0) return;
       pendingUiPacketsRef.current = [];
       setDecodedPackets((prev) => [...batch, ...prev].slice(0, 1000));
-      setConsoleOpen(true);
+      if (!consoleDismissedRef.current) {
+        setConsoleOpen(true);
+      }
     };
 
     decoderWorker.onmessage = (event: MessageEvent<DecoderWorkerOutbound>) => {
@@ -1668,7 +1692,7 @@ export const App: React.FC = () => {
         }
         if (msg.fromTrafficTap) {
           const endedTap = dmrTier3TrafficsRef.current.find((t) => t.channelKey === channelKey);
-          if (endedTap) {
+          if (endedTap && !endedTap.manual) {
             freedDmrGrantIdsRef.current.add(endedTap.grantId);
             const remaining = dmrTier3TrafficsRef.current.filter((t) => t.channelKey !== channelKey);
             dmrTier3TrafficsRef.current = remaining;
@@ -3847,6 +3871,17 @@ export const App: React.FC = () => {
     (partial: Partial<DmrDecoderConfig>) => {
       setDmrConfig((prev) => {
         const next = { ...prev, ...partial };
+        if (partial.logControlPackets !== undefined) {
+          try {
+            localStorage.setItem(
+              'websdr.dmr.logControlPackets.v1',
+              next.logControlPackets ? 'true' : 'false',
+            );
+          } catch {
+            // ignore storage errors
+          }
+          postToDecoder({ type: 'setDmrLogControl', enabled: next.logControlPackets });
+        }
         if (!next.enabled) {
           if (next.voiceSlot !== 'off') next.voiceSlot = 'off';
           if (dmrRecordingRef.current) {
@@ -3868,7 +3903,9 @@ export const App: React.FC = () => {
             ...(!next.enabled ? { dmrTrafficFreqHz: null, dmrTrafficFreqsHz: [] } : {}),
           },
         });
-        if (next.enabled) setConsoleOpen(true);
+        if (!prev.enabled && next.enabled && !consoleDismissedRef.current) {
+          setConsoleOpen(true);
+        }
         return next;
       });
     },
@@ -3894,8 +3931,8 @@ export const App: React.FC = () => {
       setDabAudioStatus(null);
       postToDecoder({ type: 'selectDabService', service: null });
       setRadio((prev) => (prev.demodPlaying ? { ...prev, demodPlaying: false } : prev));
-      setDmrConfig({ enabled: true, voiceSlot });
-      setConsoleOpen(true);
+      setDmrConfig((prev) => ({ ...prev, enabled: true, voiceSlot }));
+      if (!consoleDismissedRef.current) setConsoleOpen(true);
 
       let audioRate = 48_000;
       if (audioRef.current) {
@@ -4046,6 +4083,9 @@ export const App: React.FC = () => {
         }
         audioRef.current?.clearBuffer();
         lastLiveDmrSpeakerKeyRef.current = null;
+        if (dmrAudioFocus.mode === 'channel') {
+          handleChangeDmrAudioFocus({ mode: 'auto' });
+        }
         syncDmrTrafficTaps([]);
         return;
       }
@@ -4059,15 +4099,27 @@ export const App: React.FC = () => {
         audioRef.current?.clearBuffer();
         lastLiveDmrSpeakerKeyRef.current = null;
       }
+      if (dmrAudioFocus.mode === 'channel' && dmrAudioFocus.channelKey === channelKey) {
+        handleChangeDmrAudioFocus({ mode: 'auto' });
+      }
       syncDmrTrafficTaps(cur.filter((t) => t.channelKey !== channelKey));
     },
-    [finalizeDmrRecSlot, syncDmrTrafficTaps],
+    [dmrAudioFocus, finalizeDmrRecSlot, handleChangeDmrAudioFocus, syncDmrTrafficTaps],
   );
 
   const engageDmrTrafficTap = useCallback(
-    (grant: DmrTier3Grant, freqHz: number, pinAudio = false, siteLabel?: string | null) => {
+    (
+      grant: DmrTier3Grant,
+      freqHz: number,
+      pinAudio = false,
+      siteLabel?: string | null,
+      manual = false,
+    ) => {
       const now = Date.now();
       const channelKey = `f:${Math.round(freqHz / 500) * 500}`;
+      if (manual) {
+        freedDmrGrantIdsRef.current.delete(grant.id);
+      }
       const nextItem: DmrTier3ActiveTraffic = {
         grantId: grant.id,
         channelKey,
@@ -4081,15 +4133,23 @@ export const App: React.FC = () => {
         callType: grant.callType,
         startedAtMs: now,
         lastActivityMs: now,
+        manual,
       };
       const cur = dmrTier3TrafficsRef.current;
       const existingIdx = cur.findIndex((t) => t.channelKey === channelKey);
       let nextList: DmrTier3ActiveTraffic[];
       if (existingIdx >= 0) {
-        nextList = cur.map((t, i) => (i === existingIdx ? nextItem : t));
+        nextList = cur.map((t, i) =>
+          i === existingIdx ? { ...nextItem, manual: Boolean(manual || t.manual) } : t,
+        );
       } else {
-        // Keep up to 6 simultaneous in-span traffic channels!
-        nextList = [...cur, nextItem].slice(-6);
+        // Keep up to 6 simultaneous in-span traffic channels, prioritizing manually followed grants
+        const combined = [...cur, nextItem];
+        if (combined.length > 6) {
+          const dropIdx = combined.findIndex((t) => !t.manual);
+          combined.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+        }
+        nextList = combined;
       }
       syncDmrTrafficTaps(nextList);
       if (pinAudio) {
@@ -4117,10 +4177,24 @@ export const App: React.FC = () => {
           await handleChangeDmrVoiceSlot('any');
         }
       } else {
-        releaseDmrTrafficTap();
+        // Release auto-followed taps but preserve any manually followed channels
+        const cur = dmrTier3TrafficsRef.current;
+        const manualKept = cur.filter((t) => t.manual);
+        if (manualKept.length === 0) {
+          releaseDmrTrafficTap();
+        } else if (manualKept.length !== cur.length) {
+          for (const t of cur) {
+            if (!t.manual) {
+              finalizeDmrRecSlot(`${t.channelKey}:1`);
+              finalizeDmrRecSlot(`${t.channelKey}:2`);
+              freedDmrGrantIdsRef.current.add(t.grantId);
+            }
+          }
+          syncDmrTrafficTaps(manualKept);
+        }
       }
     },
-    [handleChangeDmrVoiceSlot, releaseDmrTrafficTap],
+    [finalizeDmrRecSlot, handleChangeDmrVoiceSlot, releaseDmrTrafficTap, syncDmrTrafficTaps],
   );
 
   const handleFollowDmrTier3Grant = useCallback(
@@ -4128,17 +4202,25 @@ export const App: React.FC = () => {
       const inSpan =
         Math.abs(freqHz - radioRef.current.centerFreqHz) <= radioRef.current.sampleRateHz * 0.46;
       if (inSpan) {
+        const channelKey = `f:${Math.round(freqHz / 500) * 500}`;
+        const existing = dmrTier3TrafficsRef.current.find(
+          (t) => t.grantId === grant.id || t.channelKey === channelKey,
+        );
+        if (existing?.manual) {
+          releaseDmrTrafficTap(existing.channelKey);
+          return;
+        }
         if (dmrConfigRef.current.voiceSlot === 'off') {
           await handleChangeDmrVoiceSlot('any');
         }
-        engageDmrTrafficTap(grant, freqHz, true, siteLabel);
+        engageDmrTrafficTap(grant, freqHz, true, siteLabel, true);
       } else {
         // Out of current SDR span -> retune Main VFO directly to the traffic channel
         await handleChangeDmrVoiceSlot(grant.timeslot === 1 ? 'ts1' : 'ts2');
         void handleSetTunedFrequency(freqHz);
       }
     },
-    [engageDmrTrafficTap, handleChangeDmrVoiceSlot],
+    [engageDmrTrafficTap, handleChangeDmrVoiceSlot, releaseDmrTrafficTap],
   );
 
   // Automatic Simultaneous Multi-Site, Multi-Channel DMR Tier III Trunk-Tracker
@@ -4176,7 +4258,7 @@ export const App: React.FC = () => {
           break;
         }
       }
-      if (outOfSpan || cleared) {
+      if (outOfSpan || (cleared && !item.manual)) {
         finalizeDmrRecSlot(`${item.channelKey}:1`);
         finalizeDmrRecSlot(`${item.channelKey}:2`);
         freedDmrGrantIdsRef.current.add(item.grantId);
@@ -4259,7 +4341,8 @@ export const App: React.FC = () => {
     const timer = window.setInterval(() => {
       const now = Date.now();
       const cur = dmrTier3TrafficsRef.current;
-      const expired = cur.filter((t) => now - t.lastActivityMs >= 3_000);
+      // Only auto-expire automatic trunk-followed channels on silence; manual follows stay locked until unfollowed
+      const expired = cur.filter((t) => !t.manual && now - t.lastActivityMs >= 3_000);
       if (expired.length === 0) return;
       for (const t of expired) {
         finalizeDmrRecSlot(`${t.channelKey}:1`);
@@ -5000,8 +5083,8 @@ export const App: React.FC = () => {
       const targetFreq = freqHz ?? radioRef.current.centerFreqHz + radioRef.current.vfoOffsetHz;
       const nextVoiceSlot: DmrVoiceSlotFilter =
         dmrConfigRef.current.voiceSlot === 'off' ? 'any' : dmrConfigRef.current.voiceSlot;
-      setDmrConfig({ enabled: true, voiceSlot: nextVoiceSlot });
-      setConsoleOpen(true);
+      setDmrConfig((prev) => ({ ...prev, enabled: true, voiceSlot: nextVoiceSlot }));
+      if (!consoleDismissedRef.current) setConsoleOpen(true);
 
       // Pause analog NFM audio & DAB audio so AMBE+2 digital speech plays cleanly without 4-FSK buzz
       setDabAudioStatus(null);
@@ -5660,10 +5743,15 @@ export const App: React.FC = () => {
     } else if (lower === 'k' || key === '`') {
       e.preventDefault();
       if (viewMode === 'packets') {
+        consoleDismissedRef.current = false;
         setViewMode('spectrum');
         setConsoleOpen(true);
       } else {
-        setConsoleOpen((o) => !o);
+        setConsoleOpen((o) => {
+          const next = !o;
+          consoleDismissedRef.current = !next;
+          return next;
+        });
       }
     }
   };
@@ -5734,6 +5822,7 @@ export const App: React.FC = () => {
   }, [handleClearPacketLogDb, postToDecoder]);
 
   const handleDockPacketConsoleBottom = useCallback(() => {
+    consoleDismissedRef.current = false;
     setViewMode('spectrum');
     setConsoleOpen(true);
   }, []);
@@ -5743,6 +5832,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleClosePacketConsole = useCallback(() => {
+    consoleDismissedRef.current = true;
     setConsoleOpen(false);
   }, []);
 
@@ -6491,7 +6581,13 @@ export const App: React.FC = () => {
                   if (lastBurstId) handleExportBurst(lastBurstId);
                 }}
                 onImportBurstFile={(f) => void handleImportBurstFile(f)}
-                onToggleConsole={() => setConsoleOpen((o) => !o)}
+                onToggleConsole={() =>
+                  setConsoleOpen((o) => {
+                    const next = !o;
+                    consoleDismissedRef.current = !next;
+                    return next;
+                  })
+                }
               />
             )}
 

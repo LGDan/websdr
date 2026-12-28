@@ -812,5 +812,60 @@ describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
     expect(stateB?.activeGrants.length).toBe(1);
     expect(stateB?.activeGrants[0].lpcn).toBe(200);
     expect(stateB?.activeGrants[0].dstId).toBe(5000);
+
+    // Suppressing control packet logging still tracks site & grants without emitting console packets
+    const silentTracker = new DmrSessionTracker();
+    const dibitsAloha = buildDmrDataBurstDibits({
+      syncHex: 'DFF57D75DF5D',
+      colorCode: 1,
+      dataType: 3,
+      infoBytes12: alohaA,
+    });
+    const dibitsGrant = buildDmrDataBurstDibits({
+      syncHex: 'DFF57D75DF5D',
+      colorCode: 1,
+      dataType: 3,
+      infoBytes12: grantA,
+    });
+    const rAloha = silentTracker.processBurstWithVoice(
+      {
+        timestampMs: 2000,
+        freqHz: 451_000_000,
+        channelKey: 'cc',
+        cfoHz: 0,
+        snrDb: 21,
+        corr: 0.99,
+        syncKind: 'bs_data',
+        voiceBurstIndex: -1,
+        fixedSlot: 1,
+        dibits: dibitsAloha,
+        cachDibits: null,
+      },
+      'off',
+      48_000,
+      false,
+    );
+    const rGrant = silentTracker.processBurstWithVoice(
+      {
+        timestampMs: 2100,
+        freqHz: 451_000_000,
+        channelKey: 'cc',
+        cfoHz: 0,
+        snrDb: 21,
+        corr: 0.99,
+        syncKind: 'bs_data',
+        voiceBurstIndex: -1,
+        fixedSlot: 1,
+        dibits: dibitsGrant,
+        cachDibits: null,
+      },
+      'off',
+      48_000,
+      false,
+    );
+    expect(rAloha.packet).toBeNull();
+    expect(rGrant.packet).toBeNull();
+    expect(silentTracker.getLiveState().tier3?.siteLabel).toBe('S10-1');
+    expect(silentTracker.getLiveState().tier3?.activeGrants.length).toBe(1);
   });
 });
