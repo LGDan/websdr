@@ -941,39 +941,50 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                         </div>
                         <div className="dmr-conv-head-right">
                           {conv.active && <span className="dmr-live-chip">LIVE</span>}
-                          {conv.dstIsGroup && conv.dstId !== null && (
-                            <button
-                              type="button"
-                              className={`btn-tiny ${
-                                dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === conv.dstId
-                                  ? 'btn-play'
-                                  : ''
-                              }`}
-                              onClick={() => {
-                                if (
-                                  dmrAudioFocus.mode === 'tg' &&
-                                  dmrAudioFocus.tgId === conv.dstId
-                                ) {
-                                  onChangeDmrAudioFocus({ mode: 'auto' });
-                                } else {
-                                  onChangeDmrAudioFocus({
-                                    mode: 'tg',
-                                    tgId: conv.dstId!,
-                                    label: conv.title,
-                                  });
+                          {conv.dstId !== null && (() => {
+                            const privateRadioIds = conv.dstIsGroup
+                              ? []
+                              : Array.from(new Set([conv.dstId, ...conv.participants])).sort(
+                                  (a, b) => a - b,
+                                );
+                            const isPinned = conv.dstIsGroup
+                              ? dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === conv.dstId
+                              : dmrAudioFocus.mode === 'private' &&
+                                dmrAudioFocus.radioIds.length === privateRadioIds.length &&
+                                privateRadioIds.every((id, i) => dmrAudioFocus.radioIds[i] === id);
+                            return (
+                              <button
+                                type="button"
+                                className={`btn-tiny ${isPinned ? 'btn-play' : ''}`}
+                                onClick={() => {
+                                  if (isPinned) {
+                                    onChangeDmrAudioFocus({ mode: 'auto' });
+                                  } else if (conv.dstIsGroup) {
+                                    onChangeDmrAudioFocus({
+                                      mode: 'tg',
+                                      tgId: conv.dstId!,
+                                      label: conv.title,
+                                    });
+                                  } else {
+                                    onChangeDmrAudioFocus({
+                                      mode: 'private',
+                                      radioIds: privateRadioIds,
+                                      label: conv.title,
+                                    });
+                                  }
+                                }}
+                                title={
+                                  isPinned
+                                    ? 'Unpin audio focus (return to Auto)'
+                                    : conv.dstIsGroup
+                                      ? `Pin live speaker audio to ${conv.title} while other channels keep recording`
+                                      : `Pin live speaker audio to both sides of ${conv.title} (${privateRadioIds.join(' ↔ ')})`
                                 }
-                              }}
-                              title={
-                                dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === conv.dstId
-                                  ? 'Unpin audio focus (return to Auto)'
-                                  : `Pin live speaker audio to ${conv.title} while other channels keep recording`
-                              }
-                            >
-                              {dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === conv.dstId
-                                ? '📌 Pinned'
-                                : '📌 Listen'}
-                            </button>
-                          )}
+                              >
+                                {isPinned ? '📌 Pinned' : '📌 Listen'}
+                              </button>
+                            );
+                          })()}
                           {conv.dstId !== null && (
                             <button
                               type="button"

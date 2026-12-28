@@ -318,7 +318,14 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
       const col =
         colorMap.get(makeDmrBookKey(tr.dstIsGroup ? 'tg' : 'radio', tr.dstId)) ??
         TG_PALETTE[Math.abs(tr.dstId) % TG_PALETTE.length];
-      const isPinned = tr.dstIsGroup && dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === tr.dstId;
+      const privIds = tr.dstIsGroup
+        ? []
+        : Array.from(new Set([tr.dstId, tr.srcId].filter((x): x is number => x > 0))).sort(
+            (a, b) => a - b,
+          );
+      const isPinned = tr.dstIsGroup
+        ? dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === tr.dstId
+        : dmrAudioFocus.mode === 'private' && dmrAudioFocus.radioIds.includes(tr.dstId);
       map.set(id, {
         id,
         label,
@@ -327,7 +334,11 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
         isTraffic: true,
         isSpeaking: speakingChKey === tr.channelKey && speakingSlot === tr.timeslot,
         isPinned,
-        pinFocus: tr.dstIsGroup ? { mode: 'tg', tgId: tr.dstId, label } : null,
+        pinFocus: tr.dstIsGroup
+          ? { mode: 'tg', tgId: tr.dstId, label }
+          : privIds.length > 0
+            ? { mode: 'private', radioIds: privIds, label }
+            : null,
       });
     }
 
@@ -353,11 +364,17 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
         (tx.dstId !== null
           ? colorMap.get(makeDmrBookKey(tx.dstIsGroup ? 'tg' : 'radio', tx.dstId))
           : undefined) ?? TG_PALETTE[Math.abs(tx.dstId ?? tx.timeslot) % TG_PALETTE.length];
+      const privIds =
+        !tx.dstIsGroup && tx.dstId !== null
+          ? Array.from(
+              new Set([tx.dstId, ...(tx.srcId !== null ? [tx.srcId] : [])]),
+            ).sort((a, b) => a - b)
+          : [];
       const isPinned =
-        tx.dstIsGroup &&
         tx.dstId !== null &&
-        dmrAudioFocus.mode === 'tg' &&
-        dmrAudioFocus.tgId === tx.dstId;
+        (tx.dstIsGroup
+          ? dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === tx.dstId
+          : dmrAudioFocus.mode === 'private' && dmrAudioFocus.radioIds.includes(tx.dstId));
       map.set(id, {
         id,
         label,
@@ -367,7 +384,11 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
         isSpeaking: speakingHere,
         isPinned,
         pinFocus:
-          tx.dstIsGroup && tx.dstId !== null ? { mode: 'tg', tgId: tx.dstId, label } : null,
+          tx.dstId !== null
+            ? tx.dstIsGroup
+              ? { mode: 'tg', tgId: tx.dstId, label }
+              : { mode: 'private', radioIds: privIds, label }
+            : null,
       });
     }
 

@@ -163,6 +163,7 @@ function decideDmrPlayLive(opts: {
   channelKey: string;
   siteLabel?: string | null;
   slot: 1 | 2;
+  srcId: number | null;
   dstId: number | null;
   dstIsGroup: boolean;
   now: number;
@@ -220,6 +221,33 @@ function decideDmrPlayLive(opts: {
     return false;
   }
 
+  if (dmrAudioFocus.mode === 'private') {
+    if (opts.dstIsGroup) return false;
+    const ids = dmrAudioFocus.radioIds;
+    if (ids.length === 0) return false;
+    const matched =
+      ids.length >= 2 && opts.srcId !== null && opts.dstId !== null
+        ? ids.includes(opts.srcId) && ids.includes(opts.dstId)
+        : (opts.srcId !== null && ids.includes(opts.srcId)) ||
+          (opts.dstId !== null && ids.includes(opts.dstId));
+    if (!matched) return false;
+    const ownerExpired =
+      !dmrAudioOwner || opts.now - dmrAudioOwner.lastAudioMs > DMR_AUDIO_OWNER_HOLD_MS;
+    if (
+      ownerExpired ||
+      (dmrAudioOwner!.channelKey === opts.channelKey && dmrAudioOwner!.slot === opts.slot)
+    ) {
+      dmrAudioOwner = {
+        source: opts.source,
+        channelKey: opts.channelKey,
+        slot: opts.slot,
+        lastAudioMs: opts.now,
+      };
+      return true;
+    }
+    return false;
+  }
+
   // Auto mode: active Tier III traffic channels take speaker priority over TSCC control channels
   const isControlChannel = opts.channelKey === 'cc' || opts.channelKey.startsWith('tscc:');
   if (opts.source === 'cc' && isControlChannel && dmrTrafficMetas.size > 0) {
@@ -253,9 +281,22 @@ function buildMergedDmrState() {
   cc.activeAudioChannelKey = ownerLive ? dmrAudioOwner!.channelKey : null;
   cc.activeParallelCount = dmrChannelTrackers.size;
 
-  // Collect ALL detected Tier III TSCC sites (Main VFO + extra TSCCs + Parallel Monitor channels)
+  // Collect ONLY genuine Tier III TSCC sites (must have C_ALOHA / SysCode / Grants — never
+  // traffic channels that merely sent P_CLEAR / P_PROTECT / C_ACK).
+  const isGenuineTscc = (
+    t3: NonNullable<typeof cc.tier3> | null | undefined,
+    chKey: string,
+  ): t3 is NonNullable<typeof cc.tier3> => {
+    if (!t3?.detected) return false;
+    // Traffic-channel taps ('f:...') are only TSCCs if they actually broadcast C_ALOHA with a SysCode
+    if (chKey.startsWith('f:')) {
+      return t3.alohaCount > 0 && t3.sysCodeHex !== null;
+    }
+    return t3.alohaCount > 0 || t3.grantCount > 0 || t3.sysCodeHex !== null;
+  };
+
   const siteMap = new Map<string, NonNullable<typeof cc.tier3>>();
-  if (cc.tier3?.detected) {
+  if (isGenuineTscc(cc.tier3, 'cc')) {
     const k = cc.tier3.siteLabel ?? `cc:${Math.round(cc.tier3.ccFreqHz / 1_000)}`;
     siteMap.set(k, { ...cc.tier3, channelKey: 'cc' });
   }
@@ -274,7 +315,7 @@ function buildMergedDmrState() {
       cc.framesDecoded += tr.framesDecoded;
     }
 
-    if (tr.tier3?.detected) {
+    if (isGenuineTscc(tr.tier3, chKey)) {
       const sKey = tr.tier3.siteLabel ?? `${chKey}:${Math.round(tr.tier3.ccFreqHz / 1_000)}`;
       const existingSite = siteMap.get(sKey);
       if (
@@ -313,9 +354,9 @@ function buildMergedDmrState() {
 
   const tier3Sites = Array.from(siteMap.values());
   cc.tier3Sites = tier3Sites;
-  if (!cc.tier3?.detected && tier3Sites.length > 0) {
-    cc.tier3 = tier3Sites[0];
-  } else if (cc.tier3?.detected) {
+  if (!isGenuineTscc(cc.tier3, 'cc')) {
+    cc.tier3 = tier3Sites[0] ?? null;
+  } else {
     cc.tier3 = { ...cc.tier3, channelKey: 'cc' };
   }
 
@@ -1135,6 +1176,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
           channelKey,
           siteLabel: trackerSiteLabel,
           slot: audioMeta.timeslot,
+          srcId: audioMeta.srcId,
           dstId: audioMeta.dstId,
           dstIsGroup: audioMeta.dstIsGroup,
           now,
@@ -1198,6 +1240,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         tracker.processBurstWithVoice(b, slotFilter, dmrAudioRateHz, dmrLogControlPackets);
       if (packet) packets.push(packet);
       if (audioPcm && audioPcm.length > 0 && audioMeta) {
+        const resolvedSrcId = audioMeta.srcId ?? meta?.srcId ?? null;
         const resolvedDstId = audioMeta.dstId ?? meta?.dstId ?? null;
         const resolvedDstIsGroup =
           audioMeta.dstId !== null ? audioMeta.dstIsGroup : meta?.dstIsGroup ?? false;
@@ -1207,6 +1250,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
           channelKey,
           siteLabel: meta?.siteLabel ?? null,
           slot: audioMeta.timeslot,
+          srcId: resolvedSrcId,
           dstId: resolvedDstId,
           dstIsGroup: resolvedDstIsGroup,
           now,

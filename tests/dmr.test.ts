@@ -867,5 +867,71 @@ describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
     expect(rGrant.packet).toBeNull();
     expect(silentTracker.getLiveState().tier3?.siteLabel).toBe('S10-1');
     expect(silentTracker.getLiveState().tier3?.activeGrants.length).toBe(1);
+
+    // Traffic channel receiving P_CLEAR alone must NOT be misclassified as a Tier III TSCC site
+    const trafficOnlyTracker = new DmrSessionTracker();
+    const clearBytes = makeCsbk([
+      0xae, 0x00,
+      0x06, 0x40, // LPCN 100
+      0x00, 0x0b, 0xb8, // TG 3000
+      0x01, 0x86, 0xa5, // Src 100005
+    ]);
+    const dibitsClear = buildDmrDataBurstDibits({
+      syncHex: 'DFF57D75DF5D',
+      colorCode: 1,
+      dataType: 3,
+      infoBytes12: clearBytes,
+    });
+    trafficOnlyTracker.processBurstWithVoice(
+      {
+        timestampMs: Date.now(),
+        freqHz: 451_250_000,
+        channelKey: 'f:451250000',
+        cfoHz: 0,
+        snrDb: 20,
+        corr: 0.99,
+        syncKind: 'bs_data',
+        voiceBurstIndex: -1,
+        fixedSlot: 1,
+        dibits: dibitsClear,
+        cachDibits: null,
+      },
+      'off',
+      48_000,
+      false,
+    );
+    expect(trafficOnlyTracker.getLiveState().tier3).toBeNull();
+
+    // Stale voice slot (>1.8s old without Terminator) must expire to active=false
+    const staleSlotTracker = new DmrSessionTracker();
+    const voiceHdr = new Uint8Array([
+      0x00, 0x00, 0x00,
+      0x00, 0x03, 0xe8,
+      0x01, 0x86, 0xa1,
+      0x00, 0x00, 0x00,
+    ]);
+    const dibitsVoiceHdr = buildDmrDataBurstDibits({
+      syncHex: 'DFF57D75DF5D',
+      colorCode: 1,
+      dataType: 1,
+      infoBytes12: voiceHdr,
+    });
+    staleSlotTracker.processBurstWithVoice(
+      {
+        timestampMs: Date.now() - 5_000,
+        freqHz: 451_250_000,
+        channelKey: 'cc',
+        cfoHz: 0,
+        snrDb: 20,
+        corr: 0.99,
+        syncKind: 'bs_data',
+        voiceBurstIndex: -1,
+        fixedSlot: 2,
+        dibits: dibitsVoiceHdr,
+        cachDibits: null,
+      },
+      'off',
+    );
+    expect(staleSlotTracker.getLiveState().slot2?.active).toBe(false);
   });
 });

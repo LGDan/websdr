@@ -1063,8 +1063,24 @@ export class DmrSessionTracker {
       framesDecoded: this.framesDecoded,
       voiceFramesDecoded: this.voiceFramesDecoded,
       voiceAudioActive: this.lastVoiceAudioMs > 0 && now - this.lastVoiceAudioMs < 1_200,
-      slot1: this.slots[1] ? { ...this.slots[1] } : null,
-      slot2: this.slots[2] ? { ...this.slots[2] } : null,
+      slot1: this.slots[1]
+        ? {
+            ...this.slots[1],
+            active:
+              this.slots[1].active &&
+              this.slots[1].lastSeenMs > 0 &&
+              now - this.slots[1].lastSeenMs < 1_800,
+          }
+        : null,
+      slot2: this.slots[2]
+        ? {
+            ...this.slots[2],
+            active:
+              this.slots[2].active &&
+              this.slots[2].lastSeenMs > 0 &&
+              now - this.slots[2].lastSeenMs < 1_800,
+          }
+        : null,
       seenRadios,
       recentMessages: this.recentMessages.slice(0, 15).map((m) => ({ ...m })),
       tier3,
@@ -1125,6 +1141,22 @@ export class DmrSessionTracker {
     logControlPackets = true,
   ): DmrBurstProcessResult {
     this.burstCounter++;
+    // If the user retuned the VFO away from a previously locked TSCC (>5 kHz jump), clear stale TSCC lock
+    if (
+      this.tier3Detected &&
+      this.tier3CcFreqHz > 0 &&
+      burst.freqHz > 0 &&
+      Math.abs(burst.freqHz - this.tier3CcFreqHz) > 5_000
+    ) {
+      this.tier3Detected = false;
+      this.tier3SysCode = null;
+      this.tier3CcFreqHz = 0;
+      this.tier3AlohaCount = 0;
+      this.tier3BcastCount = 0;
+      this.tier3GrantCount = 0;
+      this.tier3Grants = [];
+      this.tier3AdjacentSites.clear();
+    }
     this.lastFreqHz = burst.freqHz;
     this.lastSnrDb = burst.snrDb;
     this.lastSyncKind = burst.syncKind;
@@ -2227,13 +2259,14 @@ export class DmrSessionTracker {
     }
 
     // 4. P_CLEAR (0x2E) — Traffic Channel Release
+    // NOTE: Traffic channels (TCH) also transmit P_CLEAR on call teardown, so P_CLEAR alone
+    // MUST NOT mark a channel as a Tier III TSCC control site!
     if (opcode === 0x2e) {
       if (!crcOk) return null;
       const lpcn = ((bytes[2] << 4) | (bytes[3] >>> 4)) & 0xfff;
       const dstId = (bytes[4] << 16) | (bytes[5] << 8) | bytes[6];
       const srcId = (bytes[7] << 16) | (bytes[8] << 8) | bytes[9];
 
-      this.tier3Detected = true;
       for (const g of this.tier3Grants) {
         if (!g.cleared && (g.lpcn === lpcn || (dstId > 0 && g.dstId === dstId))) {
           g.cleared = true;
@@ -2276,7 +2309,6 @@ export class DmrSessionTracker {
       const newLpcn = ((bytes[2] << 4) | (bytes[3] >>> 4)) & 0xfff;
       const mask = bytes[4] & 0x1f;
       const msAddr = (bytes[7] << 16) | (bytes[8] << 8) | bytes[9];
-      this.tier3Detected = true;
       return {
         id: `dmr-${burst.timestampMs}-${this.burstCounter}`,
         timestampMs: burst.timestampMs,
@@ -2308,6 +2340,7 @@ export class DmrSessionTracker {
     }
 
     // 6. C_AHOY (0x1C), C_ACKD (0x20), C_ACKU (0x21), C_NACKD (0x26), C_RAND (0x29), P_PROTECT (0x2F)
+    // NOTE: P_PROTECT and C_ACK* also occur on Traffic Channels — do not mark a channel as a TSCC site from these alone.
     if (
       opcode === 0x1c ||
       opcode === 0x20 ||
@@ -2319,7 +2352,6 @@ export class DmrSessionTracker {
       if (!crcOk) return null;
       const dstId = (bytes[4] << 16) | (bytes[5] << 8) | bytes[6];
       const srcId = (bytes[7] << 16) | (bytes[8] << 8) | bytes[9];
-      this.tier3Detected = true;
       if (srcId > 0) {
         this.upsertSeenRadio(srcId, slot, cc, burst.timestampMs, { dstId, dstIsGroup: false });
       }

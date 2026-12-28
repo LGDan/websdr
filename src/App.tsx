@@ -1398,30 +1398,48 @@ export const App: React.FC = () => {
         const nowStateMs = Date.now();
         for (const slotNum of [1, 2] as const) {
           const info = slotNum === 1 ? msg.state.slot1 : msg.state.slot2;
-          if (!info || !info.active || (info.srcId === null && info.dstId === null)) continue;
           const k = `cc:${slotNum}`;
           const cur = dmrActiveTxRef.current.get(k);
+          const isSlotLive =
+            Boolean(info) &&
+            info!.active &&
+            info!.lastSeenMs > 0 &&
+            nowStateMs - info!.lastSeenMs < 1_800 &&
+            (info!.srcId !== null || info!.dstId !== null);
+          if (!isSlotLive) {
+            if (cur && nowStateMs - cur.record.endedAtMs >= 1_600) {
+              const closedId = cur.record.id;
+              dmrActiveTxRef.current.delete(k);
+              setDmrTransmissions((prev) =>
+                prev.map((tx) =>
+                  tx.id === closedId ? { ...tx, active: false, isSpeakingLive: false } : tx,
+                ),
+              );
+            }
+            continue;
+          }
+          const slotSeenMs = Math.min(nowStateMs, info!.lastSeenMs);
           const sameCaller =
             cur &&
-            (cur.record.srcId === info.srcId || cur.record.srcId === null || info.srcId === null) &&
-            (cur.record.dstId === info.dstId || cur.record.dstId === null || info.dstId === null) &&
-            nowStateMs - cur.record.endedAtMs < 2_000;
+            (cur.record.srcId === info!.srcId || cur.record.srcId === null || info!.srcId === null) &&
+            (cur.record.dstId === info!.dstId || cur.record.dstId === null || info!.dstId === null) &&
+            slotSeenMs - cur.record.endedAtMs < 2_000;
           if (!cur || !sameCaller) {
             const newRec: DmrTransmissionRecord = {
-              id: `dmr-tx-${nowStateMs}-cc${slotNum}-${Math.random().toString(36).slice(2, 6)}`,
-              startedAtMs: nowStateMs,
-              endedAtMs: nowStateMs,
+              id: `dmr-tx-${slotSeenMs}-cc${slotNum}-${Math.random().toString(36).slice(2, 6)}`,
+              startedAtMs: slotSeenMs,
+              endedAtMs: slotSeenMs,
               source: 'cc',
               channelKey: 'cc',
               freqHz: msg.state.freqHz,
               lpcn: null,
               timeslot: slotNum,
-              colorCode: info.colorCode,
-              srcId: info.srcId,
-              dstId: info.dstId,
-              dstIsGroup: info.dstIsGroup,
-              talkerAlias: info.talkerAlias,
-              encrypted: info.encrypted,
+              colorCode: info!.colorCode,
+              srcId: info!.srcId,
+              dstId: info!.dstId,
+              dstIsGroup: info!.dstIsGroup,
+              talkerAlias: info!.talkerAlias,
+              encrypted: info!.encrypted,
               active: true,
               isSpeakingLive: false,
               clipId: null,
@@ -1432,21 +1450,22 @@ export const App: React.FC = () => {
           } else {
             const updated: DmrTransmissionRecord = {
               ...cur.record,
-              endedAtMs: Math.max(cur.record.endedAtMs, nowStateMs),
-              srcId: info.srcId ?? cur.record.srcId,
-              dstId: info.dstId ?? cur.record.dstId,
-              dstIsGroup: info.dstId !== null ? info.dstIsGroup : cur.record.dstIsGroup,
-              talkerAlias: info.talkerAlias ?? cur.record.talkerAlias,
-              encrypted: info.encrypted,
+              endedAtMs: Math.max(cur.record.endedAtMs, slotSeenMs),
+              srcId: info!.srcId ?? cur.record.srcId,
+              dstId: info!.dstId ?? cur.record.dstId,
+              dstIsGroup: info!.dstId !== null ? info!.dstIsGroup : cur.record.dstIsGroup,
+              talkerAlias: info!.talkerAlias ?? cur.record.talkerAlias,
+              encrypted: info!.encrypted,
               active: true,
             };
             const metaChanged =
               updated.srcId !== cur.record.srcId ||
               updated.dstId !== cur.record.dstId ||
               updated.talkerAlias !== cur.record.talkerAlias ||
-              updated.encrypted !== cur.record.encrypted;
+              updated.encrypted !== cur.record.encrypted ||
+              updated.endedAtMs > cur.record.endedAtMs;
             cur.record = updated;
-            if (metaChanged || nowStateMs - cur.lastPushMs >= 650) {
+            if (metaChanged && nowStateMs - cur.lastPushMs >= 450) {
               cur.lastPushMs = nowStateMs;
               setDmrTransmissions((prev) =>
                 prev.map((tx) => (tx.id === updated.id ? updated : tx)),
