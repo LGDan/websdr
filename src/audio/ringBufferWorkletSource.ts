@@ -18,9 +18,14 @@ class SdrRingBufferProcessor extends AudioWorkletProcessor {
     this.writeIndex = 0;
     this.available = 0;
     this.monoTargetFill = 4096;
-    this.stereoTargetFill = 19200; // 400 ms headroom for 120 ms DAB+ superframes
-    this.stereoPrebuffer = 5760;   // 120 ms initial prebuffer before releasing stereo DAB
+    this.stereoTargetFill = 19200; // 400 ms headroom for DAB+ / DMR bursts
+    this.stereoPrebuffer = 4320;   // 90 ms initial prebuffer before releasing burst audio
     this.bufferingStereo = false;
+    this.emptyBlocks = 0;
+    this.lastL = 0;
+    this.lastR = 0;
+    this.fadeInRemaining = 0;
+    this.fadeInTotal = 128;
 
     this.port.onmessage = (event) => {
       const data = event.data;
@@ -29,10 +34,13 @@ class SdrRingBufferProcessor extends AudioWorkletProcessor {
         this.writeIndex = 0;
         this.available = 0;
         this.bufferingStereo = false;
+        this.emptyBlocks = 0;
+        this.fadeInRemaining = this.fadeInTotal;
         return;
       }
       if (data instanceof Float32Array) {
         this.bufferingStereo = false;
+        this.emptyBlocks = 0;
         this.pushMono(data);
         return;
       }
@@ -69,7 +77,8 @@ class SdrRingBufferProcessor extends AudioWorkletProcessor {
     const len = Math.min(left.length, right.length);
     if (len === 0) return;
 
-    if (this.available === 0) {
+    // Only re-enter prebuffer after a genuine pause (> 4 empty blocks ~ 11 ms), not a 1 ms jitter blip
+    if (this.available === 0 && this.emptyBlocks >= 4) {
       this.bufferingStereo = true;
     }
 
@@ -94,6 +103,8 @@ class SdrRingBufferProcessor extends AudioWorkletProcessor {
 
     if (this.bufferingStereo && this.available >= this.stereoPrebuffer) {
       this.bufferingStereo = false;
+      this.emptyBlocks = 0;
+      this.fadeInRemaining = this.fadeInTotal;
     }
   }
 
@@ -105,31 +116,64 @@ class SdrRingBufferProcessor extends AudioWorkletProcessor {
     const frames = ch0.length;
 
     if (this.bufferingStereo) {
-      ch0.fill(0);
-      if (ch1) ch1.fill(0);
+      // Smoothly decay any residual tail to zero
+      for (let i = 0; i < frames; i++) {
+        this.lastL *= 0.92;
+        this.lastR *= 0.92;
+        ch0[i] = this.lastL;
+        if (ch1) ch1[i] = this.lastR;
+      }
       return true;
     }
 
     if (this.available >= frames) {
+      this.emptyBlocks = 0;
       for (let i = 0; i < frames; i++) {
-        ch0[i] = this.bufL[this.readIndex];
-        if (ch1) ch1[i] = this.bufR[this.readIndex];
+        let sL = this.bufL[this.readIndex];
+        let sR = this.bufR[this.readIndex];
+        if (this.fadeInRemaining > 0) {
+          const g = 1 - this.fadeInRemaining / this.fadeInTotal;
+          sL *= g;
+          sR *= g;
+          this.fadeInRemaining--;
+        }
+        ch0[i] = sL;
+        if (ch1) ch1[i] = sR;
+        this.lastL = sL;
+        this.lastR = sR;
         this.readIndex = (this.readIndex + 1) % this.capacity;
       }
       this.available -= frames;
     } else {
       let i = 0;
       while (i < frames && this.available > 0) {
-        ch0[i] = this.bufL[this.readIndex];
-        if (ch1) ch1[i] = this.bufR[this.readIndex];
+        let sL = this.bufL[this.readIndex];
+        let sR = this.bufR[this.readIndex];
+        if (this.fadeInRemaining > 0) {
+          const g = 1 - this.fadeInRemaining / this.fadeInTotal;
+          sL *= g;
+          sR *= g;
+          this.fadeInRemaining--;
+        }
+        ch0[i] = sL;
+        if (ch1) ch1[i] = sR;
+        this.lastL = sL;
+        this.lastR = sR;
         this.readIndex = (this.readIndex + 1) % this.capacity;
         this.available--;
         i++;
       }
+      // Soft exponential underrun fade-out (eliminates hard click/pop on brief RF dropout)
       while (i < frames) {
-        ch0[i] = 0;
-        if (ch1) ch1[i] = 0;
+        this.lastL *= 0.92;
+        this.lastR *= 0.92;
+        ch0[i] = this.lastL;
+        if (ch1) ch1[i] = this.lastR;
         i++;
+      }
+      this.emptyBlocks++;
+      if (this.emptyBlocks === 1) {
+        this.fadeInRemaining = this.fadeInTotal;
       }
     }
 

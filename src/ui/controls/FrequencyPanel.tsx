@@ -238,19 +238,18 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
         return (
           <div className={`inline-audio-bar ${!audioOutActive ? 'is-stopped' : ''}`}>
             <button
-              className={`audio-play-btn ${demodPlaying ? 'playing' : 'stopped'}`}
+              className={`audio-play-btn ${audioOutActive ? 'playing' : 'stopped'}`}
               onClick={onToggleDemodPlay}
-              title={demodPlaying ? 'Stop analog audio demodulation' : 'Start analog audio demodulation'}
+              title={audioOutActive ? 'Stop live audio output (P)' : 'Start live audio output (P)'}
             >
               <span className="audio-play-icon" aria-hidden="true">
-                {demodPlaying ? '■' : '▶'}
+                {audioOutActive ? '■' : '▶'}
               </span>
-              <span>{demodPlaying ? 'Stop' : 'Play'}</span>
+              <span>{audioOutActive ? 'Stop' : 'Play'}</span>
             </button>
             <button
               className={`audio-mute-btn ${muted ? 'muted' : ''}`}
               onClick={onToggleMute}
-              disabled={!audioOutActive}
               title={muted ? 'Unmute speaker' : 'Mute speaker'}
               aria-label={muted ? 'Unmute speaker' : 'Mute speaker'}
             >
@@ -272,13 +271,12 @@ export const FrequencyPanel: React.FC<FrequencyPanelProps> = ({
               min={0}
               max={1}
               step={0.01}
-              disabled={!audioOutActive}
               value={muted ? 0 : volume}
               onChange={(e) => onChangeVolume(Number(e.target.value))}
               aria-label="Audio volume"
             />
             <span className="mono vol-pct">
-              {!audioOutActive ? 'OFF' : muted ? 'MUTE' : `${Math.round(volume * 100)}%`}
+              {muted ? 'MUTE' : `${Math.round(volume * 100)}%`}
             </span>
           </div>
         );

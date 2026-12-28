@@ -7,11 +7,18 @@ import {
   type DmrVoiceClip,
 } from '../src/decoders/dmr/dmrAudioRecorder';
 import {
+  contactsToBookLabels,
+  deleteDmrContact,
   loadDmrBookFromStorage,
+  loadDmrContactsFromStorage,
   lookupAmateurDmrCountry,
   makeDmrBookKey,
+  parseDmrContactsImport,
   resolveDmrLabel,
   saveDmrBookToStorage,
+  saveDmrContactsToStorage,
+  serializeDmrContactsJson,
+  upsertDmrContact,
 } from '../src/decoders/dmr/dmrBook';
 import {
   buildDmrDataBurstDibits,
@@ -535,5 +542,69 @@ describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
     expect(mbcGrant?.cleared).toBe(false);
     const clearedGrant = st.tier3?.activeGrants.find((g) => g.lpcn === 120);
     expect(clearedGrant?.cleared).toBe(true);
+  });
+
+  it('migrates legacy v1 DMR book labels into v2 contacts and imports/exports JSON & RadioID CSV', () => {
+    const mem = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+    };
+
+    // Seed legacy v1 label store and verify automatic v2 migration
+    saveDmrBookToStorage({ 'radio:500001': 'Legacy Unit', 'tg:9001': 'Ops Dispatch' }, storage);
+    let contacts = loadDmrContactsFromStorage(storage);
+    expect(contacts.length).toBe(2);
+    expect(contacts.find((c) => c.key === 'radio:500001')?.alias).toBe('Legacy Unit');
+    expect(contacts.find((c) => c.key === 'tg:9001')?.color).toBe('violet');
+
+    // Upsert with colour & notes, persist, reload, and verify v1 label map sync
+    contacts = upsertDmrContact(contacts, {
+      kind: 'radio',
+      id: 500001,
+      alias: 'Unit Alpha',
+      color: 'emerald',
+      notes: 'Primary mobile',
+    });
+    saveDmrContactsToStorage(contacts, storage);
+    const reloaded = loadDmrContactsFromStorage(storage);
+    const alpha = reloaded.find((c) => c.key === 'radio:500001');
+    expect(alpha?.alias).toBe('Unit Alpha');
+    expect(alpha?.color).toBe('emerald');
+    expect(alpha?.notes).toBe('Primary mobile');
+    expect(contactsToBookLabels(reloaded)['radio:500001']).toBe('Unit Alpha');
+
+    // JSON round-trip export & import
+    const exportedJson = serializeDmrContactsJson(reloaded);
+    const parsedJson = parseDmrContactsImport(exportedJson);
+    expect(parsedJson.ok).toBe(true);
+    if (parsedJson.ok) {
+      expect(parsedJson.contacts.length).toBe(2);
+      expect(parsedJson.contacts.some((c) => c.alias === 'Unit Alpha')).toBe(true);
+    }
+
+    // RadioID-style CSV and typed kind,id,alias,color,notes CSV import
+    const csvSample = [
+      'RADIO_ID,CALLSIGN,FIRST_NAME,CITY,COUNTRY',
+      '2359901,M0TST,Alex,Testville,UK',
+      'tg,9100,Regional Net,amber,Primary wide-area TG',
+    ].join('\n');
+    const parsedCsv = parseDmrContactsImport(csvSample);
+    expect(parsedCsv.ok).toBe(true);
+    if (parsedCsv.ok) {
+      expect(parsedCsv.contacts.length).toBe(2);
+      expect(parsedCsv.contacts[0]?.id).toBe(2359901);
+      expect(parsedCsv.contacts[0]?.alias).toBe('M0TST Alex');
+      expect(parsedCsv.contacts[1]?.kind).toBe('tg');
+      expect(parsedCsv.contacts[1]?.id).toBe(9100);
+      expect(parsedCsv.contacts[1]?.color).toBe('amber');
+    }
+
+    // Delete contact
+    const afterDel = deleteDmrContact(reloaded, 'tg:9001');
+    expect(afterDel.length).toBe(1);
+    expect(afterDel.some((c) => c.key === 'tg:9001')).toBe(false);
   });
 });

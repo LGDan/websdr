@@ -108,6 +108,8 @@ interface DecoderPanelProps {
   dmrTier3TrunkTrack: boolean;
   dmrTier3Plan: DmrTier3LcnPlan;
   dmrTier3Traffic: DmrTier3ActiveTraffic | null;
+  audioVolume?: number;
+  audioMuted?: boolean;
   tetraConfig: TetraDecoderConfig;
   tetraState: TetraLiveState | null;
   mpt1327Config: Mpt1327DecoderConfig;
@@ -196,6 +198,7 @@ interface DecoderPanelProps {
   onUpdateDmrTier3Plan: (partial: Partial<DmrTier3LcnPlan>) => void;
   onFollowDmrTier3Grant: (grant: DmrTier3Grant, freqHz: number) => void;
   onReleaseDmrTier3Traffic: () => void;
+  onOpenDmrStudio?: () => void;
   onTuneDabChannel: (block: string, freqHz: number) => void;
   onSelectDabService: (service: DabServiceInfo | null) => void;
   onTuneAcarsPreset: (region: Exclude<AcarsRegionPresetId, 'vfo'>) => void;
@@ -268,6 +271,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   dmrTier3TrunkTrack,
   dmrTier3Plan,
   dmrTier3Traffic,
+  audioVolume = 0.6,
+  audioMuted = false,
   tetraConfig,
   tetraState,
   mpt1327Config,
@@ -356,6 +361,7 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onUpdateDmrTier3Plan,
   onFollowDmrTier3Grant,
   onReleaseDmrTier3Traffic,
+  onOpenDmrStudio,
   onTuneDabChannel,
   onSelectDabService,
   onTuneAcarsPreset,
@@ -397,6 +403,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (clipAudioRef.current) {
+      clipAudioRef.current.volume = audioMuted ? 0 : Math.max(0, Math.min(1, audioVolume));
+      clipAudioRef.current.muted = audioMuted;
+    }
+  }, [audioVolume, audioMuted]);
+
   const handleTogglePlayClip = (clip: DmrVoiceClip) => {
     if (playingClipId === clip.id) {
       clipAudioRef.current?.pause();
@@ -407,6 +420,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
       clipAudioRef.current.pause();
     }
     const el = new Audio(clip.blobUrl);
+    el.volume = audioMuted ? 0 : Math.max(0, Math.min(1, audioVolume));
+    el.muted = audioMuted;
     clipAudioRef.current = el;
     setPlayingClipId(clip.id);
     el.onended = () => {
@@ -1123,6 +1138,17 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
               />
             </div>
           </div>
+
+          {onOpenDmrStudio && (
+            <button
+              type="button"
+              className="btn btn-secondary dmr-open-studio-btn"
+              onClick={onOpenDmrStudio}
+              title="Open full DMR Studio view with live TDMA visualizer, conversations, timeline, recordings, and contacts"
+            >
+              Open DMR Studio ↗
+            </button>
+          )}
 
           <button
             className="btn btn-primary"

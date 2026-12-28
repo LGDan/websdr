@@ -107,6 +107,62 @@ let dmrTrafficMeta: {
   dstId: number | null;
   dstIsGroup: boolean;
 } | null = null;
+/**
+ * Single-Voice-Owner Arbiter: guarantees ONLY ONE DMR voice stream (source + timeslot)
+ * feeds the live speaker ring buffer at a time so simultaneous TS1+TS2 calls or
+ * CC-TS2 + Dual-Tap Traffic calls NEVER mix/interleave chunks into one speaker!
+ */
+let dmrAudioOwner: {
+  source: 'cc' | 'traffic';
+  slot: 1 | 2;
+  lastAudioMs: number;
+} | null = null;
+const DMR_AUDIO_OWNER_HOLD_MS = 950;
+
+function buildMergedDmrState() {
+  const cc = dmrTracker.getLiveState();
+  const tr = dmrTrafficTracker.getLiveState();
+  const now = Date.now();
+  const ownerLive = dmrAudioOwner !== null && now - dmrAudioOwner.lastAudioMs <= DMR_AUDIO_OWNER_HOLD_MS;
+
+  if (tr.voiceAudioActive) {
+    cc.voiceAudioActive = true;
+  }
+  cc.activeAudioSlot = ownerLive ? dmrAudioOwner!.slot : null;
+  cc.activeAudioSource = ownerLive ? dmrAudioOwner!.source : null;
+  cc.voiceFramesDecoded += tr.voiceFramesDecoded;
+
+  // Merge radios & SMS heard on Tier III traffic channels into the unified directory
+  if (tr.seenRadios.length > 0) {
+    const byId = new Map(cc.seenRadios.map((r) => [r.id, r]));
+    for (const r of tr.seenRadios) {
+      const prev = byId.get(r.id);
+      if (!prev || r.lastSeenMs > prev.lastSeenMs) {
+        byId.set(r.id, {
+          ...r,
+          talkerAlias: r.talkerAlias ?? prev?.talkerAlias ?? null,
+          lastGps: r.lastGps ?? prev?.lastGps ?? null,
+          lastText: r.lastText ?? prev?.lastText ?? null,
+          callsCount: (prev?.callsCount ?? 0) + r.callsCount,
+        });
+      }
+    }
+    cc.seenRadios = Array.from(byId.values())
+      .sort((a, b) => b.lastSeenMs - a.lastSeenMs)
+      .slice(0, 32);
+  }
+  if (tr.recentMessages.length > 0) {
+    const seenIds = new Set(cc.recentMessages.map((m) => m.id));
+    for (const m of tr.recentMessages) {
+      if (!seenIds.has(m.id)) cc.recentMessages.push(m);
+    }
+    cc.recentMessages.sort((a, b) => b.timestampMs - a.timestampMs);
+    if (cc.recentMessages.length > 20) cc.recentMessages.length = 20;
+  }
+
+  return cc;
+}
+
 const tetraTracker = new TetraSessionTracker();
 const mpt1327Tracker = new Mpt1327SessionTracker();
 const vdl2Tracker = new Vdl2SessionTracker();
@@ -889,13 +945,28 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     const packets: DecodedPacket[] = [];
     const effectiveSlot: DmrVoiceSlotFilter =
       dmrVoiceSlot !== 'off' ? dmrVoiceSlot : dmrRecordEnabled ? 'any' : 'off';
-    const playLive = dmrVoiceSlot !== 'off';
+    const wantLive = dmrVoiceSlot !== 'off';
+    const now = Date.now();
 
     for (const b of msg.bursts) {
       const { packet, audioPcm, timeslot, callEnded, audioMeta } =
         dmrTracker.processBurstWithVoice(b, effectiveSlot, dmrAudioRateHz);
       if (packet) packets.push(packet);
       if (audioPcm && audioPcm.length > 0 && audioMeta) {
+        // Dual-Tap Traffic Channel has strict speaker priority over Main VFO CC bursts!
+        // In 'any' mode, lock speaker onto the first talking timeslot until 950 ms silence or Terminator.
+        let playLive = false;
+        if (wantLive && !dmrTrafficMeta) {
+          const ownerExpired =
+            !dmrAudioOwner || now - dmrAudioOwner.lastAudioMs > DMR_AUDIO_OWNER_HOLD_MS;
+          if (
+            ownerExpired ||
+            (dmrAudioOwner && dmrAudioOwner.source === 'cc' && dmrAudioOwner.slot === audioMeta.timeslot)
+          ) {
+            dmrAudioOwner = { source: 'cc', slot: audioMeta.timeslot, lastAudioMs: now };
+            playLive = true;
+          }
+        }
         postOut(
           {
             type: 'dmrAudio',
@@ -914,24 +985,24 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         );
       }
       if (callEnded) {
+        if (dmrAudioOwner && dmrAudioOwner.source === 'cc' && dmrAudioOwner.slot === timeslot) {
+          dmrAudioOwner = null;
+        }
         postOut({ type: 'dmrCallEnded', timeslot });
       }
     }
     if (packets.length > 0) {
       postOut({ type: 'packets', packets });
     }
-    const ccState = dmrTracker.getLiveState();
-    if (dmrTrafficMeta && dmrTrafficTracker.getLiveState().voiceAudioActive) {
-      ccState.voiceAudioActive = true;
-    }
-    postOut({ type: 'dmrState', state: ccState });
+    postOut({ type: 'dmrState', state: buildMergedDmrState() });
     return;
   }
 
   if (msg.type === 'dmrTrafficBursts') {
     const packets: DecodedPacket[] = [];
     const wantAudio = dmrVoiceSlot !== 'off' || dmrRecordEnabled;
-    const playLive = dmrVoiceSlot !== 'off';
+    const wantLive = dmrVoiceSlot !== 'off';
+    const now = Date.now();
     const slotFilter: DmrVoiceSlotFilter = !wantAudio
       ? 'off'
       : dmrTrafficMeta
@@ -945,6 +1016,11 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         dmrTrafficTracker.processBurstWithVoice(b, slotFilter, dmrAudioRateHz);
       if (packet) packets.push(packet);
       if (audioPcm && audioPcm.length > 0 && audioMeta) {
+        let playLive = false;
+        if (wantLive && (!dmrTrafficMeta || audioMeta.timeslot === dmrTrafficMeta.slot)) {
+          dmrAudioOwner = { source: 'traffic', slot: audioMeta.timeslot, lastAudioMs: now };
+          playLive = true;
+        }
         postOut(
           {
             type: 'dmrAudio',
@@ -965,17 +1041,16 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         );
       }
       if (callEnded && (!dmrTrafficMeta || timeslot === dmrTrafficMeta.slot)) {
+        if (dmrAudioOwner && dmrAudioOwner.source === 'traffic') {
+          dmrAudioOwner = null;
+        }
         postOut({ type: 'dmrCallEnded', timeslot, fromTrafficTap: true });
       }
     }
     if (packets.length > 0) {
       postOut({ type: 'packets', packets });
     }
-    const ccState = dmrTracker.getLiveState();
-    if (dmrTrafficTracker.getLiveState().voiceAudioActive) {
-      ccState.voiceAudioActive = true;
-    }
-    postOut({ type: 'dmrState', state: ccState });
+    postOut({ type: 'dmrState', state: buildMergedDmrState() });
     return;
   }
 
@@ -983,6 +1058,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     if (msg.freqHz === null || msg.slot === null) {
       dmrTrafficMeta = null;
       dmrTrafficTracker.reset();
+      if (dmrAudioOwner?.source === 'traffic') dmrAudioOwner = null;
     } else {
       if (!dmrTrafficMeta || Math.abs(dmrTrafficMeta.freqHz - msg.freqHz) > 2_000) {
         dmrTrafficTracker.reset();
@@ -994,12 +1070,14 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         dstId: msg.dstId ?? null,
         dstIsGroup: msg.dstIsGroup ?? false,
       };
+      dmrAudioOwner = { source: 'traffic', slot: msg.slot, lastAudioMs: Date.now() };
     }
     return;
   }
 
   if (msg.type === 'setDmrVoice') {
     dmrVoiceSlot = msg.voiceSlot;
+    if (msg.voiceSlot === 'off') dmrAudioOwner = null;
     if (msg.recordEnabled !== undefined) {
       dmrRecordEnabled = msg.recordEnabled;
     }
@@ -1014,6 +1092,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     dmrTracker.reset();
     dmrTrafficTracker.reset();
     dmrTrafficMeta = null;
+    dmrAudioOwner = null;
     postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
     return;
   }

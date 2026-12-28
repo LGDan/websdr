@@ -3,7 +3,7 @@ import { REGION_PROFILES, type RegionId } from '../../data/regionProfiles';
 import { STANDARD_SAMPLE_RATES, type DeviceInfo, type DspTelemetry } from '../../types/sdr';
 import { ErrorStrip } from './ErrorStrip';
 
-export type MainViewMode = 'spectrum' | 'radar' | 'packets' | 'astronomy';
+export type MainViewMode = 'spectrum' | 'radar' | 'packets' | 'dmr' | 'astronomy';
 
 interface DeviceBarProps {
   webUsbSupported: boolean;
@@ -13,6 +13,8 @@ interface DeviceBarProps {
   viewMode: MainViewMode;
   aircraftCount: number;
   packetCount: number;
+  dmrActive?: boolean;
+  dmrSpeaking?: boolean;
   astroScanning?: boolean;
   sampleRateHz: number;
   regionId: RegionId;
@@ -45,6 +47,8 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   viewMode,
   aircraftCount,
   packetCount,
+  dmrActive = false,
+  dmrSpeaking = false,
   astroScanning = false,
   sampleRateHz,
   regionId,
@@ -204,6 +208,16 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
           >
             Packets
             {packetCount > 0 && <span className="tab-count">{packetCount}</span>}
+          </button>
+          <button
+            role="tab"
+            aria-selected={viewMode === 'dmr'}
+            className={`view-mode-btn ${viewMode === 'dmr' ? 'active' : ''}`}
+            onClick={() => onChangeViewMode('dmr')}
+            title="Open DMR Studio (live TDMA visualizer, conversations, timeline, recordings & contacts)"
+          >
+            DMR
+            {(dmrSpeaking || dmrActive) && <span className="tab-dot live" />}
           </button>
           <button
             role="tab"

@@ -216,9 +216,9 @@ export const MobileMiniTuner: React.FC<MobileMiniTunerProps> = ({
               e.stopPropagation();
               onToggleDemodPlay();
             }}
-            aria-label={demodPlaying ? 'Stop audio' : 'Play audio'}
+            aria-label={audioRunning ? 'Stop audio' : 'Play audio'}
           >
-            {demodPlaying ? (
+            {audioRunning ? (
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                 <rect x="6" y="6" width="12" height="12" rx="2" />
               </svg>

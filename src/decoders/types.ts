@@ -556,6 +556,26 @@ export interface DmrTier3State {
   adjacentSites: DmrTier3AdjacentSite[];
 }
 
+export interface DmrTransmissionRecord {
+  id: string;
+  startedAtMs: number;
+  endedAtMs: number;
+  source: 'cc' | 'traffic';
+  freqHz: number;
+  lpcn: number | null;
+  timeslot: 1 | 2;
+  colorCode: number;
+  srcId: number | null;
+  dstId: number | null;
+  dstIsGroup: boolean;
+  talkerAlias: string | null;
+  encrypted: boolean;
+  active: boolean;
+  isSpeakingLive: boolean;
+  clipId: string | null;
+  snrDb: number;
+}
+
 export interface DmrLiveState {
   active: boolean;
   freqHz: number;
@@ -565,6 +585,8 @@ export interface DmrLiveState {
   framesDecoded: number;
   voiceFramesDecoded: number;
   voiceAudioActive: boolean;
+  activeAudioSlot?: 1 | 2 | null;
+  activeAudioSource?: 'cc' | 'traffic' | null;
   slot1: DmrCallSummary | null;
   slot2: DmrCallSummary | null;
   seenRadios: DmrSeenRadio[];

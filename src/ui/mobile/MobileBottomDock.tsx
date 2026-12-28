@@ -6,6 +6,8 @@ interface MobileBottomDockProps {
   controlsOpen: boolean;
   aircraftCount: number;
   packetCount: number;
+  dmrActive?: boolean;
+  dmrSpeaking?: boolean;
   astroScanning: boolean;
   showAstro?: boolean;
   controlsActiveDot: boolean;
@@ -18,6 +20,8 @@ export const MobileBottomDock: React.FC<MobileBottomDockProps> = ({
   controlsOpen,
   aircraftCount,
   packetCount,
+  dmrActive = false,
+  dmrSpeaking = false,
   astroScanning,
   showAstro = false,
   controlsActiveDot,
@@ -26,7 +30,7 @@ export const MobileBottomDock: React.FC<MobileBottomDockProps> = ({
 }) => {
   return (
     <nav className="m-bottom-dock-wrap" aria-label="Primary navigation">
-      <div className={`m-bottom-dock ${showAstro ? 'cols-5' : 'cols-4'}`}>
+      <div className={`m-bottom-dock ${showAstro ? 'cols-6' : 'cols-5'}`}>
         <button
           type="button"
           className={`m-dock-btn ${viewMode === 'spectrum' && !controlsOpen ? 'active' : ''}`}
@@ -79,6 +83,25 @@ export const MobileBottomDock: React.FC<MobileBottomDockProps> = ({
           {packetCount > 0 && (
             <span className="m-dock-badge">{packetCount > 99 ? '99+' : packetCount}</span>
           )}
+        </button>
+
+        <button
+          type="button"
+          className={`m-dock-btn ${viewMode === 'dmr' && !controlsOpen ? 'active' : ''}`}
+          onClick={() => onSelectView('dmr')}
+          aria-current={viewMode === 'dmr' ? 'page' : undefined}
+        >
+          <span className="m-dock-icon" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
+              <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
+              <circle cx="12" cy="12" r="2" fill="currentColor" />
+              <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
+              <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
+            </svg>
+          </span>
+          <span className="m-dock-label">DMR</span>
+          {(dmrSpeaking || dmrActive) && <span className="m-dock-dot live" />}
         </button>
 
         {showAstro && (
