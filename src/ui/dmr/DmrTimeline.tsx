@@ -1,5 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
-import type { DmrTransmissionRecord } from '../../decoders/types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  DmrAudioFocus,
+  DmrLiveState,
+  DmrTier3ActiveTraffic,
+  DmrTransmissionRecord,
+} from '../../decoders/types';
 import {
   makeDmrBookKey,
   resolveDmrLabel,
@@ -25,13 +30,31 @@ const COLOR_HEX: Record<SourceAliasColor, string> = {
 };
 
 const TG_PALETTE = ['#22d3ee', '#a78bfa', '#34d399', '#38bdf8', '#fb923c', '#f472b6'];
+const ROW_H_CSS = 28;
+
+type LaneGroupMode = 'channel' | 'talkgroup';
+
+interface TimelineLane {
+  id: string;
+  label: string;
+  sub: string;
+  accent: string;
+  isTraffic: boolean;
+  isSpeaking: boolean;
+  isPinned: boolean;
+  pinFocus: DmrAudioFocus | null;
+}
 
 interface DmrTimelineProps {
   transmissions: readonly DmrTransmissionRecord[];
+  dmrState: DmrLiveState | null;
+  dmrTier3Traffics: readonly DmrTier3ActiveTraffic[];
+  dmrAudioFocus: DmrAudioFocus;
   dmrBook: DmrBookLabels;
   dmrContacts: readonly DmrContact[];
   selectedTxId: string | null;
   onSelectTransmission: (tx: DmrTransmissionRecord) => void;
+  onChangeAudioFocus: (focus: DmrAudioFocus) => void;
 }
 
 interface HitBar {
@@ -47,15 +70,34 @@ function formatClock(ms: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
 }
 
+function channelLaneId(channelKey: string, slot: 1 | 2): string {
+  return `${channelKey}:${slot}`;
+}
+
+function tgLaneId(tx: { dstIsGroup: boolean; dstId: number | null; timeslot: 1 | 2 }): string {
+  if (tx.dstIsGroup && tx.dstId !== null) return `tg:${tx.dstId}`;
+  if (!tx.dstIsGroup && tx.dstId !== null) return `priv:${tx.dstId}`;
+  return `slot:${tx.timeslot}`;
+}
+
 export const DmrTimeline: React.FC<DmrTimelineProps> = ({
   transmissions,
+  dmrState,
+  dmrTier3Traffics,
+  dmrAudioFocus,
   dmrBook,
   dmrContacts,
   selectedTxId,
   onSelectTransmission,
+  onChangeAudioFocus,
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const barsCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const axisCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hitBarsRef = useRef<HitBar[]>([]);
+  const stableOrderRef = useRef<Map<string, number>>(new Map());
+  const nextOrderSeqRef = useRef(10);
+
+  const [groupMode, setGroupMode] = useState<LaneGroupMode>('channel');
   const [windowIdx, setWindowIdx] = useState(1); // Default 5m
   const [paused, setPaused] = useState(false);
   const pausedAtRef = useRef(Date.now());
@@ -65,16 +107,205 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
     stageW: number;
   } | null>(null);
 
-  const colorMapRef = useRef<Map<string, string>>(new Map());
-  useEffect(() => {
+  const colorMap = useMemo(() => {
     const m = new Map<string, string>();
     for (const c of dmrContacts) m.set(c.key, COLOR_HEX[c.color] ?? '#22d3ee');
-    colorMapRef.current = m;
+    return m;
   }, [dmrContacts]);
+
+  // Build stable-ordered swimlanes (rows never shuffle/jump once added!)
+  const lanes = useMemo<TimelineLane[]>(() => {
+    const order = stableOrderRef.current;
+    const ensureRank = (id: string, fixedRank?: number): number => {
+      if (fixedRank !== undefined) {
+        order.set(id, fixedRank);
+        return fixedRank;
+      }
+      const existing = order.get(id);
+      if (existing !== undefined) return existing;
+      const r = nextOrderSeqRef.current++;
+      order.set(id, r);
+      return r;
+    };
+
+    const speakingChKey = dmrState?.voiceAudioActive ? dmrState.activeAudioChannelKey ?? null : null;
+    const speakingSlot = dmrState?.voiceAudioActive ? dmrState.activeAudioSlot ?? null : null;
+
+    if (groupMode === 'channel') {
+      const map = new Map<string, TimelineLane>();
+
+      // Always keep CC TS1 & CC TS2 as stable anchor rows (zero jitter when idle)
+      for (const slot of [1, 2] as const) {
+        const id = channelLaneId('cc', slot);
+        ensureRank(id, slot);
+        const isPinned =
+          dmrAudioFocus.mode === 'channel' &&
+          dmrAudioFocus.channelKey === 'cc' &&
+          (dmrAudioFocus.slot === undefined || dmrAudioFocus.slot === slot);
+        map.set(id, {
+          id,
+          label: `CC · TS${slot}`,
+          sub: 'Main VFO',
+          accent: '#38bdf8',
+          isTraffic: false,
+          isSpeaking: speakingChKey === 'cc' && speakingSlot === slot,
+          isPinned,
+          pinFocus: { mode: 'channel', channelKey: 'cc', slot, label: `CC · TS${slot}` },
+        });
+      }
+
+      // Add currently active Tier III traffic channels
+      for (const tr of dmrTier3Traffics) {
+        const id = channelLaneId(tr.channelKey, tr.timeslot);
+        ensureRank(id);
+        const isPinned =
+          dmrAudioFocus.mode === 'channel' &&
+          dmrAudioFocus.channelKey === tr.channelKey &&
+          (dmrAudioFocus.slot === undefined || dmrAudioFocus.slot === tr.timeslot);
+        const chLabel =
+          tr.lpcn < 4095
+            ? `LCN ${tr.lpcn} · TS${tr.timeslot}`
+            : `${(tr.freqHz / 1e6).toFixed(3)} · TS${tr.timeslot}`;
+        map.set(id, {
+          id,
+          label: chLabel,
+          sub: `${(tr.freqHz / 1e6).toFixed(4)} MHz`,
+          accent: '#34d399',
+          isTraffic: true,
+          isSpeaking: speakingChKey === tr.channelKey && speakingSlot === tr.timeslot,
+          isPinned,
+          pinFocus: {
+            mode: 'channel',
+            channelKey: tr.channelKey,
+            slot: tr.timeslot,
+            label: chLabel,
+          },
+        });
+      }
+
+      // Add any other channels present in transmission history
+      for (const tx of transmissions) {
+        const chKey = tx.channelKey || (tx.source === 'traffic' ? `f:${Math.round(tx.freqHz / 500) * 500}` : 'cc');
+        const id = channelLaneId(chKey, tx.timeslot);
+        if (map.has(id)) continue;
+        ensureRank(id);
+        const isTraffic = chKey !== 'cc';
+        const chLabel =
+          isTraffic && tx.lpcn !== null && tx.lpcn < 4095
+            ? `LCN ${tx.lpcn} · TS${tx.timeslot}`
+            : isTraffic
+              ? `${(tx.freqHz / 1e6).toFixed(3)} · TS${tx.timeslot}`
+              : `CC · TS${tx.timeslot}`;
+        const isPinned =
+          dmrAudioFocus.mode === 'channel' &&
+          dmrAudioFocus.channelKey === chKey &&
+          (dmrAudioFocus.slot === undefined || dmrAudioFocus.slot === tx.timeslot);
+        map.set(id, {
+          id,
+          label: chLabel,
+          sub: `${(tx.freqHz / 1e6).toFixed(4)} MHz`,
+          accent: isTraffic ? '#22d3ee' : '#38bdf8',
+          isTraffic,
+          isSpeaking: speakingChKey === chKey && speakingSlot === tx.timeslot,
+          isPinned,
+          pinFocus: { mode: 'channel', channelKey: chKey, slot: tx.timeslot, label: chLabel },
+        });
+      }
+
+      return Array.from(map.values()).sort(
+        (a, b) => (order.get(a.id) ?? 999) - (order.get(b.id) ?? 999),
+      );
+    }
+
+    // By Talkgroup mode: one stable row per Talkgroup / Private Call
+    const map = new Map<string, TimelineLane>();
+    for (const tr of dmrTier3Traffics) {
+      const id = tgLaneId({ dstIsGroup: tr.dstIsGroup, dstId: tr.dstId, timeslot: tr.timeslot });
+      if (map.has(id)) continue;
+      ensureRank(id);
+      const label =
+        resolveDmrLabel(tr.dstIsGroup ? 'tg' : 'radio', tr.dstId, dmrBook) ??
+        `${tr.dstIsGroup ? 'TG ' : 'Priv '}${tr.dstId}`;
+      const col =
+        colorMap.get(makeDmrBookKey(tr.dstIsGroup ? 'tg' : 'radio', tr.dstId)) ??
+        TG_PALETTE[Math.abs(tr.dstId) % TG_PALETTE.length];
+      const isPinned = tr.dstIsGroup && dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === tr.dstId;
+      map.set(id, {
+        id,
+        label,
+        sub: tr.dstIsGroup ? `TG ${tr.dstId}` : `ID ${tr.dstId}`,
+        accent: col,
+        isTraffic: true,
+        isSpeaking: speakingChKey === tr.channelKey && speakingSlot === tr.timeslot,
+        isPinned,
+        pinFocus: tr.dstIsGroup ? { mode: 'tg', tgId: tr.dstId, label } : null,
+      });
+    }
+
+    for (const tx of transmissions) {
+      const id = tgLaneId(tx);
+      const speakingHere =
+        tx.active &&
+        tx.isSpeakingLive &&
+        speakingChKey === tx.channelKey &&
+        speakingSlot === tx.timeslot;
+      const existing = map.get(id);
+      if (existing) {
+        if (speakingHere) existing.isSpeaking = true;
+        continue;
+      }
+      ensureRank(id);
+      const label =
+        resolveDmrLabel(tx.dstIsGroup ? 'tg' : 'radio', tx.dstId, dmrBook) ??
+        (tx.dstId !== null
+          ? `${tx.dstIsGroup ? 'TG ' : 'Priv '}${tx.dstId}`
+          : `Slot TS${tx.timeslot}`);
+      const col =
+        (tx.dstId !== null
+          ? colorMap.get(makeDmrBookKey(tx.dstIsGroup ? 'tg' : 'radio', tx.dstId))
+          : undefined) ?? TG_PALETTE[Math.abs(tx.dstId ?? tx.timeslot) % TG_PALETTE.length];
+      const isPinned =
+        tx.dstIsGroup &&
+        tx.dstId !== null &&
+        dmrAudioFocus.mode === 'tg' &&
+        dmrAudioFocus.tgId === tx.dstId;
+      map.set(id, {
+        id,
+        label,
+        sub: tx.dstId !== null ? (tx.dstIsGroup ? `TG ${tx.dstId}` : `ID ${tx.dstId}`) : `TS${tx.timeslot}`,
+        accent: col,
+        isTraffic: tx.source === 'traffic',
+        isSpeaking: speakingHere,
+        isPinned,
+        pinFocus:
+          tx.dstIsGroup && tx.dstId !== null ? { mode: 'tg', tgId: tx.dstId, label } : null,
+      });
+    }
+
+    if (map.size === 0) {
+      map.set('empty-tg', {
+        id: 'empty-tg',
+        label: 'Waiting…',
+        sub: 'Any TG',
+        accent: '#64748b',
+        isTraffic: false,
+        isSpeaking: false,
+        isPinned: false,
+        pinFocus: null,
+      });
+    }
+
+    return Array.from(map.values()).sort(
+      (a, b) => (order.get(a.id) ?? 999) - (order.get(b.id) ?? 999),
+    );
+  }, [groupMode, transmissions, dmrTier3Traffics, dmrState, dmrAudioFocus, dmrBook, colorMap]);
 
   const stateRef = useRef({
     transmissions,
+    lanes,
+    groupMode,
     dmrBook,
+    colorMap,
     selectedTxId,
     windowOpt: WINDOW_OPTIONS[windowIdx],
     paused,
@@ -82,7 +313,10 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
   });
   stateRef.current = {
     transmissions,
+    lanes,
+    groupMode,
     dmrBook,
+    colorMap,
     selectedTxId,
     windowOpt: WINDOW_OPTIONS[windowIdx],
     paused,
@@ -90,183 +324,201 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
   };
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    const barsCanvas = barsCanvasRef.current;
+    const axisCanvas = axisCanvasRef.current;
+    if (!barsCanvas || !axisCanvas) return;
     let rafId = 0;
 
     const draw = () => {
-      const rect = canvas.getBoundingClientRect();
+      const {
+        transmissions: txs,
+        lanes: curLanes,
+        groupMode: mode,
+        dmrBook: book,
+        colorMap: cMap,
+        selectedTxId: selId,
+        windowOpt,
+        paused: isPaused,
+        hoveredId,
+      } = stateRef.current;
+
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(1, Math.round(rect.width * dpr));
-      const h = Math.max(1, Math.round(rect.height * dpr));
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
-
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        rafId = window.requestAnimationFrame(draw);
-        return;
-      }
-
-      const { transmissions: txs, dmrBook: book, selectedTxId: selId, windowOpt, paused: isPaused, hoveredId } =
-        stateRef.current;
-      const colorMap = colorMapRef.current;
       const nowMs = isPaused ? pausedAtRef.current : Date.now();
       const startMs = nowMs - windowOpt.ms;
 
-      const hasTrafficLane = txs.some((t) => t.source === 'traffic');
-      const lanes = hasTrafficLane
-        ? ([
-            { id: 'traffic', label: 'TCH' },
-            { id: 'ts1', label: 'TS1' },
-            { id: 'ts2', label: 'TS2' },
-          ] as const)
-        : ([
-            { id: 'ts1', label: 'TS1' },
-            { id: 'ts2', label: 'TS2' },
-          ] as const);
-
-      const padLeft = 36 * dpr;
-      const padRight = 10 * dpr;
-      const axisH = 16 * dpr;
-      const plotTop = 5 * dpr;
-      const plotBottom = h - axisH;
-      const plotH = Math.max(16 * dpr, plotBottom - plotTop);
-      const plotW = Math.max(1, w - padLeft - padRight);
-      const laneH = plotH / lanes.length;
-
-      const timeToX = (ts: number) => padLeft + ((ts - startMs) / windowOpt.ms) * plotW;
-
-      ctx.fillStyle = '#060b14';
-      ctx.fillRect(0, 0, w, h);
-
-      // Lane backgrounds & labels
-      ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      for (let i = 0; i < lanes.length; i++) {
-        const y0 = plotTop + i * laneH;
-        if (i % 2 === 1) {
-          ctx.fillStyle = 'rgba(30, 41, 59, 0.22)';
-          ctx.fillRect(padLeft, y0, plotW, laneH);
-        }
-        ctx.strokeStyle = 'rgba(30, 45, 74, 0.55)';
-        ctx.lineWidth = Math.max(1, dpr);
-        ctx.beginPath();
-        ctx.moveTo(0, y0 + laneH);
-        ctx.lineTo(w, y0 + laneH);
-        ctx.stroke();
-
-        ctx.fillStyle = lanes[i].id === 'traffic' ? '#67e8f9' : '#94a3b8';
-        ctx.textAlign = 'left';
-        ctx.fillText(lanes[i].label, 6 * dpr, y0 + laneH * 0.5 + 3 * dpr);
+      // 1. Bars Canvas (matches lane stack height inside fixed-height scroll area)
+      const bRect = barsCanvas.getBoundingClientRect();
+      const bw = Math.max(1, Math.round(bRect.width * dpr));
+      const bh = Math.max(1, Math.round(bRect.height * dpr));
+      if (barsCanvas.width !== bw || barsCanvas.height !== bh) {
+        barsCanvas.width = bw;
+        barsCanvas.height = bh;
       }
+      const bCtx = barsCanvas.getContext('2d');
+      const padRight = 8 * dpr;
+      const plotW = Math.max(1, bw - padRight);
+      const timeToX = (ts: number) => ((ts - startMs) / windowOpt.ms) * plotW;
 
-      // Time grid ticks
-      const firstTick = Math.ceil(startMs / windowOpt.tickMs) * windowOpt.tickMs;
-      ctx.font = `${Math.round(9 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      for (let t = firstTick; t <= nowMs; t += windowOpt.tickMs) {
-        const x = timeToX(t);
-        ctx.strokeStyle = 'rgba(30, 45, 74, 0.45)';
-        ctx.beginPath();
-        ctx.moveTo(x, plotTop);
-        ctx.lineTo(x, plotBottom);
-        ctx.stroke();
+      if (bCtx) {
+        bCtx.fillStyle = '#060b14';
+        bCtx.fillRect(0, 0, bw, bh);
 
-        const d = new Date(t);
-        const lbl = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-        ctx.fillStyle = '#64748b';
-        ctx.textAlign = 'center';
-        ctx.fillText(lbl, x, h - 4 * dpr);
-      }
-
-      // Draw transmission duration bars
-      const nextHits: HitBar[] = [];
-      const barPadY = Math.max(3 * dpr, laneH * 0.16);
-      const barH = Math.max(8 * dpr, laneH - barPadY * 2);
-
-      for (const tx of txs) {
-        const endT = tx.active ? nowMs : tx.endedAtMs;
-        if (endT < startMs || tx.startedAtMs > nowMs) continue;
-
-        const laneIdx =
-          hasTrafficLane && tx.source === 'traffic'
-            ? 0
-            : (hasTrafficLane ? 1 : 0) + (tx.timeslot === 2 ? 1 : 0);
-        const y0 = plotTop + laneIdx * laneH + barPadY;
-        const rawX0 = timeToX(Math.max(startMs, tx.startedAtMs));
-        const rawX1 = timeToX(Math.min(nowMs, endT));
-        const x0 = Math.max(padLeft, rawX0);
-        const x1 = Math.max(x0 + 5 * dpr, rawX1);
-        const bw = x1 - x0;
-
-        const targetKey =
-          tx.dstId !== null ? makeDmrBookKey(tx.dstIsGroup ? 'tg' : 'radio', tx.dstId) : '';
-        const baseColor = tx.encrypted
-          ? '#fbbf24'
-          : (targetKey && colorMap.get(targetKey)) ||
-            TG_PALETTE[Math.abs(tx.dstId ?? tx.timeslot) % TG_PALETTE.length];
-
-        const isSel = tx.id === selId;
-        const isHov = tx.id === hoveredId;
-
-        ctx.save();
-        ctx.fillStyle = baseColor;
-        ctx.globalAlpha = tx.active ? 0.92 : isSel || isHov ? 0.88 : 0.62;
-        ctx.fillRect(x0, y0, bw, barH);
-
-        if (isSel || isHov || tx.active) {
-          ctx.globalAlpha = 1;
-          ctx.strokeStyle = tx.active ? '#ecfdf5' : '#f8fafc';
-          ctx.lineWidth = Math.max(1, 1.3 * dpr);
-          ctx.strokeRect(x0, y0, bw, barH);
+        const rowH = ROW_H_CSS * dpr;
+        const laneIndexById = new Map<string, number>();
+        for (let i = 0; i < curLanes.length; i++) {
+          laneIndexById.set(curLanes[i].id, i);
+          const y0 = i * rowH;
+          if (curLanes[i].isPinned) {
+            bCtx.fillStyle = 'rgba(2, 132, 199, 0.14)';
+            bCtx.fillRect(0, y0, bw, rowH);
+          } else if (curLanes[i].isSpeaking) {
+            bCtx.fillStyle = 'rgba(16, 185, 129, 0.10)';
+            bCtx.fillRect(0, y0, bw, rowH);
+          } else if (i % 2 === 1) {
+            bCtx.fillStyle = 'rgba(30, 41, 59, 0.22)';
+            bCtx.fillRect(0, y0, bw, rowH);
+          }
+          bCtx.strokeStyle = 'rgba(30, 45, 74, 0.52)';
+          bCtx.lineWidth = Math.max(1, dpr);
+          bCtx.beginPath();
+          bCtx.moveTo(0, y0 + rowH);
+          bCtx.lineTo(bw, y0 + rowH);
+          bCtx.stroke();
         }
 
-        // Inline bar label if wide enough
-        if (bw >= 44 * dpr) {
-          const srcLabel =
-            resolveDmrLabel('radio', tx.srcId, book, tx.talkerAlias) ??
-            (tx.srcId !== null ? String(tx.srcId) : 'Voice');
-          ctx.globalAlpha = 0.95;
-          ctx.fillStyle = '#040812';
-          ctx.font = `700 ${Math.round(8.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.textAlign = 'left';
-          ctx.beginPath();
-          ctx.rect(x0 + 3 * dpr, y0, bw - 6 * dpr, barH);
-          ctx.clip();
-          ctx.fillText(
-            `${tx.clipId ? '▶ ' : ''}${srcLabel}`,
-            x0 + 4 * dpr,
-            y0 + barH * 0.5 + 3 * dpr,
-          );
-        } else if (tx.clipId) {
-          ctx.globalAlpha = 1;
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.arc(x0 + bw * 0.5, y0 + barH * 0.5, 2 * dpr, 0, Math.PI * 2);
-          ctx.fill();
+        // Vertical time gridlines
+        const firstTick = Math.ceil(startMs / windowOpt.tickMs) * windowOpt.tickMs;
+        bCtx.strokeStyle = 'rgba(30, 45, 74, 0.42)';
+        bCtx.lineWidth = Math.max(1, dpr);
+        for (let t = firstTick; t <= nowMs; t += windowOpt.tickMs) {
+          const x = timeToX(t);
+          bCtx.beginPath();
+          bCtx.moveTo(x, 0);
+          bCtx.lineTo(x, bh);
+          bCtx.stroke();
         }
-        ctx.restore();
 
-        nextHits.push({
-          tx,
-          x0: x0 / dpr,
-          x1: x1 / dpr,
-          y0: y0 / dpr,
-          y1: (y0 + barH) / dpr,
-        });
+        // Draw transmission duration bars
+        const nextHits: HitBar[] = [];
+        const barPadY = 4 * dpr;
+        const barH = Math.max(10 * dpr, rowH - barPadY * 2);
+
+        for (const tx of txs) {
+          const endT = tx.active ? nowMs : tx.endedAtMs;
+          if (endT < startMs || tx.startedAtMs > nowMs) continue;
+
+          const lid =
+            mode === 'channel'
+              ? channelLaneId(
+                  tx.channelKey ||
+                    (tx.source === 'traffic' ? `f:${Math.round(tx.freqHz / 500) * 500}` : 'cc'),
+                  tx.timeslot,
+                )
+              : tgLaneId(tx);
+          const laneIdx = laneIndexById.get(lid);
+          if (laneIdx === undefined) continue;
+
+          const y0 = laneIdx * rowH + barPadY;
+          const x0 = Math.max(0, timeToX(Math.max(startMs, tx.startedAtMs)));
+          const x1 = Math.max(x0 + 5 * dpr, timeToX(Math.min(nowMs, endT)));
+          const barW = x1 - x0;
+
+          const targetKey =
+            tx.dstId !== null ? makeDmrBookKey(tx.dstIsGroup ? 'tg' : 'radio', tx.dstId) : '';
+          const baseColor = tx.encrypted
+            ? '#fbbf24'
+            : (targetKey && cMap.get(targetKey)) ||
+              TG_PALETTE[Math.abs(tx.dstId ?? tx.timeslot) % TG_PALETTE.length];
+
+          const isSel = tx.id === selId;
+          const isHov = tx.id === hoveredId;
+
+          bCtx.save();
+          bCtx.fillStyle = baseColor;
+          bCtx.globalAlpha = tx.active ? 0.92 : isSel || isHov ? 0.88 : 0.65;
+          bCtx.fillRect(x0, y0, barW, barH);
+
+          if (isSel || isHov || tx.active) {
+            bCtx.globalAlpha = 1;
+            bCtx.strokeStyle = tx.active ? '#ecfdf5' : '#f8fafc';
+            bCtx.lineWidth = Math.max(1, 1.3 * dpr);
+            bCtx.strokeRect(x0, y0, barW, barH);
+          }
+
+          if (barW >= 44 * dpr) {
+            const srcLabel =
+              resolveDmrLabel('radio', tx.srcId, book, tx.talkerAlias) ??
+              (tx.srcId !== null ? String(tx.srcId) : 'Voice');
+            const suffix =
+              mode === 'talkgroup' && tx.lpcn !== null && tx.lpcn < 4095 ? ` [L${tx.lpcn}]` : '';
+            bCtx.globalAlpha = 0.95;
+            bCtx.fillStyle = '#040812';
+            bCtx.font = `700 ${Math.round(8.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+            bCtx.textAlign = 'left';
+            bCtx.beginPath();
+            bCtx.rect(x0 + 3 * dpr, y0, barW - 6 * dpr, barH);
+            bCtx.clip();
+            bCtx.fillText(
+              `${tx.clipId ? '▶ ' : ''}${srcLabel}${suffix}`,
+              x0 + 4 * dpr,
+              y0 + barH * 0.5 + 3 * dpr,
+            );
+          } else if (tx.clipId) {
+            bCtx.globalAlpha = 1;
+            bCtx.fillStyle = '#ffffff';
+            bCtx.beginPath();
+            bCtx.arc(x0 + barW * 0.5, y0 + barH * 0.5, 2 * dpr, 0, Math.PI * 2);
+            bCtx.fill();
+          }
+          bCtx.restore();
+
+          nextHits.push({
+            tx,
+            x0: x0 / dpr,
+            x1: x1 / dpr,
+            y0: y0 / dpr,
+            y1: (y0 + barH) / dpr,
+          });
+        }
+
+        // Playhead hairline
+        const nowX = timeToX(nowMs);
+        bCtx.strokeStyle = isPaused ? 'rgba(251, 191, 36, 0.78)' : 'rgba(52, 211, 153, 0.88)';
+        bCtx.lineWidth = Math.max(1, 1.5 * dpr);
+        bCtx.beginPath();
+        bCtx.moveTo(nowX, 0);
+        bCtx.lineTo(nowX, bh);
+        bCtx.stroke();
+
+        hitBarsRef.current = nextHits;
       }
 
-      // Live "Now" hairline on right edge
-      const nowX = timeToX(nowMs);
-      ctx.strokeStyle = isPaused ? 'rgba(251, 191, 36, 0.7)' : 'rgba(52, 211, 153, 0.85)';
-      ctx.lineWidth = Math.max(1, 1.5 * dpr);
-      ctx.beginPath();
-      ctx.moveTo(nowX, plotTop);
-      ctx.lineTo(nowX, plotBottom);
-      ctx.stroke();
+      // 2. Sticky Bottom Time Axis Canvas (always visible regardless of vertical lane scroll!)
+      const aRect = axisCanvas.getBoundingClientRect();
+      const aw = Math.max(1, Math.round(aRect.width * dpr));
+      const ah = Math.max(1, Math.round(aRect.height * dpr));
+      if (axisCanvas.width !== aw || axisCanvas.height !== ah) {
+        axisCanvas.width = aw;
+        axisCanvas.height = ah;
+      }
+      const aCtx = axisCanvas.getContext('2d');
+      if (aCtx) {
+        aCtx.fillStyle = '#070d19';
+        aCtx.fillRect(0, 0, aw, ah);
+        const aPlotW = Math.max(1, aw - padRight);
+        const aTimeToX = (ts: number) => ((ts - startMs) / windowOpt.ms) * aPlotW;
+        const firstTick = Math.ceil(startMs / windowOpt.tickMs) * windowOpt.tickMs;
+        aCtx.font = `${Math.round(9 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        aCtx.fillStyle = '#64748b';
+        aCtx.textAlign = 'center';
+        for (let t = firstTick; t <= nowMs; t += windowOpt.tickMs) {
+          const x = aTimeToX(t);
+          const d = new Date(t);
+          const lbl = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+          aCtx.fillText(lbl, Math.max(18 * dpr, Math.min(aw - 18 * dpr, x)), ah - 4 * dpr);
+        }
+      }
 
-      hitBarsRef.current = nextHits;
       rafId = window.requestAnimationFrame(draw);
     };
 
@@ -287,13 +539,46 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
     return null;
   };
 
+  const stackHeightPx = Math.max(112, lanes.length * ROW_H_CSS);
+
   return (
     <div className="dmr-timeline-card">
       <div className="dmr-timeline-head">
-        <span className="dmr-timeline-title">
-          Transmission Timeline
-          <span className="dmr-timeline-count mono"> ({transmissions.length})</span>
-        </span>
+        <div className="dmr-timeline-head-left">
+          <span className="dmr-timeline-title">
+            Transmission Timeline
+            <span className="dmr-timeline-count mono"> ({transmissions.length})</span>
+          </span>
+          <div className="dmr-studio-slot-seg" role="group" aria-label="Timeline swimlane grouping">
+            <button
+              type="button"
+              className={`dmr-seg-btn ${groupMode === 'channel' ? 'active' : ''}`}
+              onClick={() => setGroupMode('channel')}
+              title="One swimlane per RF channel & timeslot (shows simultaneous LCNs stacked)"
+            >
+              By Channel
+            </button>
+            <button
+              type="button"
+              className={`dmr-seg-btn ${groupMode === 'talkgroup' ? 'active' : ''}`}
+              onClick={() => setGroupMode('talkgroup')}
+              title="One swimlane per Talkgroup (merges multi-LCN conversations onto one row)"
+            >
+              By Talkgroup
+            </button>
+          </div>
+          {dmrAudioFocus.mode !== 'auto' && (
+            <button
+              type="button"
+              className="dmr-focus-chip"
+              onClick={() => onChangeAudioFocus({ mode: 'auto' })}
+              title="Live speaker is pinned — click to return to Auto follow"
+            >
+              📌 {dmrAudioFocus.label} ×
+            </button>
+          )}
+        </div>
+
         <div className="dmr-timeline-controls">
           <div className="dmr-tl-win-group">
             {WINDOW_OPTIONS.map((opt, idx) => (
@@ -320,23 +605,79 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
         </div>
       </div>
 
-      <div className="dmr-timeline-stage">
-        <canvas
-          ref={canvasRef}
-          className="dmr-timeline-canvas"
-          onMouseMove={(e) => setHovered(findBarAt(e))}
-          onMouseLeave={() => setHovered(null)}
-          onClick={(e) => {
-            const hit = findBarAt(e);
-            if (hit) onSelectTransmission(hit.tx);
-          }}
-          aria-label="DMR transmission timeline"
-        />
+      {/* Fixed-height scroll viewport -> NEVER shifts elements below! */}
+      <div className="dmr-timeline-viewport">
+        <div className="dmr-timeline-scroll">
+          <div className="dmr-timeline-grid" style={{ height: `${stackHeightPx}px` }}>
+            <div className="dmr-timeline-lanes-col">
+              {lanes.map((lane) => (
+                <button
+                  key={lane.id}
+                  type="button"
+                  disabled={!lane.pinFocus}
+                  className={`dmr-tl-lane-btn ${lane.isSpeaking ? 'speaking' : ''} ${lane.isPinned ? 'pinned' : ''}`}
+                  style={{ height: `${ROW_H_CSS}px` }}
+                  onClick={() => {
+                    if (!lane.pinFocus) return;
+                    if (lane.isPinned) {
+                      onChangeAudioFocus({ mode: 'auto' });
+                    } else {
+                      onChangeAudioFocus(lane.pinFocus);
+                    }
+                  }}
+                  title={
+                    lane.pinFocus
+                      ? lane.isPinned
+                        ? `Pinned to ${lane.label} — click to return to Auto`
+                        : `Click to pin live speaker audio to ${lane.label} (${lane.sub})`
+                      : lane.label
+                  }
+                >
+                  <span
+                    className="dmr-tl-lane-dot"
+                    style={{ backgroundColor: lane.isSpeaking ? '#34d399' : lane.accent }}
+                  />
+                  <span className="dmr-tl-lane-name mono">{lane.label}</span>
+                  {lane.isPinned ? (
+                    <span className="dmr-tl-lane-badge" aria-label="Pinned">📌</span>
+                  ) : lane.isSpeaking ? (
+                    <span className="dmr-tl-lane-badge" aria-label="Speaking">🔊</span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+
+            <div className="dmr-timeline-bars-col">
+              <canvas
+                ref={barsCanvasRef}
+                className="dmr-timeline-canvas"
+                onMouseMove={(e) => setHovered(findBarAt(e))}
+                onMouseLeave={() => setHovered(null)}
+                onClick={(e) => {
+                  const hit = findBarAt(e);
+                  if (hit) onSelectTransmission(hit.tx);
+                }}
+                aria-label="DMR multidimensional transmission timeline"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Sticky bottom time axis (never scrolls out of view) */}
+        <div className="dmr-timeline-axis-row">
+          <div className="dmr-timeline-axis-corner mono">
+            {lanes.length} {groupMode === 'channel' ? 'ch' : 'tg'}
+          </div>
+          <div className="dmr-timeline-axis-wrap">
+            <canvas ref={axisCanvasRef} className="dmr-timeline-axis-canvas" />
+          </div>
+        </div>
+
         {hovered && (
           <div
             className="dmr-tl-tooltip"
             style={{
-              left: Math.max(8, Math.min(hovered.stageW - 220, hovered.xCss - 90)),
+              left: Math.max(122, Math.min(hovered.stageW - 110, 114 + hovered.xCss - 90)),
             }}
           >
             <div className="mono dmr-tl-tt-main">
@@ -370,11 +711,8 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
 
       <div className="dmr-legend-bar" aria-label="Transmission timeline key">
         <span className="dmr-legend-heading">KEY</span>
-        <span className="dmr-legend-item" title="Swimlane labels: Tier III Dual-Tap Traffic Channel and Main VFO Timeslots 1 & 2">
-          <span className="dmr-key-lane tch mono">TCH</span>
-          Traffic
-          <span className="dmr-key-lane mono">TS1/2</span>
-          VFO slots
+        <span className="dmr-legend-item" title="Click any swimlane label on the left to pin or unpin live audio">
+          Click lane to 📌 pin audio · 🔊 Live speaker
         </span>
         <span className="dmr-legend-sep" aria-hidden="true">·</span>
         <span className="dmr-legend-item" title="Bar fill colour identifies the Talkgroup or saved Contact colour">

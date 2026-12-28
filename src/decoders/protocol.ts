@@ -17,6 +17,7 @@ import type {
   DabSelectedSubchannel,
   DabTiiTransmitter,
   DecodedPacket,
+  DmrAudioFocus,
   DmrLiveState,
   DmrRawBurst,
   DmrVoiceSlotFilter,
@@ -74,6 +75,22 @@ export type DecoderWorkerInbound =
       srcId?: number | null;
       dstId?: number | null;
       dstIsGroup?: boolean;
+    }
+  | {
+      type: 'setDmrTrafficTaps';
+      taps: Array<{
+        channelKey: string;
+        freqHz: number;
+        lpcn: number;
+        slot: 1 | 2;
+        srcId?: number | null;
+        dstId?: number | null;
+        dstIsGroup?: boolean;
+      }>;
+    }
+  | {
+      type: 'setDmrAudioFocus';
+      focus: DmrAudioFocus;
     }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
   | { type: 'mpt1327Frames'; frames: Mpt1327RawFrame[] }
@@ -181,6 +198,8 @@ export type DecoderWorkerOutbound =
       type: 'dmrAudio';
       samples: Float32Array;
       sampleRateHz: number;
+      channelKey: string;
+      lpcn?: number | null;
       timeslot: 1 | 2;
       colorCode: number;
       freqHz: number;
@@ -191,7 +210,7 @@ export type DecoderWorkerOutbound =
       playLive: boolean;
       fromTrafficTap?: boolean;
     }
-  | { type: 'dmrCallEnded'; timeslot: 1 | 2; fromTrafficTap?: boolean }
+  | { type: 'dmrCallEnded'; channelKey: string; timeslot: 1 | 2; fromTrafficTap?: boolean }
   | { type: 'dabEnsemble'; ensemble: DabEnsembleState }
   | { type: 'dabAudio'; left: Float32Array; right: Float32Array; sampleRateHz: number }
   | { type: 'dabAudioStatus'; status: DabAudioStatus }

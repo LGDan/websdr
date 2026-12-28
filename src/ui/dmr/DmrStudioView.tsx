@@ -14,6 +14,7 @@ import {
   type DmrEntityKind,
 } from '../../decoders/dmr/dmrBook';
 import type {
+  DmrAudioFocus,
   DmrDecoderConfig,
   DmrLiveState,
   DmrTier3ActiveTraffic,
@@ -96,7 +97,8 @@ export interface DmrStudioViewProps {
   dmrTransmissions: readonly DmrTransmissionRecord[];
   dmrTier3TrunkTrack: boolean;
   dmrTier3Plan: DmrTier3LcnPlan;
-  dmrTier3Traffic: DmrTier3ActiveTraffic | null;
+  dmrTier3Traffics: readonly DmrTier3ActiveTraffic[];
+  dmrAudioFocus: DmrAudioFocus;
   liveWaveRef: React.MutableRefObject<DmrLiveWaveBuffer>;
   centerFreqHz: number;
   vfoOffsetHz: number;
@@ -105,6 +107,7 @@ export interface DmrStudioViewProps {
   audioMuted: boolean;
   onUpdateDmrConfig: (partial: Partial<DmrDecoderConfig>) => void;
   onChangeDmrVoiceSlot: (slot: DmrVoiceSlotFilter) => void;
+  onChangeDmrAudioFocus: (focus: DmrAudioFocus) => void;
   onToggleDmrRecording: () => void;
   onDeleteDmrClip: (id: string) => void;
   onClearDmrClips: () => void;
@@ -114,7 +117,7 @@ export interface DmrStudioViewProps {
   onToggleDmrTier3TrunkTrack: (enabled: boolean) => void;
   onUpdateDmrTier3Plan: (partial: Partial<DmrTier3LcnPlan>) => void;
   onFollowDmrTier3Grant: (grant: DmrTier3Grant, freqHz: number) => void;
-  onReleaseDmrTier3Traffic: () => void;
+  onReleaseDmrTier3Traffic: (channelKey?: string) => void;
   onUpsertDmrContact: (draft: {
     kind: DmrEntityKind;
     id: number;
@@ -137,7 +140,8 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
   dmrTransmissions,
   dmrTier3TrunkTrack,
   dmrTier3Plan,
-  dmrTier3Traffic,
+  dmrTier3Traffics,
+  dmrAudioFocus,
   liveWaveRef,
   centerFreqHz,
   vfoOffsetHz,
@@ -146,6 +150,7 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
   audioMuted,
   onUpdateDmrConfig,
   onChangeDmrVoiceSlot,
+  onChangeDmrAudioFocus,
   onToggleDmrRecording,
   onDeleteDmrClip,
   onClearDmrClips,
@@ -484,16 +489,23 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
 
   const isTier3 = Boolean(dmrState?.tier3?.detected);
   const isSpeaking = Boolean(dmrState?.voiceAudioActive);
+  const activeSpeakerTraffic = useMemo(
+    () =>
+      dmrTier3Traffics.find((t) => t.channelKey === dmrState?.activeAudioChannelKey) ??
+      dmrTier3Traffics[0] ??
+      null,
+    [dmrTier3Traffics, dmrState?.activeAudioChannelKey],
+  );
   const activeSpeakerDesc = useMemo(() => {
     if (!isSpeaking) return null;
-    if (dmrState?.activeAudioSource === 'traffic' && dmrTier3Traffic) {
-      return `TCH LCN ${dmrTier3Traffic.lpcn} · TS${dmrState.activeAudioSlot ?? dmrTier3Traffic.timeslot}`;
+    if (dmrState?.activeAudioSource === 'traffic' && activeSpeakerTraffic) {
+      return `TCH LCN ${activeSpeakerTraffic.lpcn} · TS${dmrState.activeAudioSlot ?? activeSpeakerTraffic.timeslot}`;
     }
     if (dmrState?.activeAudioSlot) {
       return `CC · TS${dmrState.activeAudioSlot}`;
     }
     return 'LIVE AUDIO';
-  }, [isSpeaking, dmrState?.activeAudioSource, dmrState?.activeAudioSlot, dmrTier3Traffic]);
+  }, [isSpeaking, dmrState?.activeAudioSource, dmrState?.activeAudioSlot, activeSpeakerTraffic]);
 
   return (
     <div className="dmr-studio-view">
@@ -596,14 +608,15 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
         </div>
       </div>
 
-      {/* Hero Animated Stage + Scrolling Transmission Timeline */}
+      {/* Hero Animated Stage + Fixed-Height Multidimensional Timeline */}
       <div className="dmr-studio-hero">
         <DmrVisualizerCanvas
           dmrState={dmrState}
           dmrEnabled={dmrConfig.enabled}
           dmrBook={dmrBook}
           dmrContacts={dmrContacts}
-          dmrTier3Traffic={dmrTier3Traffic}
+          dmrTier3Traffics={dmrTier3Traffics}
+          dmrAudioFocus={dmrAudioFocus}
           transmissions={dmrTransmissions}
           liveWaveRef={liveWaveRef}
           tunedFreqHz={tunedFreqHz}
@@ -614,10 +627,14 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
         />
         <DmrTimeline
           transmissions={dmrTransmissions}
+          dmrState={dmrState}
+          dmrTier3Traffics={dmrTier3Traffics}
+          dmrAudioFocus={dmrAudioFocus}
           dmrBook={dmrBook}
           dmrContacts={dmrContacts}
           selectedTxId={selectedTxId}
           onSelectTransmission={handleSelectTimelineTx}
+          onChangeAudioFocus={onChangeDmrAudioFocus}
         />
       </div>
 
@@ -738,6 +755,39 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                         </div>
                         <div className="dmr-conv-head-right">
                           {conv.active && <span className="dmr-live-chip">LIVE</span>}
+                          {conv.dstIsGroup && conv.dstId !== null && (
+                            <button
+                              type="button"
+                              className={`btn-tiny ${
+                                dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === conv.dstId
+                                  ? 'btn-play'
+                                  : ''
+                              }`}
+                              onClick={() => {
+                                if (
+                                  dmrAudioFocus.mode === 'tg' &&
+                                  dmrAudioFocus.tgId === conv.dstId
+                                ) {
+                                  onChangeDmrAudioFocus({ mode: 'auto' });
+                                } else {
+                                  onChangeDmrAudioFocus({
+                                    mode: 'tg',
+                                    tgId: conv.dstId!,
+                                    label: conv.title,
+                                  });
+                                }
+                              }}
+                              title={
+                                dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === conv.dstId
+                                  ? 'Unpin audio focus (return to Auto)'
+                                  : `Pin live speaker audio to ${conv.title} while other channels keep recording`
+                              }
+                            >
+                              {dmrAudioFocus.mode === 'tg' && dmrAudioFocus.tgId === conv.dstId
+                                ? '📌 Pinned'
+                                : '📌 Listen'}
+                            </button>
+                          )}
                           {conv.dstId !== null && (
                             <button
                               type="button"
@@ -899,38 +949,116 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
               )}
             </div>
 
-            {/* Right Rail: Dual-Tap Status, Live Slots, Tier III Matrix, Quick Bands */}
+            {/* Right Rail: Stable Parallel RF Channels Card, Live Slots, Tier III Matrix, Quick Bands */}
             <aside className="dmr-conv-rail">
-              {/* Dual-Tap Active Traffic Banner */}
-              {dmrTier3Traffic && (
-                <div className="dmr-t3-following-bar">
-                  <div className="dmr-t3-following-info">
-                    <div className="dmr-t3-following-title mono">
-                      <span className="dmr-t3-live-dot" aria-hidden="true" />
-                      TCH {(dmrTier3Traffic.freqHz / 1e6).toFixed(4)} MHz · LCN{' '}
-                      {dmrTier3Traffic.lpcn} · TS{dmrTier3Traffic.timeslot}
-                    </div>
-                    <div className="dmr-t3-following-sub mono">
-                      {resolveDmrLabel('radio', dmrTier3Traffic.srcId, dmrBook) ??
-                        dmrTier3Traffic.srcId}{' '}
-                      →{' '}
-                      {resolveDmrLabel(
-                        dmrTier3Traffic.dstIsGroup ? 'tg' : 'radio',
-                        dmrTier3Traffic.dstId,
-                        dmrBook,
-                      ) ?? `${dmrTier3Traffic.dstIsGroup ? 'TG ' : ''}${dmrTier3Traffic.dstId}`}{' '}
-                      (CC locked)
-                    </div>
+              {/* Always-present Parallel RF Channels Card (zero layout shift!) */}
+              <div className="dmr-side-card">
+                <div className="card-header">
+                  <h4>
+                    Parallel RF Channels{' '}
+                    <span className="mono accent-text">
+                      ({dmrTier3Traffics.length}/6 TCH)
+                    </span>
+                  </h4>
+                  <div className="dmr-toolbar-actions">
+                    {dmrAudioFocus.mode !== 'auto' && (
+                      <button
+                        type="button"
+                        className="btn-tiny"
+                        onClick={() => onChangeDmrAudioFocus({ mode: 'auto' })}
+                        title="Return live audio focus to Auto"
+                      >
+                        Auto Focus
+                      </button>
+                    )}
+                    {dmrTier3Traffics.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn-tiny"
+                        onClick={() => onReleaseDmrTier3Traffic()}
+                        title="Release all active traffic channel taps"
+                      >
+                        Release All
+                      </button>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    className="btn-tiny"
-                    onClick={onReleaseDmrTier3Traffic}
-                  >
-                    Release
-                  </button>
                 </div>
-              )}
+
+                {dmrTier3Traffics.length === 0 ? (
+                  <div className="dmr-parallel-empty mono">
+                    CC locked on {(tunedFreqHz / 1e6).toFixed(4)} MHz · Up to 6 simultaneous in-span
+                    LCN traffic taps decode &amp; record in parallel when grants arrive.
+                  </div>
+                ) : (
+                  <div className="dmr-parallel-ch-list">
+                    {dmrTier3Traffics.map((tr) => {
+                      const isSpeaker =
+                        dmrState?.voiceAudioActive &&
+                        dmrState.activeAudioChannelKey === tr.channelKey &&
+                        dmrState.activeAudioSlot === tr.timeslot;
+                      const isPinned =
+                        dmrAudioFocus.mode === 'channel' &&
+                        dmrAudioFocus.channelKey === tr.channelKey;
+                      const chLabel =
+                        tr.lpcn < 4095
+                          ? `LCN ${tr.lpcn} · TS${tr.timeslot}`
+                          : `${(tr.freqHz / 1e6).toFixed(4)} · TS${tr.timeslot}`;
+                      return (
+                        <div
+                          key={tr.channelKey}
+                          className={`dmr-parallel-ch-row ${isSpeaker ? 'speaking' : ''} ${isPinned ? 'pinned' : ''}`}
+                        >
+                          <div className="dmr-parallel-ch-info">
+                            <div className="dmr-parallel-ch-title mono">
+                              <span
+                                className={`dmr-t3-live-dot ${isSpeaker ? 'speaking' : ''}`}
+                                aria-hidden="true"
+                              />
+                              {chLabel} · {(tr.freqHz / 1e6).toFixed(4)} MHz
+                              {isSpeaker ? ' 🔊' : ''}
+                            </div>
+                            <div className="dmr-parallel-ch-sub mono">
+                              {resolveDmrLabel('radio', tr.srcId, dmrBook) ?? tr.srcId} →{' '}
+                              {resolveDmrLabel(tr.dstIsGroup ? 'tg' : 'radio', tr.dstId, dmrBook) ??
+                                `${tr.dstIsGroup ? 'TG ' : ''}${tr.dstId}`}
+                            </div>
+                          </div>
+                          <div className="dmr-toolbar-actions">
+                            <button
+                              type="button"
+                              className={`btn-tiny ${isPinned ? 'btn-play' : ''}`}
+                              onClick={() => {
+                                if (isPinned) {
+                                  onChangeDmrAudioFocus({ mode: 'auto' });
+                                } else {
+                                  onChangeDmrAudioFocus({
+                                    mode: 'channel',
+                                    channelKey: tr.channelKey,
+                                    slot: tr.timeslot,
+                                    label: chLabel,
+                                  });
+                                }
+                              }}
+                              title={isPinned ? 'Unpin audio' : `Pin speaker to ${chLabel}`}
+                            >
+                              {isPinned ? '📌' : 'Listen'}
+                            </button>
+                            <button
+                              type="button"
+                              className="fav-icon-btn danger"
+                              onClick={() => onReleaseDmrTier3Traffic(tr.channelKey)}
+                              title={`Release ${chLabel}`}
+                              aria-label={`Release ${chLabel}`}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               {/* Live Timeslot 1 & 2 Monitor */}
               <div className="dmr-side-card">
@@ -1087,7 +1215,7 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                         const inSpan =
                           targetFreqHz !== null &&
                           Math.abs(targetFreqHz - centerFreqHz) <= sampleRateHz * 0.46;
-                        const isFollowing = dmrTier3Traffic?.grantId === g.id;
+                        const isFollowing = dmrTier3Traffics.some((t) => t.grantId === g.id);
                         return (
                           <div
                             key={g.id}

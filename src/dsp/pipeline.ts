@@ -116,8 +116,10 @@ export interface DspPipelineConfig {
   dabDecoderEnabled?: boolean;
   dabSelectedSubchannel?: DabMscSelection | null;
   dmrDecoderEnabled?: boolean;
-  /** Optional Tier III dual-tap traffic channel frequency in Hz (runs simultaneously alongside Main VFO CC). */
+  /** Optional legacy single Tier III traffic channel frequency in Hz. */
   dmrTrafficFreqHz?: number | null;
+  /** Up to 6 simultaneous in-span Tier III traffic channel frequencies in Hz (runs alongside Main VFO CC). */
+  dmrTrafficFreqsHz?: number[];
   tetraDecoderEnabled?: boolean;
   mpt1327DecoderEnabled?: boolean;
   pagerDecoderEnabled?: boolean;
@@ -238,9 +240,18 @@ export class DspPipeline {
   private dmrNco = new ComplexNco();
   private dmrDecimator: ChannelDecimator;
   private dmrScanner = new DmrPhyScanner();
-  private dmrTrafficNco = new ComplexNco();
-  private dmrTrafficDecimator: ChannelDecimator;
-  private dmrTrafficScanner = new DmrPhyScanner();
+  private dmrTrafficTaps = new Map<
+    string,
+    {
+      channelKey: string;
+      freqHz: number;
+      offsetHz: number;
+      sampleRateHz: number;
+      nco: ComplexNco;
+      decimator: ChannelDecimator;
+      scanner: DmrPhyScanner;
+    }
+  >();
   private tetraNco = new ComplexNco();
   private tetraDecimator: ChannelDecimator;
   private tetraScanner = new TetraPhyScanner();
@@ -336,7 +347,6 @@ export class DspPipeline {
     this.geoDecimator = new ChannelDecimator(this.config.sampleRateHz, 512_000, 240_000);
     this.ismDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 120_000);
     this.dmrDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
-    this.dmrTrafficDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
     this.tetraDecimator = new ChannelDecimator(this.config.sampleRateHz, 72_000, 26_000);
     this.mpt1327Decimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 12_500);
     this.pagerDecimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 16_000);
@@ -461,6 +471,7 @@ export class DspPipeline {
       this.config.dabSelectedSubchannel !== prev.dabSelectedSubchannel ||
       this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled ||
       this.config.dmrTrafficFreqHz !== prev.dmrTrafficFreqHz ||
+      this.config.dmrTrafficFreqsHz !== prev.dmrTrafficFreqsHz ||
       this.config.tetraDecoderEnabled !== prev.tetraDecoderEnabled ||
       this.config.mpt1327DecoderEnabled !== prev.mpt1327DecoderEnabled ||
       this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled ||
@@ -481,14 +492,9 @@ export class DspPipeline {
       }
       if (this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled) {
         this.dmrScanner.reset();
-      }
-      if (
-        this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled ||
-        this.config.dmrTrafficFreqHz !== prev.dmrTrafficFreqHz
-      ) {
-        this.dmrTrafficNco.reset();
-        this.dmrTrafficDecimator.reset();
-        this.dmrTrafficScanner.reset();
+        if (!this.config.dmrDecoderEnabled) {
+          this.dmrTrafficTaps.clear();
+        }
       }
       if (
         this.config.tetraDecoderEnabled !== prev.tetraDecoderEnabled ||
@@ -595,9 +601,11 @@ export class DspPipeline {
     this.dmrNco.reset();
     this.dmrDecimator.reset();
     this.dmrScanner.reset();
-    this.dmrTrafficNco.reset();
-    this.dmrTrafficDecimator.reset();
-    this.dmrTrafficScanner.reset();
+    for (const tap of this.dmrTrafficTaps.values()) {
+      tap.nco.reset();
+      tap.decimator.reset();
+      tap.scanner.reset();
+    }
     this.tetraNco.reset();
     this.tetraDecimator.reset();
     this.tetraScanner.reset();
@@ -734,9 +742,11 @@ export class DspPipeline {
     this.dmrNco.reset();
     this.dmrDecimator.reset();
     this.dmrScanner.reset();
-    this.dmrTrafficNco.reset();
-    this.dmrTrafficDecimator.reset();
-    this.dmrTrafficScanner.reset();
+    for (const tap of this.dmrTrafficTaps.values()) {
+      tap.nco.reset();
+      tap.decimator.reset();
+      tap.scanner.reset();
+    }
     this.tetraNco.reset();
     this.tetraDecimator.reset();
     this.tetraScanner.reset();
@@ -836,7 +846,10 @@ export class DspPipeline {
         );
         if (dmrCount > 0) {
           const rx = this.dmrScanner.processBasebandIq(this.decoderBasebandIq, dmrCount, tunedHz);
-          for (const b of rx) acc.dmrBursts.push(b);
+          for (const b of rx) {
+            b.channelKey = 'cc';
+            acc.dmrBursts.push(b);
+          }
         }
       }
 
@@ -1153,12 +1166,65 @@ export class DspPipeline {
     this.dmrNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const dmrRate = this.dmrDecimator.configure(this.config.sampleRateHz, 48_000, 12_500);
     this.dmrScanner.configure(dmrRate);
-    const tFreq = this.config.dmrTrafficFreqHz ?? null;
-    if (tFreq !== null) {
-      const tOff = tFreq - this.config.centerFreqHz;
-      this.dmrTrafficNco.configure(tOff, this.config.sampleRateHz);
-      const tRate = this.dmrTrafficDecimator.configure(this.config.sampleRateHz, 48_000, 12_500);
-      this.dmrTrafficScanner.configure(tRate);
+
+    // Reconcile persistent multi-channel DMR traffic taps (up to 6 simultaneous in-span LCNs!)
+    const desiredTrafficFreqs: number[] = [];
+    if (Array.isArray(this.config.dmrTrafficFreqsHz) && this.config.dmrTrafficFreqsHz.length > 0) {
+      for (const f of this.config.dmrTrafficFreqsHz) {
+        if (Number.isFinite(f) && f > 0) desiredTrafficFreqs.push(f);
+        if (desiredTrafficFreqs.length >= 6) break;
+      }
+    } else if (
+      this.config.dmrTrafficFreqHz !== null &&
+      this.config.dmrTrafficFreqHz !== undefined &&
+      this.config.dmrTrafficFreqHz > 0
+    ) {
+      desiredTrafficFreqs.push(this.config.dmrTrafficFreqHz);
+    }
+
+    const activeKeys = new Set<string>();
+    const halfSpan = this.config.sampleRateHz * 0.46;
+    for (const freqHz of desiredTrafficFreqs) {
+      if (Math.abs(freqHz - this.config.centerFreqHz) > halfSpan) continue;
+      const channelKey = `f:${Math.round(freqHz / 500) * 500}`;
+      if (activeKeys.has(channelKey)) continue;
+      activeKeys.add(channelKey);
+      let tap = this.dmrTrafficTaps.get(channelKey);
+      const tOff = freqHz - this.config.centerFreqHz;
+      if (!tap) {
+        const decimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
+        const tRate = decimator.configure(this.config.sampleRateHz, 48_000, 12_500);
+        const nco = new ComplexNco();
+        nco.configure(tOff, this.config.sampleRateHz);
+        const scanner = new DmrPhyScanner(tRate);
+        tap = {
+          channelKey,
+          freqHz,
+          offsetHz: tOff,
+          sampleRateHz: this.config.sampleRateHz,
+          nco,
+          decimator,
+          scanner,
+        };
+        this.dmrTrafficTaps.set(channelKey, tap);
+      } else if (
+        Math.abs(tap.offsetHz - tOff) > 10 ||
+        tap.sampleRateHz !== this.config.sampleRateHz
+      ) {
+        // Only reconfigure an existing tap if SDR center freq or sample rate changed;
+        // adding/removing sibling LCNs leaves active taps completely uninterrupted!
+        tap.freqHz = freqHz;
+        tap.offsetHz = tOff;
+        tap.sampleRateHz = this.config.sampleRateHz;
+        tap.nco.configure(tOff, this.config.sampleRateHz);
+        const tRate = tap.decimator.configure(this.config.sampleRateHz, 48_000, 12_500);
+        tap.scanner.configure(tRate);
+      }
+    }
+    for (const existingKey of Array.from(this.dmrTrafficTaps.keys())) {
+      if (!activeKeys.has(existingKey)) {
+        this.dmrTrafficTaps.delete(existingKey);
+      }
     }
     this.tetraNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const tetraRate = this.tetraDecimator.configure(this.config.sampleRateHz, 72_000, 26_000);
@@ -1526,33 +1592,31 @@ export class DspPipeline {
       for (const d of lteRx) vfoAcc.lteDetections.push(d);
     }
 
-    // 5b. Simultaneous Dual-Tap DMR Tier III Traffic Channel (runs alongside Control Channel VFO!)
+    // 5b. Simultaneous Multi-Channel DMR Tier III Traffic Tap Bank (up to 6 parallel LCNs alongside CC!)
     const dmrTrafficBursts: DmrRawBurst[] = [];
-    const trafficFreqHz = this.config.dmrTrafficFreqHz ?? null;
-    if (
-      this.config.dmrDecoderEnabled &&
-      trafficFreqHz !== null &&
-      Math.abs(trafficFreqHz - this.config.centerFreqHz) <= this.config.sampleRateHz * 0.46
-    ) {
+    if (this.config.dmrDecoderEnabled && this.dmrTrafficTaps.size > 0) {
       if (this.decoderShiftedIq.length < numComplex * 2) {
         this.decoderShiftedIq = new Float32Array(numComplex * 2);
       }
       if (this.decoderBasebandIq.length < numComplex * 2) {
         this.decoderBasebandIq = new Float32Array(numComplex * 2);
       }
-      this.dmrTrafficNco.mix(f32, numComplex, this.decoderShiftedIq);
-      const tCount = this.dmrTrafficDecimator.process(
-        this.decoderShiftedIq,
-        numComplex,
-        this.decoderBasebandIq,
-      );
-      if (tCount > 0) {
-        const rx = this.dmrTrafficScanner.processBasebandIq(
+      const halfSpan = this.config.sampleRateHz * 0.46;
+      for (const tap of this.dmrTrafficTaps.values()) {
+        if (Math.abs(tap.freqHz - this.config.centerFreqHz) > halfSpan) continue;
+        tap.nco.mix(f32, numComplex, this.decoderShiftedIq);
+        const tCount = tap.decimator.process(
+          this.decoderShiftedIq,
+          numComplex,
           this.decoderBasebandIq,
-          tCount,
-          trafficFreqHz,
         );
-        for (const b of rx) dmrTrafficBursts.push(b);
+        if (tCount > 0) {
+          const rx = tap.scanner.processBasebandIq(this.decoderBasebandIq, tCount, tap.freqHz);
+          for (const b of rx) {
+            b.channelKey = tap.channelKey;
+            dmrTrafficBursts.push(b);
+          }
+        }
       }
     }
 

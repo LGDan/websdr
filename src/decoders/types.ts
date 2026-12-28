@@ -428,6 +428,8 @@ export interface DmrDecoderConfig {
 export interface DmrRawBurst {
   timestampMs: number;
   freqHz: number;
+  /** Stable logical channel identifier ('cc' for Main VFO, or 'f:<quantizedHz>' for parallel/traffic taps). */
+  channelKey?: string;
   cfoHz: number;
   snrDb: number;
   corr: number;
@@ -524,6 +526,8 @@ export interface DmrTier3LcnPlan {
 
 export interface DmrTier3ActiveTraffic {
   grantId: string;
+  /** Stable channel key matching DSP tap & decoder tracker ('f:<quantizedHz>'). */
+  channelKey: string;
   freqHz: number;
   lpcn: number;
   timeslot: 1 | 2;
@@ -534,6 +538,11 @@ export interface DmrTier3ActiveTraffic {
   startedAtMs: number;
   lastActivityMs: number;
 }
+
+export type DmrAudioFocus =
+  | { mode: 'auto' }
+  | { mode: 'channel'; channelKey: string; slot?: 1 | 2; label: string }
+  | { mode: 'tg'; tgId: number; label: string };
 
 export interface DmrTier3State {
   detected: boolean;
@@ -561,6 +570,8 @@ export interface DmrTransmissionRecord {
   startedAtMs: number;
   endedAtMs: number;
   source: 'cc' | 'traffic';
+  /** Stable channel identifier ('cc' or 'f:<quantizedHz>'). */
+  channelKey: string;
   freqHz: number;
   lpcn: number | null;
   timeslot: 1 | 2;
@@ -587,6 +598,8 @@ export interface DmrLiveState {
   voiceAudioActive: boolean;
   activeAudioSlot?: 1 | 2 | null;
   activeAudioSource?: 'cc' | 'traffic' | null;
+  activeAudioChannelKey?: string | null;
+  activeParallelCount?: number;
   slot1: DmrCallSummary | null;
   slot2: DmrCallSummary | null;
   seenRadios: DmrSeenRadio[];

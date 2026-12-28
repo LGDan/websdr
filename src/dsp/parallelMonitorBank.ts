@@ -422,7 +422,11 @@ export class ParallelMonitorTapBank {
         const cnt = tap.dmr.decimator.process(shifted, numComplex, base);
         if (cnt > 0) {
           const rx = tap.dmr.scanner.processBasebandIq(base, cnt, freqHz);
-          for (const b of rx) acc.dmrBursts.push(b);
+          const chKey = `f:${Math.round(freqHz / 500) * 500}`;
+          for (const b of rx) {
+            b.channelKey = chKey;
+            acc.dmrBursts.push(b);
+          }
         }
       }
 

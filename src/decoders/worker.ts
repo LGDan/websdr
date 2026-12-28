@@ -85,6 +85,7 @@ import {
 import { modulateVdl2BurstIq, Vdl2ChannelDemodulator } from './vdl2/vdl2Phy';
 import type {
   DecodedPacket,
+  DmrAudioFocus,
   DmrVoiceSlotFilter,
   IqBurstCapture,
   IsmDecoderConfig,
@@ -99,65 +100,181 @@ const dabFicDecoder = new DabFicDecoder();
 const dabEnsembleParser = new DabEnsembleParser();
 const dabAudioSession = new DabAudioSession();
 const dmrTracker = new DmrSessionTracker();
-const dmrTrafficTracker = new DmrSessionTracker();
-let dmrTrafficMeta: {
+/**
+ * Isolated per-frequency DMR session trackers (each with its own TS1/TS2 AMBE+2 vocoders,
+ * EMB accumulators, and call state) for BOTH Tier III multi-grant traffic channels AND
+ * Parallel Monitor pinned DMR frequencies — zero cross-talk between simultaneous channels!
+ */
+const dmrChannelTrackers = new Map<string, { tracker: DmrSessionTracker; lastUsedMs: number }>();
+interface DmrTrafficTapMeta {
+  channelKey: string;
   freqHz: number;
+  lpcn: number;
   slot: 1 | 2;
   srcId: number | null;
   dstId: number | null;
   dstIsGroup: boolean;
-} | null = null;
+}
+const dmrTrafficMetas = new Map<string, DmrTrafficTapMeta>();
+let dmrAudioFocus: DmrAudioFocus = { mode: 'auto' };
+
+function getOrCreateDmrChannelTracker(channelKey: string): DmrSessionTracker {
+  if (channelKey === 'cc') return dmrTracker;
+  const now = Date.now();
+  const existing = dmrChannelTrackers.get(channelKey);
+  if (existing) {
+    existing.lastUsedMs = now;
+    return existing.tracker;
+  }
+  const tracker = new DmrSessionTracker();
+  dmrChannelTrackers.set(channelKey, { tracker, lastUsedMs: now });
+  // Keep memory bounded if user tunes across many sites
+  if (dmrChannelTrackers.size > 12) {
+    let oldestKey: string | null = null;
+    let oldestMs = Infinity;
+    for (const [k, v] of dmrChannelTrackers) {
+      if (!dmrTrafficMetas.has(k) && v.lastUsedMs < oldestMs) {
+        oldestMs = v.lastUsedMs;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey) dmrChannelTrackers.delete(oldestKey);
+  }
+  return tracker;
+}
+
 /**
- * Single-Voice-Owner Arbiter: guarantees ONLY ONE DMR voice stream (source + timeslot)
- * feeds the live speaker ring buffer at a time so simultaneous TS1+TS2 calls or
- * CC-TS2 + Dual-Tap Traffic calls NEVER mix/interleave chunks into one speaker!
+ * Single-Voice-Owner Arbiter with Focus Pinning: guarantees ONLY ONE DMR voice stream
+ * (channelKey + timeslot) feeds the live speaker ring buffer at a time while all other
+ * simultaneous channels continue decoding and recording independently in parallel!
  */
 let dmrAudioOwner: {
   source: 'cc' | 'traffic';
+  channelKey: string;
   slot: 1 | 2;
   lastAudioMs: number;
 } | null = null;
 const DMR_AUDIO_OWNER_HOLD_MS = 950;
 
+function decideDmrPlayLive(opts: {
+  wantLive: boolean;
+  source: 'cc' | 'traffic';
+  channelKey: string;
+  slot: 1 | 2;
+  dstId: number | null;
+  dstIsGroup: boolean;
+  now: number;
+}): boolean {
+  if (!opts.wantLive) return false;
+
+  if (dmrAudioFocus.mode === 'channel') {
+    const chMatch = opts.channelKey === dmrAudioFocus.channelKey;
+    const slotMatch = dmrAudioFocus.slot === undefined || opts.slot === dmrAudioFocus.slot;
+    if (!chMatch || !slotMatch) return false;
+    dmrAudioOwner = {
+      source: opts.source,
+      channelKey: opts.channelKey,
+      slot: opts.slot,
+      lastAudioMs: opts.now,
+    };
+    return true;
+  }
+
+  if (dmrAudioFocus.mode === 'tg') {
+    if (!opts.dstIsGroup || opts.dstId !== dmrAudioFocus.tgId) return false;
+    const ownerExpired =
+      !dmrAudioOwner || opts.now - dmrAudioOwner.lastAudioMs > DMR_AUDIO_OWNER_HOLD_MS;
+    if (
+      ownerExpired ||
+      (dmrAudioOwner!.channelKey === opts.channelKey && dmrAudioOwner!.slot === opts.slot)
+    ) {
+      dmrAudioOwner = {
+        source: opts.source,
+        channelKey: opts.channelKey,
+        slot: opts.slot,
+        lastAudioMs: opts.now,
+      };
+      return true;
+    }
+    return false;
+  }
+
+  // Auto mode: active Tier III traffic channels take speaker priority over Main VFO CC bursts
+  if (opts.source === 'cc' && opts.channelKey === 'cc' && dmrTrafficMetas.size > 0) {
+    return false;
+  }
+  const ownerExpired =
+    !dmrAudioOwner || opts.now - dmrAudioOwner.lastAudioMs > DMR_AUDIO_OWNER_HOLD_MS;
+  if (
+    ownerExpired ||
+    (dmrAudioOwner!.channelKey === opts.channelKey && dmrAudioOwner!.slot === opts.slot)
+  ) {
+    dmrAudioOwner = {
+      source: opts.source,
+      channelKey: opts.channelKey,
+      slot: opts.slot,
+      lastAudioMs: opts.now,
+    };
+    return true;
+  }
+  return false;
+}
+
 function buildMergedDmrState() {
   const cc = dmrTracker.getLiveState();
-  const tr = dmrTrafficTracker.getLiveState();
   const now = Date.now();
-  const ownerLive = dmrAudioOwner !== null && now - dmrAudioOwner.lastAudioMs <= DMR_AUDIO_OWNER_HOLD_MS;
+  const ownerLive =
+    dmrAudioOwner !== null && now - dmrAudioOwner.lastAudioMs <= DMR_AUDIO_OWNER_HOLD_MS;
 
-  if (tr.voiceAudioActive) {
-    cc.voiceAudioActive = true;
-  }
   cc.activeAudioSlot = ownerLive ? dmrAudioOwner!.slot : null;
   cc.activeAudioSource = ownerLive ? dmrAudioOwner!.source : null;
-  cc.voiceFramesDecoded += tr.voiceFramesDecoded;
+  cc.activeAudioChannelKey = ownerLive ? dmrAudioOwner!.channelKey : null;
+  cc.activeParallelCount = dmrChannelTrackers.size;
 
-  // Merge radios & SMS heard on Tier III traffic channels into the unified directory
-  if (tr.seenRadios.length > 0) {
-    const byId = new Map(cc.seenRadios.map((r) => [r.id, r]));
-    for (const r of tr.seenRadios) {
-      const prev = byId.get(r.id);
-      if (!prev || r.lastSeenMs > prev.lastSeenMs) {
-        byId.set(r.id, {
-          ...r,
-          talkerAlias: r.talkerAlias ?? prev?.talkerAlias ?? null,
-          lastGps: r.lastGps ?? prev?.lastGps ?? null,
-          lastText: r.lastText ?? prev?.lastText ?? null,
-          callsCount: (prev?.callsCount ?? 0) + r.callsCount,
-        });
+  const byRadioId = new Map(cc.seenRadios.map((r) => [r.id, r]));
+  const seenMsgIds = new Set(cc.recentMessages.map((m) => m.id));
+  let radiosMerged = false;
+  let msgsMerged = false;
+
+  for (const entry of dmrChannelTrackers.values()) {
+    const tr = entry.tracker.getLiveState();
+    if (tr.voiceAudioActive) cc.voiceAudioActive = true;
+    cc.voiceFramesDecoded += tr.voiceFramesDecoded;
+
+    if (tr.seenRadios.length > 0) {
+      radiosMerged = true;
+      for (const r of tr.seenRadios) {
+        const prev = byRadioId.get(r.id);
+        if (!prev || r.lastSeenMs > prev.lastSeenMs) {
+          byRadioId.set(r.id, {
+            ...r,
+            talkerAlias: r.talkerAlias ?? prev?.talkerAlias ?? null,
+            lastGps: r.lastGps ?? prev?.lastGps ?? null,
+            lastText: r.lastText ?? prev?.lastText ?? null,
+            callsCount: (prev?.callsCount ?? 0) + r.callsCount,
+          });
+        }
       }
     }
-    cc.seenRadios = Array.from(byId.values())
-      .sort((a, b) => b.lastSeenMs - a.lastSeenMs)
-      .slice(0, 32);
-  }
-  if (tr.recentMessages.length > 0) {
-    const seenIds = new Set(cc.recentMessages.map((m) => m.id));
-    for (const m of tr.recentMessages) {
-      if (!seenIds.has(m.id)) cc.recentMessages.push(m);
+    if (tr.recentMessages.length > 0) {
+      msgsMerged = true;
+      for (const m of tr.recentMessages) {
+        if (!seenMsgIds.has(m.id)) {
+          seenMsgIds.add(m.id);
+          cc.recentMessages.push(m);
+        }
+      }
     }
+  }
+
+  if (radiosMerged) {
+    cc.seenRadios = Array.from(byRadioId.values())
+      .sort((a, b) => b.lastSeenMs - a.lastSeenMs)
+      .slice(0, 48);
+  }
+  if (msgsMerged) {
     cc.recentMessages.sort((a, b) => b.timestampMs - a.timestampMs);
-    if (cc.recentMessages.length > 20) cc.recentMessages.length = 20;
+    if (cc.recentMessages.length > 25) cc.recentMessages.length = 25;
   }
 
   return cc;
@@ -949,29 +1066,30 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     const now = Date.now();
 
     for (const b of msg.bursts) {
+      // Route Main VFO bursts ('cc') and Parallel Monitor pinned DMR channels ('f:<hz>')
+      // to their own completely isolated DmrSessionTracker + AMBE+2 vocoders!
+      const channelKey = b.channelKey ?? 'cc';
+      const tracker = getOrCreateDmrChannelTracker(channelKey);
       const { packet, audioPcm, timeslot, callEnded, audioMeta } =
-        dmrTracker.processBurstWithVoice(b, effectiveSlot, dmrAudioRateHz);
+        tracker.processBurstWithVoice(b, effectiveSlot, dmrAudioRateHz);
       if (packet) packets.push(packet);
       if (audioPcm && audioPcm.length > 0 && audioMeta) {
-        // Dual-Tap Traffic Channel has strict speaker priority over Main VFO CC bursts!
-        // In 'any' mode, lock speaker onto the first talking timeslot until 950 ms silence or Terminator.
-        let playLive = false;
-        if (wantLive && !dmrTrafficMeta) {
-          const ownerExpired =
-            !dmrAudioOwner || now - dmrAudioOwner.lastAudioMs > DMR_AUDIO_OWNER_HOLD_MS;
-          if (
-            ownerExpired ||
-            (dmrAudioOwner && dmrAudioOwner.source === 'cc' && dmrAudioOwner.slot === audioMeta.timeslot)
-          ) {
-            dmrAudioOwner = { source: 'cc', slot: audioMeta.timeslot, lastAudioMs: now };
-            playLive = true;
-          }
-        }
+        const playLive = decideDmrPlayLive({
+          wantLive,
+          source: channelKey === 'cc' ? 'cc' : 'traffic',
+          channelKey,
+          slot: audioMeta.timeslot,
+          dstId: audioMeta.dstId,
+          dstIsGroup: audioMeta.dstIsGroup,
+          now,
+        });
         postOut(
           {
             type: 'dmrAudio',
             samples: audioPcm,
             sampleRateHz: dmrAudioRateHz,
+            channelKey,
+            lpcn: null,
             timeslot: audioMeta.timeslot,
             colorCode: audioMeta.colorCode,
             freqHz: audioMeta.freqHz,
@@ -985,10 +1103,14 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         );
       }
       if (callEnded) {
-        if (dmrAudioOwner && dmrAudioOwner.source === 'cc' && dmrAudioOwner.slot === timeslot) {
+        if (
+          dmrAudioOwner &&
+          dmrAudioOwner.channelKey === channelKey &&
+          dmrAudioOwner.slot === timeslot
+        ) {
           dmrAudioOwner = null;
         }
-        postOut({ type: 'dmrCallEnded', timeslot });
+        postOut({ type: 'dmrCallEnded', channelKey, timeslot });
       }
     }
     if (packets.length > 0) {
@@ -1003,36 +1125,47 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     const wantAudio = dmrVoiceSlot !== 'off' || dmrRecordEnabled;
     const wantLive = dmrVoiceSlot !== 'off';
     const now = Date.now();
-    const slotFilter: DmrVoiceSlotFilter = !wantAudio
-      ? 'off'
-      : dmrTrafficMeta
-        ? dmrTrafficMeta.slot === 1
-          ? 'ts1'
-          : 'ts2'
-        : 'any';
 
     for (const b of msg.bursts) {
+      const channelKey = b.channelKey ?? `f:${Math.round(b.freqHz / 500) * 500}`;
+      const meta = dmrTrafficMetas.get(channelKey) ?? null;
+      const tracker = getOrCreateDmrChannelTracker(channelKey);
+      const slotFilter: DmrVoiceSlotFilter = !wantAudio
+        ? 'off'
+        : meta
+          ? meta.slot === 1
+            ? 'ts1'
+            : 'ts2'
+          : 'any';
       const { packet, audioPcm, timeslot, callEnded, audioMeta } =
-        dmrTrafficTracker.processBurstWithVoice(b, slotFilter, dmrAudioRateHz);
+        tracker.processBurstWithVoice(b, slotFilter, dmrAudioRateHz);
       if (packet) packets.push(packet);
       if (audioPcm && audioPcm.length > 0 && audioMeta) {
-        let playLive = false;
-        if (wantLive && (!dmrTrafficMeta || audioMeta.timeslot === dmrTrafficMeta.slot)) {
-          dmrAudioOwner = { source: 'traffic', slot: audioMeta.timeslot, lastAudioMs: now };
-          playLive = true;
-        }
+        const resolvedDstId = audioMeta.dstId ?? meta?.dstId ?? null;
+        const resolvedDstIsGroup =
+          audioMeta.dstId !== null ? audioMeta.dstIsGroup : meta?.dstIsGroup ?? false;
+        const playLive = decideDmrPlayLive({
+          wantLive: wantLive && (!meta || audioMeta.timeslot === meta.slot),
+          source: 'traffic',
+          channelKey,
+          slot: audioMeta.timeslot,
+          dstId: resolvedDstId,
+          dstIsGroup: resolvedDstIsGroup,
+          now,
+        });
         postOut(
           {
             type: 'dmrAudio',
             samples: audioPcm,
             sampleRateHz: dmrAudioRateHz,
+            channelKey,
+            lpcn: meta?.lpcn ?? null,
             timeslot: audioMeta.timeslot,
             colorCode: audioMeta.colorCode,
-            freqHz: dmrTrafficMeta?.freqHz ?? audioMeta.freqHz,
-            srcId: audioMeta.srcId ?? dmrTrafficMeta?.srcId ?? null,
-            dstId: audioMeta.dstId ?? dmrTrafficMeta?.dstId ?? null,
-            dstIsGroup:
-              audioMeta.dstId !== null ? audioMeta.dstIsGroup : dmrTrafficMeta?.dstIsGroup ?? false,
+            freqHz: meta?.freqHz ?? audioMeta.freqHz,
+            srcId: audioMeta.srcId ?? meta?.srcId ?? null,
+            dstId: resolvedDstId,
+            dstIsGroup: resolvedDstIsGroup,
             talkerAlias: audioMeta.talkerAlias,
             playLive,
             fromTrafficTap: true,
@@ -1040,11 +1173,11 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
           [audioPcm.buffer],
         );
       }
-      if (callEnded && (!dmrTrafficMeta || timeslot === dmrTrafficMeta.slot)) {
-        if (dmrAudioOwner && dmrAudioOwner.source === 'traffic') {
+      if (callEnded && (!meta || timeslot === meta.slot)) {
+        if (dmrAudioOwner && dmrAudioOwner.channelKey === channelKey) {
           dmrAudioOwner = null;
         }
-        postOut({ type: 'dmrCallEnded', timeslot, fromTrafficTap: true });
+        postOut({ type: 'dmrCallEnded', channelKey, timeslot, fromTrafficTap: true });
       }
     }
     if (packets.length > 0) {
@@ -1054,23 +1187,59 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     return;
   }
 
+  if (msg.type === 'setDmrTrafficTaps') {
+    const nextKeys = new Set<string>();
+    for (const t of msg.taps) {
+      nextKeys.add(t.channelKey);
+      const prev = dmrTrafficMetas.get(t.channelKey);
+      if (!prev) {
+        // Fresh frequency -> ensure clean tracker state
+        dmrChannelTrackers.set(t.channelKey, {
+          tracker: new DmrSessionTracker(),
+          lastUsedMs: Date.now(),
+        });
+      }
+      dmrTrafficMetas.set(t.channelKey, {
+        channelKey: t.channelKey,
+        freqHz: t.freqHz,
+        lpcn: t.lpcn,
+        slot: t.slot,
+        srcId: t.srcId ?? null,
+        dstId: t.dstId ?? null,
+        dstIsGroup: t.dstIsGroup ?? false,
+      });
+    }
+    for (const key of Array.from(dmrTrafficMetas.keys())) {
+      if (!nextKeys.has(key)) {
+        dmrTrafficMetas.delete(key);
+        if (dmrAudioOwner?.channelKey === key) dmrAudioOwner = null;
+      }
+    }
+    return;
+  }
+
+  if (msg.type === 'setDmrAudioFocus') {
+    dmrAudioFocus = msg.focus;
+    dmrAudioOwner = null;
+    postOut({ type: 'dmrState', state: buildMergedDmrState() });
+    return;
+  }
+
   if (msg.type === 'setDmrTrafficTap') {
+    dmrTrafficMetas.clear();
     if (msg.freqHz === null || msg.slot === null) {
-      dmrTrafficMeta = null;
-      dmrTrafficTracker.reset();
       if (dmrAudioOwner?.source === 'traffic') dmrAudioOwner = null;
     } else {
-      if (!dmrTrafficMeta || Math.abs(dmrTrafficMeta.freqHz - msg.freqHz) > 2_000) {
-        dmrTrafficTracker.reset();
-      }
-      dmrTrafficMeta = {
+      const channelKey = `f:${Math.round(msg.freqHz / 500) * 500}`;
+      dmrTrafficMetas.set(channelKey, {
+        channelKey,
         freqHz: msg.freqHz,
+        lpcn: 0,
         slot: msg.slot,
         srcId: msg.srcId ?? null,
         dstId: msg.dstId ?? null,
         dstIsGroup: msg.dstIsGroup ?? false,
-      };
-      dmrAudioOwner = { source: 'traffic', slot: msg.slot, lastAudioMs: Date.now() };
+      });
     }
     return;
   }
@@ -1084,16 +1253,17 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     if (msg.audioSampleRateHz && msg.audioSampleRateHz > 0) {
       dmrAudioRateHz = msg.audioSampleRateHz;
     }
-    postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
+    postOut({ type: 'dmrState', state: buildMergedDmrState() });
     return;
   }
 
   if (msg.type === 'clearDmr') {
     dmrTracker.reset();
-    dmrTrafficTracker.reset();
-    dmrTrafficMeta = null;
+    dmrChannelTrackers.clear();
+    dmrTrafficMetas.clear();
     dmrAudioOwner = null;
-    postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
+    dmrAudioFocus = { mode: 'auto' };
+    postOut({ type: 'dmrState', state: buildMergedDmrState() });
     return;
   }
 

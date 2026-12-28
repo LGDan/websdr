@@ -20,6 +20,7 @@ import type {
   DabSelectedSubchannel,
   DabServiceInfo,
   DecodedPacket,
+  DmrAudioFocus,
   DmrDecoderConfig,
   DmrLiveState,
   DmrTier3ActiveTraffic,
@@ -929,13 +930,11 @@ export const App: React.FC = () => {
   const dmrBook = useMemo(() => contactsToBookLabels(dmrContacts), [dmrContacts]);
   const [dmrTransmissions, setDmrTransmissions] = useState<DmrTransmissionRecord[]>([]);
   const dmrLiveWaveRef = useRef(createDmrLiveWaveBuffer());
-  const lastLiveDmrSpeakerKeyRef = useRef<'c:1' | 'c:2' | 't:1' | 't:2' | null>(null);
+  const lastLiveDmrSpeakerKeyRef = useRef<string | null>(null);
   const dmrActiveTxRef = useRef<
-    Record<
-      'c:1' | 'c:2' | 't:1' | 't:2',
-      { record: DmrTransmissionRecord; lastPushMs: number } | null
-    >
-  >({ 'c:1': null, 'c:2': null, 't:1': null, 't:2': null });
+    Map<string, { record: DmrTransmissionRecord; lastPushMs: number }>
+  >(new Map());
+  const [dmrAudioFocus, setDmrAudioFocus] = useState<DmrAudioFocus>({ mode: 'auto' });
   const [dmrRecording, setDmrRecording] = useState(false);
   const [dmrTier3TrunkTrack, setDmrTier3TrunkTrack] = useState(false);
   const dmrTier3TrunkTrackRef = useRef(dmrTier3TrunkTrack);
@@ -943,9 +942,9 @@ export const App: React.FC = () => {
   const [dmrTier3Plans, setDmrTier3Plans] = useState<Record<string, DmrTier3LcnPlan>>(() =>
     loadSavedTier3Plans(),
   );
-  const [dmrTier3Traffic, setDmrTier3Traffic] = useState<DmrTier3ActiveTraffic | null>(null);
-  const dmrTier3TrafficRef = useRef<DmrTier3ActiveTraffic | null>(dmrTier3Traffic);
-  dmrTier3TrafficRef.current = dmrTier3Traffic;
+  const [dmrTier3Traffics, setDmrTier3Traffics] = useState<DmrTier3ActiveTraffic[]>([]);
+  const dmrTier3TrafficsRef = useRef<DmrTier3ActiveTraffic[]>(dmrTier3Traffics);
+  dmrTier3TrafficsRef.current = dmrTier3Traffics;
   const freedDmrGrantIdsRef = useRef<Set<string>>(new Set());
   const [dmrGrantMarkerTick, setDmrGrantMarkerTick] = useState(0);
   const [dmrClips, setDmrClips] = useState<DmrVoiceClip[]>([]);
@@ -1050,8 +1049,8 @@ export const App: React.FC = () => {
   const dmrRecordingRef = useRef(dmrRecording);
   dmrRecordingRef.current = dmrRecording;
   const dmrRecBuffersRef = useRef<
-    Record<
-      'c:1' | 'c:2' | 't:1' | 't:2',
+    Map<
+      string,
       {
         chunks: Float32Array[];
         totalSamples: number;
@@ -1066,16 +1065,16 @@ export const App: React.FC = () => {
         dstIsGroup: boolean;
         talkerAlias: string | null;
         txId: string | null;
-      } | null
+      }
     >
-  >({ 'c:1': null, 'c:2': null, 't:1': null, 't:2': null });
+  >(new Map());
   const dmrClipsRef = useRef(dmrClips);
   dmrClipsRef.current = dmrClips;
 
-  const finalizeDmrRecSlot = useCallback((bufKey: 'c:1' | 'c:2' | 't:1' | 't:2') => {
-    const active = dmrRecBuffersRef.current[bufKey];
+  const finalizeDmrRecSlot = useCallback((bufKey: string) => {
+    const active = dmrRecBuffersRef.current.get(bufKey);
     if (!active) return;
-    dmrRecBuffersRef.current[bufKey] = null;
+    dmrRecBuffersRef.current.delete(bufKey);
 
     const durationSec = active.totalSamples / Math.max(1, active.sampleRateHz);
     if (durationSec < 0.25) return; // Skip tiny <250 ms glitches
@@ -1083,8 +1082,9 @@ export const App: React.FC = () => {
     const wavBuf = encodeMonoPcmWav(active.chunks, active.sampleRateHz);
     const blob = new Blob([wavBuf], { type: 'audio/wav' });
     const blobUrl = URL.createObjectURL(blob);
+    const safeKey = bufKey.replace(/[^a-z0-9]/gi, '');
     const clip: DmrVoiceClip = {
-      id: `dmr-clip-${active.startedAtMs}-${bufKey.replace(':', '')}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `dmr-clip-${active.startedAtMs}-${safeKey}-${Math.random().toString(36).slice(2, 6)}`,
       timestampMs: active.startedAtMs,
       durationSec: Number(durationSec.toFixed(1)),
       sampleRateHz: active.sampleRateHz,
@@ -1108,35 +1108,35 @@ export const App: React.FC = () => {
 
     setDmrClips((prev) => {
       const next = [clip, ...prev];
-      if (next.length > 30) {
-        for (const evicted of next.slice(30)) {
+      if (next.length > 40) {
+        for (const evicted of next.slice(40)) {
           URL.revokeObjectURL(evicted.blobUrl);
         }
-        return next.slice(0, 30);
+        return next.slice(0, 40);
       }
       return next;
     });
   }, []);
 
+  const finalizeAllDmrRecSlots = useCallback(() => {
+    for (const key of Array.from(dmrRecBuffersRef.current.keys())) {
+      finalizeDmrRecSlot(key);
+    }
+  }, [finalizeDmrRecSlot]);
+
   // Auto-segment recorded DMR voice clips & expire active DMR transmissions after silence
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = Date.now();
-      const allKeys = ['c:1', 'c:2', 't:1', 't:2'] as const;
-      let closedAnyTx = false;
-      for (const bufKey of allKeys) {
-        const buf = dmrRecBuffersRef.current[bufKey];
-        if (buf && now - buf.lastChunkMs >= 1_500) {
+      for (const [bufKey, buf] of Array.from(dmrRecBuffersRef.current.entries())) {
+        if (now - buf.lastChunkMs >= 1_500) {
           finalizeDmrRecSlot(bufKey);
         }
-        const activeTx = dmrActiveTxRef.current[bufKey];
-        if (activeTx && now - activeTx.record.endedAtMs >= 1_600) {
-          activeTx.record = {
-            ...activeTx.record,
-            active: false,
-            isSpeakingLive: false,
-          };
-          dmrActiveTxRef.current[bufKey] = null;
+      }
+      let closedAnyTx = false;
+      for (const [bufKey, activeTx] of Array.from(dmrActiveTxRef.current.entries())) {
+        if (now - activeTx.record.endedAtMs >= 1_600) {
+          dmrActiveTxRef.current.delete(bufKey);
           closedAnyTx = true;
         }
       }
@@ -1354,8 +1354,8 @@ export const App: React.FC = () => {
         for (const slotNum of [1, 2] as const) {
           const info = slotNum === 1 ? msg.state.slot1 : msg.state.slot2;
           if (!info || !info.active || (info.srcId === null && info.dstId === null)) continue;
-          const k = `c:${slotNum}` as const;
-          const cur = dmrActiveTxRef.current[k];
+          const k = `cc:${slotNum}`;
+          const cur = dmrActiveTxRef.current.get(k);
           const sameCaller =
             cur &&
             (cur.record.srcId === info.srcId || cur.record.srcId === null || info.srcId === null) &&
@@ -1363,10 +1363,11 @@ export const App: React.FC = () => {
             nowStateMs - cur.record.endedAtMs < 2_000;
           if (!cur || !sameCaller) {
             const newRec: DmrTransmissionRecord = {
-              id: `dmr-tx-${nowStateMs}-${k.replace(':', '')}-${Math.random().toString(36).slice(2, 6)}`,
+              id: `dmr-tx-${nowStateMs}-cc${slotNum}-${Math.random().toString(36).slice(2, 6)}`,
               startedAtMs: nowStateMs,
               endedAtMs: nowStateMs,
               source: 'cc',
+              channelKey: 'cc',
               freqHz: msg.state.freqHz,
               lpcn: null,
               timeslot: slotNum,
@@ -1381,8 +1382,8 @@ export const App: React.FC = () => {
               clipId: null,
               snrDb: msg.state.snrDb,
             };
-            dmrActiveTxRef.current[k] = { record: newRec, lastPushMs: nowStateMs };
-            setDmrTransmissions((prev) => [newRec, ...prev].slice(0, 120));
+            dmrActiveTxRef.current.set(k, { record: newRec, lastPushMs: nowStateMs });
+            setDmrTransmissions((prev) => [newRec, ...prev].slice(0, 160));
           } else {
             const updated: DmrTransmissionRecord = {
               ...cur.record,
@@ -1496,12 +1497,14 @@ export const App: React.FC = () => {
         }
       } else if (msg.type === 'dmrAudio') {
         const slot = msg.timeslot;
-        const bufKey = `${msg.fromTrafficTap ? 't' : 'c'}:${slot}` as 'c:1' | 'c:2' | 't:1' | 't:2';
+        const channelKey = msg.channelKey || (msg.fromTrafficTap ? `f:${Math.round(msg.freqHz / 500) * 500}` : 'cc');
+        const bufKey = `${channelKey}:${slot}`;
         const now = Date.now();
 
-        // Track live transmission history for Visualizer, Timeline, and Conversations
-        const trafficMeta = msg.fromTrafficTap ? dmrTier3TrafficRef.current : null;
-        let activeTxEntry = dmrActiveTxRef.current[bufKey];
+        // Track live transmission history per independent (channelKey, timeslot)
+        const trafficMeta =
+          dmrTier3TrafficsRef.current.find((t) => t.channelKey === channelKey) ?? null;
+        let activeTxEntry = dmrActiveTxRef.current.get(bufKey);
         const sameTx =
           activeTxEntry &&
           now - activeTxEntry.record.endedAtMs < 1_800 &&
@@ -1514,12 +1517,13 @@ export const App: React.FC = () => {
 
         if (!activeTxEntry || !sameTx) {
           const newRec: DmrTransmissionRecord = {
-            id: `dmr-tx-${now}-${bufKey.replace(':', '')}-${Math.random().toString(36).slice(2, 6)}`,
+            id: `dmr-tx-${now}-${bufKey.replace(/[^a-z0-9]/gi, '')}-${Math.random().toString(36).slice(2, 6)}`,
             startedAtMs: now,
             endedAtMs: now + 60,
-            source: msg.fromTrafficTap ? 'traffic' : 'cc',
+            source: msg.fromTrafficTap || channelKey !== 'cc' ? 'traffic' : 'cc',
+            channelKey,
             freqHz: msg.freqHz,
-            lpcn: trafficMeta ? trafficMeta.lpcn : null,
+            lpcn: msg.lpcn ?? trafficMeta?.lpcn ?? null,
             timeslot: slot,
             colorCode: msg.colorCode,
             srcId: msg.srcId ?? trafficMeta?.srcId ?? null,
@@ -1533,8 +1537,8 @@ export const App: React.FC = () => {
             snrDb: 0,
           };
           activeTxEntry = { record: newRec, lastPushMs: now };
-          dmrActiveTxRef.current[bufKey] = activeTxEntry;
-          setDmrTransmissions((prev) => [newRec, ...prev].slice(0, 120));
+          dmrActiveTxRef.current.set(bufKey, activeTxEntry);
+          setDmrTransmissions((prev) => [newRec, ...prev].slice(0, 160));
         } else {
           const prevRec = activeTxEntry.record;
           const nextRec: DmrTransmissionRecord = {
@@ -1542,6 +1546,7 @@ export const App: React.FC = () => {
             endedAtMs: now + 60,
             colorCode: msg.colorCode,
             freqHz: msg.freqHz,
+            lpcn: msg.lpcn ?? prevRec.lpcn ?? trafficMeta?.lpcn ?? null,
             srcId: msg.srcId ?? prevRec.srcId,
             dstId: msg.dstId ?? prevRec.dstId,
             dstIsGroup: msg.dstId !== null ? msg.dstIsGroup : prevRec.dstIsGroup,
@@ -1565,7 +1570,7 @@ export const App: React.FC = () => {
 
         // Record BEFORE transferring msg.samples.buffer to the AudioWorklet (transfer detaches the buffer!)
         if (dmrRecordingRef.current) {
-          let active = dmrRecBuffersRef.current[bufKey];
+          let active = dmrRecBuffersRef.current.get(bufKey);
           if (!active) {
             active = {
               chunks: [],
@@ -1582,7 +1587,7 @@ export const App: React.FC = () => {
               talkerAlias: msg.talkerAlias ?? activeTxEntry.record.talkerAlias,
               txId: activeTxEntry.record.id,
             };
-            dmrRecBuffersRef.current[bufKey] = active;
+            dmrRecBuffersRef.current.set(bufKey, active);
           }
           // Copy samples so recording buffer stays independent of live audio consumption
           active.chunks.push(new Float32Array(msg.samples));
@@ -1602,8 +1607,8 @@ export const App: React.FC = () => {
             finalizeDmrRecSlot(bufKey);
           }
         }
-        if (msg.fromTrafficTap && dmrTier3TrafficRef.current) {
-          dmrTier3TrafficRef.current.lastActivityMs = now;
+        if (trafficMeta) {
+          trafficMeta.lastActivityMs = now;
         }
         if (msg.playLive) {
           if (
@@ -1617,14 +1622,15 @@ export const App: React.FC = () => {
           audio.pushStereoSamples(msg.samples, msg.samples);
         }
       } else if (msg.type === 'dmrCallEnded') {
-        const bufKey = `${msg.fromTrafficTap ? 't' : 'c'}:${msg.timeslot}` as 'c:1' | 'c:2' | 't:1' | 't:2';
+        const channelKey = msg.channelKey || (msg.fromTrafficTap ? 'f:0' : 'cc');
+        const bufKey = `${channelKey}:${msg.timeslot}`;
         if (dmrRecordingRef.current) {
           finalizeDmrRecSlot(bufKey);
         }
-        const endedTx = dmrActiveTxRef.current[bufKey];
+        const endedTx = dmrActiveTxRef.current.get(bufKey);
         if (endedTx) {
           const closedId = endedTx.record.id;
-          dmrActiveTxRef.current[bufKey] = null;
+          dmrActiveTxRef.current.delete(bufKey);
           setDmrTransmissions((prev) =>
             prev.map((tx) =>
               tx.id === closedId
@@ -1634,22 +1640,36 @@ export const App: React.FC = () => {
           );
         }
         if (lastLiveDmrSpeakerKeyRef.current === bufKey) {
+          audio.clearBuffer();
           lastLiveDmrSpeakerKeyRef.current = null;
         }
-        if (msg.fromTrafficTap && dmrTier3TrafficRef.current) {
-          audio.clearBuffer();
-          freedDmrGrantIdsRef.current.add(dmrTier3TrafficRef.current.grantId);
-          dmrTier3TrafficRef.current = null;
-          setDmrTier3Traffic(null);
-          worker.postMessage({
-            type: 'config',
-            partial: { dmrTrafficFreqHz: null },
-          } satisfies DspWorkerInbound);
-          decoderWorker.postMessage({
-            type: 'setDmrTrafficTap',
-            freqHz: null,
-            slot: null,
-          } satisfies DecoderWorkerInbound);
+        if (msg.fromTrafficTap) {
+          const endedTap = dmrTier3TrafficsRef.current.find((t) => t.channelKey === channelKey);
+          if (endedTap) {
+            freedDmrGrantIdsRef.current.add(endedTap.grantId);
+            const remaining = dmrTier3TrafficsRef.current.filter((t) => t.channelKey !== channelKey);
+            dmrTier3TrafficsRef.current = remaining;
+            setDmrTier3Traffics(remaining);
+            worker.postMessage({
+              type: 'config',
+              partial: {
+                dmrTrafficFreqsHz: remaining.map((t) => t.freqHz),
+                dmrTrafficFreqHz: remaining[0]?.freqHz ?? null,
+              },
+            } satisfies DspWorkerInbound);
+            decoderWorker.postMessage({
+              type: 'setDmrTrafficTaps',
+              taps: remaining.map((t) => ({
+                channelKey: t.channelKey,
+                freqHz: t.freqHz,
+                lpcn: t.lpcn,
+                slot: t.timeslot,
+                srcId: t.srcId,
+                dstId: t.dstId,
+                dstIsGroup: t.dstIsGroup,
+              })),
+            } satisfies DecoderWorkerInbound);
+          }
         }
       } else if (msg.type === 'dabEnsemble') {
         setDabEnsemble(msg.ensemble);
@@ -1826,8 +1846,13 @@ export const App: React.FC = () => {
           bursts: msg.bursts,
         } satisfies DecoderWorkerInbound);
       } else if (msg.type === 'dmrTrafficBursts' && msg.bursts.length > 0) {
-        if (dmrTier3TrafficRef.current) {
-          dmrTier3TrafficRef.current.lastActivityMs = Date.now();
+        if (dmrTier3TrafficsRef.current.length > 0) {
+          const nowAct = Date.now();
+          for (const b of msg.bursts) {
+            const key = b.channelKey ?? `f:${Math.round(b.freqHz / 500) * 500}`;
+            const hit = dmrTier3TrafficsRef.current.find((t) => t.channelKey === key);
+            if (hit) hit.lastActivityMs = nowAct;
+          }
         }
         decoderWorker.postMessage({
           type: 'dmrTrafficBursts',
@@ -3802,30 +3827,27 @@ export const App: React.FC = () => {
           if (next.voiceSlot !== 'off') next.voiceSlot = 'off';
           if (dmrRecordingRef.current) {
             setDmrRecording(false);
-            finalizeDmrRecSlot('c:1');
-            finalizeDmrRecSlot('c:2');
-            finalizeDmrRecSlot('t:1');
-            finalizeDmrRecSlot('t:2');
+            finalizeAllDmrRecSlots();
           }
           audioRef.current?.clearBuffer();
           lastLiveDmrSpeakerKeyRef.current = null;
-          setDmrTier3Traffic(null);
-          dmrTier3TrafficRef.current = null;
-          postToDecoder({ type: 'setDmrTrafficTap', freqHz: null, slot: null });
+          setDmrTier3Traffics([]);
+          dmrTier3TrafficsRef.current = [];
+          postToDecoder({ type: 'setDmrTrafficTaps', taps: [] });
           postToDecoder({ type: 'setDmrVoice', voiceSlot: 'off', recordEnabled: false });
         }
         postToWorker({
           type: 'config',
           partial: {
             dmrDecoderEnabled: next.enabled,
-            ...(!next.enabled ? { dmrTrafficFreqHz: null } : {}),
+            ...(!next.enabled ? { dmrTrafficFreqHz: null, dmrTrafficFreqsHz: [] } : {}),
           },
         });
         if (next.enabled) setConsoleOpen(true);
         return next;
       });
     },
-    [finalizeDmrRecSlot, postToDecoder, postToWorker],
+    [finalizeAllDmrRecSlots, postToDecoder, postToWorker],
   );
 
   const handleChangeDmrVoiceSlot = useCallback(
@@ -3897,26 +3919,81 @@ export const App: React.FC = () => {
     [activeTier3SiteKey],
   );
 
-  const releaseDmrTrafficTap = useCallback(() => {
-    if (!dmrTier3TrafficRef.current) return;
-    finalizeDmrRecSlot('t:1');
-    finalizeDmrRecSlot('t:2');
-    audioRef.current?.clearBuffer();
-    lastLiveDmrSpeakerKeyRef.current = null;
-    freedDmrGrantIdsRef.current.add(dmrTier3TrafficRef.current.grantId);
-    dmrTier3TrafficRef.current = null;
-    setDmrTier3Traffic(null);
-    postToWorker({ type: 'config', partial: { dmrTrafficFreqHz: null } });
-    postToDecoder({ type: 'setDmrTrafficTap', freqHz: null, slot: null });
-  }, [finalizeDmrRecSlot, postToDecoder, postToWorker]);
+  const syncDmrTrafficTaps = useCallback(
+    (nextList: DmrTier3ActiveTraffic[]) => {
+      dmrTier3TrafficsRef.current = nextList;
+      setDmrTier3Traffics(nextList);
+      postToWorker({
+        type: 'config',
+        partial: {
+          dmrTrafficFreqsHz: nextList.map((t) => t.freqHz),
+          dmrTrafficFreqHz: nextList[0]?.freqHz ?? null,
+        },
+      });
+      postToDecoder({
+        type: 'setDmrTrafficTaps',
+        taps: nextList.map((t) => ({
+          channelKey: t.channelKey,
+          freqHz: t.freqHz,
+          lpcn: t.lpcn,
+          slot: t.timeslot,
+          srcId: t.srcId,
+          dstId: t.dstId,
+          dstIsGroup: t.dstIsGroup,
+        })),
+      });
+    },
+    [postToDecoder, postToWorker],
+  );
 
-  const engageDmrTrafficTap = useCallback(
-    (grant: DmrTier3Grant, freqHz: number) => {
-      const now = Date.now();
+  const handleChangeDmrAudioFocus = useCallback(
+    (focus: DmrAudioFocus) => {
+      setDmrAudioFocus(focus);
       audioRef.current?.clearBuffer();
       lastLiveDmrSpeakerKeyRef.current = null;
-      const next: DmrTier3ActiveTraffic = {
+      postToDecoder({ type: 'setDmrAudioFocus', focus });
+    },
+    [postToDecoder],
+  );
+
+  const releaseDmrTrafficTap = useCallback(
+    (channelKey?: string) => {
+      const cur = dmrTier3TrafficsRef.current;
+      if (cur.length === 0) return;
+
+      if (!channelKey) {
+        for (const t of cur) {
+          finalizeDmrRecSlot(`${t.channelKey}:1`);
+          finalizeDmrRecSlot(`${t.channelKey}:2`);
+          freedDmrGrantIdsRef.current.add(t.grantId);
+        }
+        audioRef.current?.clearBuffer();
+        lastLiveDmrSpeakerKeyRef.current = null;
+        syncDmrTrafficTaps([]);
+        return;
+      }
+
+      const target = cur.find((t) => t.channelKey === channelKey);
+      if (!target) return;
+      finalizeDmrRecSlot(`${channelKey}:1`);
+      finalizeDmrRecSlot(`${channelKey}:2`);
+      freedDmrGrantIdsRef.current.add(target.grantId);
+      if (lastLiveDmrSpeakerKeyRef.current?.startsWith(`${channelKey}:`)) {
+        audioRef.current?.clearBuffer();
+        lastLiveDmrSpeakerKeyRef.current = null;
+      }
+      syncDmrTrafficTaps(cur.filter((t) => t.channelKey !== channelKey));
+    },
+    [finalizeDmrRecSlot, syncDmrTrafficTaps],
+  );
+
+  const engageDmrTrafficTap = useCallback(
+    (grant: DmrTier3Grant, freqHz: number, pinAudio = false) => {
+      const now = Date.now();
+      const channelKey = `f:${Math.round(freqHz / 500) * 500}`;
+      const nextItem: DmrTier3ActiveTraffic = {
         grantId: grant.id,
+        channelKey,
         freqHz,
         lpcn: grant.lpcn,
         timeslot: grant.timeslot,
@@ -3927,19 +4004,30 @@ export const App: React.FC = () => {
         startedAtMs: now,
         lastActivityMs: now,
       };
-      dmrTier3TrafficRef.current = next;
-      setDmrTier3Traffic(next);
-      postToWorker({ type: 'config', partial: { dmrTrafficFreqHz: freqHz } });
-      postToDecoder({
-        type: 'setDmrTrafficTap',
-        freqHz,
-        slot: grant.timeslot,
-        srcId: grant.srcId,
-        dstId: grant.dstId,
-        dstIsGroup: grant.dstIsGroup,
-      });
+      const cur = dmrTier3TrafficsRef.current;
+      const existingIdx = cur.findIndex((t) => t.channelKey === channelKey);
+      let nextList: DmrTier3ActiveTraffic[];
+      if (existingIdx >= 0) {
+        nextList = cur.map((t, i) => (i === existingIdx ? nextItem : t));
+      } else {
+        // Keep up to 6 simultaneous in-span traffic channels!
+        nextList = [...cur, nextItem].slice(-6);
+      }
+      syncDmrTrafficTaps(nextList);
+      if (pinAudio) {
+        const label =
+          grant.lpcn < 4095
+            ? `LCN ${grant.lpcn} · TS${grant.timeslot}`
+            : `${(freqHz / 1e6).toFixed(4)} MHz · TS${grant.timeslot}`;
+        handleChangeDmrAudioFocus({
+          mode: 'channel',
+          channelKey,
+          slot: grant.timeslot,
+          label,
+        });
+      }
     },
-    [postToDecoder, postToWorker],
+    [handleChangeDmrAudioFocus, syncDmrTrafficTaps],
   );
 
   const handleToggleDmrTier3TrunkTrack = useCallback(
@@ -3958,12 +4046,13 @@ export const App: React.FC = () => {
 
   const handleFollowDmrTier3Grant = useCallback(
     async (grant: DmrTier3Grant, freqHz: number) => {
-      const inSpan = Math.abs(freqHz - radioRef.current.centerFreqHz) <= radioRef.current.sampleRateHz * 0.46;
+      const inSpan =
+        Math.abs(freqHz - radioRef.current.centerFreqHz) <= radioRef.current.sampleRateHz * 0.46;
       if (inSpan) {
         if (dmrConfigRef.current.voiceSlot === 'off') {
           await handleChangeDmrVoiceSlot('any');
         }
-        engageDmrTrafficTap(grant, freqHz);
+        engageDmrTrafficTap(grant, freqHz, true);
       } else {
         // Out of current SDR span -> retune Main VFO directly to the traffic channel
         await handleChangeDmrVoiceSlot(grant.timeslot === 1 ? 'ts1' : 'ts2');
@@ -3973,7 +4062,8 @@ export const App: React.FC = () => {
     [engageDmrTrafficTap, handleChangeDmrVoiceSlot],
   );
 
-  // Automatic Simultaneous Dual-Tap DMR Tier III Trunk-Tracker (follows voice grants in SDR span while keeping CC locked)
+  // Automatic Simultaneous Multi-Channel DMR Tier III Trunk-Tracker
+  // Follows up to 6 concurrent in-span voice grants in parallel while keeping CC locked!
   useEffect(() => {
     const t3 = dmrState?.tier3;
     if (!dmrTier3TrunkTrack || !dmrConfig.enabled || !t3?.detected) {
@@ -3983,35 +4073,69 @@ export const App: React.FC = () => {
     const halfSpan = radio.sampleRateHz * 0.46;
     const ccFreqHz = t3.ccFreqHz || radio.centerFreqHz + radio.vfoOffsetHz;
     const now = Date.now();
-    const cur = dmrTier3TrafficRef.current;
+    const curList = dmrTier3TrafficsRef.current;
 
-    if (cur) {
-      const outOfSpan = Math.abs(cur.freqHz - radio.centerFreqHz) > halfSpan;
-      const curGrant = t3.activeGrants.find((g) => g.id === cur.grantId);
-      if (outOfSpan) {
-        releaseDmrTrafficTap();
-      } else if (!curGrant?.cleared) {
-        // Still locked on an active voice grant
-        return;
+    // 1. Keep currently followed channels that are still in-span and not cleared
+    const kept: DmrTier3ActiveTraffic[] = [];
+    let changed = false;
+    for (const item of curList) {
+      const outOfSpan = Math.abs(item.freqHz - radio.centerFreqHz) > halfSpan;
+      const grantObj = t3.activeGrants.find((g) => g.id === item.grantId);
+      if (outOfSpan || grantObj?.cleared) {
+        finalizeDmrRecSlot(`${item.channelKey}:1`);
+        finalizeDmrRecSlot(`${item.channelKey}:2`);
+        freedDmrGrantIdsRef.current.add(item.grantId);
+        changed = true;
+      } else {
+        kept.push(item);
       }
     }
 
-    // Pick newest active in-span voice grant distinct from the Control Channel
+    // 2. Add any new active in-span voice grants distinct from CC (up to 6 simultaneous channels!)
+    const byKey = new Map(kept.map((t) => [t.channelKey, t]));
     for (const g of t3.activeGrants) {
-      if (g.cleared) continue;
+      if (byKey.size >= 6) break;
+      if (g.cleared || freedDmrGrantIdsRef.current.has(g.id)) continue;
       if (!TIER3_VOICE_GRANT_OPCODES.has(g.opcode)) continue;
       if (now - g.timestampMs > 4_000) continue;
       const freqHz = resolveTier3GrantFreqHz(g.lpcn, g.txFreqHz, activeTier3Plan);
       if (freqHz === null) continue;
       if (Math.abs(freqHz - ccFreqHz) <= 5_000) continue;
       if (Math.abs(freqHz - radio.centerFreqHz) > halfSpan) continue;
-      engageDmrTrafficTap(g, freqHz);
-      return;
+      const channelKey = `f:${Math.round(freqHz / 500) * 500}`;
+      const existing = byKey.get(channelKey);
+      if (!existing) {
+        byKey.set(channelKey, {
+          grantId: g.id,
+          channelKey,
+          freqHz,
+          lpcn: g.lpcn,
+          timeslot: g.timeslot,
+          srcId: g.srcId,
+          dstId: g.dstId,
+          dstIsGroup: g.dstIsGroup,
+          callType: g.callType,
+          startedAtMs: now,
+          lastActivityMs: now,
+        });
+        changed = true;
+      } else if (existing.grantId !== g.id && g.timestampMs > existing.startedAtMs) {
+        byKey.set(channelKey, {
+          ...existing,
+          grantId: g.id,
+          timeslot: g.timeslot,
+          srcId: g.srcId,
+          dstId: g.dstId,
+          dstIsGroup: g.dstIsGroup,
+          callType: g.callType,
+          lastActivityMs: now,
+        });
+        changed = true;
+      }
     }
 
-    // If previous grant was cleared and no replacement grant is active, release tap
-    if (cur) {
-      releaseDmrTrafficTap();
+    if (changed) {
+      syncDmrTrafficTaps(Array.from(byKey.values()));
     }
   }, [
     dmrState,
@@ -4021,21 +4145,32 @@ export const App: React.FC = () => {
     radio.centerFreqHz,
     radio.vfoOffsetHz,
     radio.sampleRateHz,
-    engageDmrTrafficTap,
-    releaseDmrTrafficTap,
+    finalizeDmrRecSlot,
+    syncDmrTrafficTaps,
   ]);
 
-  // Hang-timeout release (3.0s of traffic channel silence frees the dual-tap for the next grant)
+  // Independent per-channel hang-timeout release (3.0s silence frees ONLY that idle LCN)
   useEffect(() => {
-    if (!dmrTier3Traffic) return;
+    if (dmrTier3Traffics.length === 0) return;
     const timer = window.setInterval(() => {
-      const cur = dmrTier3TrafficRef.current;
-      if (cur && Date.now() - cur.lastActivityMs >= 3_000) {
-        releaseDmrTrafficTap();
+      const now = Date.now();
+      const cur = dmrTier3TrafficsRef.current;
+      const expired = cur.filter((t) => now - t.lastActivityMs >= 3_000);
+      if (expired.length === 0) return;
+      for (const t of expired) {
+        finalizeDmrRecSlot(`${t.channelKey}:1`);
+        finalizeDmrRecSlot(`${t.channelKey}:2`);
+        freedDmrGrantIdsRef.current.add(t.grantId);
+        if (lastLiveDmrSpeakerKeyRef.current?.startsWith(`${t.channelKey}:`)) {
+          audioRef.current?.clearBuffer();
+          lastLiveDmrSpeakerKeyRef.current = null;
+        }
       }
+      const expiredKeys = new Set(expired.map((t) => t.channelKey));
+      syncDmrTrafficTaps(cur.filter((t) => !expiredKeys.has(t.channelKey)));
     }, 500);
     return () => window.clearInterval(timer);
-  }, [dmrTier3Traffic, releaseDmrTrafficTap]);
+  }, [dmrTier3Traffics.length, finalizeDmrRecSlot, syncDmrTrafficTaps]);
 
   // Periodically expire stale unfollowed DMR Tier III grant markers when sites omit P_CLEAR
   useEffect(() => {
@@ -4068,17 +4203,14 @@ export const App: React.FC = () => {
         audioSampleRateHz: audioRef.current?.sampleRate ?? 48_000,
       });
     } else {
-      finalizeDmrRecSlot('c:1');
-      finalizeDmrRecSlot('c:2');
-      finalizeDmrRecSlot('t:1');
-      finalizeDmrRecSlot('t:2');
+      finalizeAllDmrRecSlots();
       postToDecoder({
         type: 'setDmrVoice',
         voiceSlot: dmrConfigRef.current.voiceSlot,
         recordEnabled: false,
       });
     }
-  }, [finalizeDmrRecSlot, postToDecoder, postToWorker]);
+  }, [finalizeAllDmrRecSlots, postToDecoder, postToWorker]);
 
   const handleDeleteDmrClip = useCallback((id: string) => {
     setDmrClips((prev) => {
@@ -4166,7 +4298,8 @@ export const App: React.FC = () => {
   const handleClearDmr = useCallback(() => {
     setDmrState(null);
     setDmrTransmissions([]);
-    dmrActiveTxRef.current = { 'c:1': null, 'c:2': null, 't:1': null, 't:2': null };
+    setDmrAudioFocus({ mode: 'auto' });
+    dmrActiveTxRef.current.clear();
     lastLiveDmrSpeakerKeyRef.current = null;
     handleClearDmrGrantsCache();
     releaseDmrTrafficTap();
@@ -5731,7 +5864,7 @@ export const App: React.FC = () => {
 
     for (const g of grants) {
       if (g.cleared || freed.has(g.id)) continue;
-      const isFollowed = dmrTier3Traffic?.grantId === g.id;
+      const isFollowed = dmrTier3Traffics.some((t) => t.grantId === g.id);
       if (!isFollowed && now - g.timestampMs > 12_000) continue;
       const freqHz = resolveTier3GrantFreqHz(g.lpcn, g.txFreqHz, activeTier3Plan);
       if (freqHz === null) continue;
@@ -5755,15 +5888,20 @@ export const App: React.FC = () => {
     dmrTier3TrunkTrack,
     dmrConfig.enabled,
     dmrState?.tier3,
-    dmrTier3Traffic,
+    dmrTier3Traffics,
     activeTier3Plan,
     dmrGrantMarkerTick,
   ]);
 
+  const activeSpeakerTraffic =
+    dmrTier3Traffics.find((t) => t.channelKey === dmrState?.activeAudioChannelKey) ??
+    dmrTier3Traffics[0] ??
+    null;
+
   const waterfallActiveMonitorId =
     activeMonitorId ??
-    (dmrTier3TrunkTrack && dmrTier3Traffic
-      ? `dmr-grant-${Math.round(dmrTier3Traffic.freqHz / 1_000)}`
+    (dmrTier3TrunkTrack && activeSpeakerTraffic
+      ? `dmr-grant-${Math.round(activeSpeakerTraffic.freqHz / 1_000)}`
       : null);
 
   const activeMainView =
@@ -5806,7 +5944,8 @@ export const App: React.FC = () => {
         dmrTransmissions={dmrTransmissions}
         dmrTier3TrunkTrack={dmrTier3TrunkTrack}
         dmrTier3Plan={activeTier3Plan}
-        dmrTier3Traffic={dmrTier3Traffic}
+        dmrTier3Traffics={dmrTier3Traffics}
+        dmrAudioFocus={dmrAudioFocus}
         liveWaveRef={dmrLiveWaveRef}
         centerFreqHz={radio.centerFreqHz}
         vfoOffsetHz={radio.vfoOffsetHz}
@@ -5815,6 +5954,7 @@ export const App: React.FC = () => {
         audioMuted={radio.muted}
         onUpdateDmrConfig={handleUpdateDmrConfig}
         onChangeDmrVoiceSlot={(s) => void handleChangeDmrVoiceSlot(s)}
+        onChangeDmrAudioFocus={handleChangeDmrAudioFocus}
         onToggleDmrRecording={handleToggleDmrRecording}
         onDeleteDmrClip={handleDeleteDmrClip}
         onClearDmrClips={handleClearDmrClips}
@@ -6110,7 +6250,7 @@ export const App: React.FC = () => {
                 dmrClips={dmrClips}
                 dmrTier3TrunkTrack={dmrTier3TrunkTrack}
                 dmrTier3Plan={activeTier3Plan}
-                dmrTier3Traffic={dmrTier3Traffic}
+                dmrTier3Traffic={activeSpeakerTraffic}
                 audioVolume={radio.volume}
                 audioMuted={radio.muted}
                 tetraConfig={tetraConfig}
@@ -6200,7 +6340,7 @@ export const App: React.FC = () => {
                 onToggleDmrTier3TrunkTrack={(en) => void handleToggleDmrTier3TrunkTrack(en)}
                 onUpdateDmrTier3Plan={handleUpdateDmrTier3Plan}
                 onFollowDmrTier3Grant={(g, f) => void handleFollowDmrTier3Grant(g, f)}
-                onReleaseDmrTier3Traffic={releaseDmrTrafficTap}
+                onReleaseDmrTier3Traffic={() => releaseDmrTrafficTap()}
                 onOpenDmrStudio={() => setViewMode('dmr')}
                 onTuneDabChannel={(blk, f) => void handleTuneDabChannel(blk, f)}
                 onSelectDabService={(svc) => void handleSelectDabService(svc)}

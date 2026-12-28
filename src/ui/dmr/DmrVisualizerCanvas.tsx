@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type {
+  DmrAudioFocus,
   DmrLiveState,
   DmrTier3ActiveTraffic,
   DmrTransmissionRecord,
@@ -71,7 +72,8 @@ interface DmrVisualizerCanvasProps {
   dmrEnabled: boolean;
   dmrBook: DmrBookLabels;
   dmrContacts: readonly DmrContact[];
-  dmrTier3Traffic: DmrTier3ActiveTraffic | null;
+  dmrTier3Traffics: readonly DmrTier3ActiveTraffic[];
+  dmrAudioFocus?: DmrAudioFocus;
   transmissions: readonly DmrTransmissionRecord[];
   liveWaveRef: React.MutableRefObject<DmrLiveWaveBuffer>;
   tunedFreqHz: number;
@@ -108,7 +110,8 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
   dmrEnabled,
   dmrBook,
   dmrContacts,
-  dmrTier3Traffic,
+  dmrTier3Traffics,
+  dmrAudioFocus,
   transmissions,
   liveWaveRef,
   tunedFreqHz,
@@ -122,7 +125,8 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
     dmrState,
     dmrEnabled,
     dmrBook,
-    dmrTier3Traffic,
+    dmrTier3Traffics,
+    dmrAudioFocus,
     transmissions,
     tunedFreqHz,
   });
@@ -130,7 +134,8 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
     dmrState,
     dmrEnabled,
     dmrBook,
-    dmrTier3Traffic,
+    dmrTier3Traffics,
+    dmrAudioFocus,
     transmissions,
     tunedFreqHz,
   };
@@ -182,8 +187,17 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
         return;
       }
 
-      const { dmrState: st, dmrEnabled: enabled, dmrBook: book, dmrTier3Traffic: traffic, transmissions: txs, tunedFreqHz: freq } =
-        stateRef.current;
+      const {
+        dmrState: st,
+        dmrEnabled: enabled,
+        dmrBook: book,
+        dmrTier3Traffics: traffics,
+        dmrAudioFocus: focus,
+        transmissions: txs,
+        tunedFreqHz: freq,
+      } = stateRef.current;
+      const traffic =
+        traffics.find((t) => t.channelKey === st?.activeAudioChannelKey) ?? traffics[0] ?? null;
       const colorMap = contactColorMapRef.current;
       const nowMs = Date.now();
       const tSec = nowPerf * 0.001;
@@ -315,18 +329,22 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
         });
       };
 
-      // Priority 1: Active Tier III Dual-Tap Traffic Call
-      if (traffic) {
+      // Priority 1: All Active Simultaneous Tier III Multi-Tap Traffic Calls
+      for (const tr of traffics) {
+        const isSpeakerOwner =
+          Boolean(st?.voiceAudioActive) &&
+          st?.activeAudioChannelKey === tr.channelKey &&
+          st?.activeAudioSlot === tr.timeslot;
         addPair({
-          srcId: traffic.srcId,
+          srcId: tr.srcId,
           talkerAlias: null,
-          dstId: traffic.dstId,
-          dstIsGroup: traffic.dstIsGroup,
-          slot: traffic.timeslot,
+          dstId: tr.dstId,
+          dstIsGroup: tr.dstIsGroup,
+          slot: tr.timeslot,
           isTraffic: true,
-          lpcn: traffic.lpcn,
+          lpcn: tr.lpcn,
           active: true,
-          speaking: Boolean(st?.voiceAudioActive),
+          speaking: isSpeakerOwner,
           emergency: false,
           encrypted: false,
           ageMs: 0,
@@ -339,6 +357,8 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
           if (g.cleared) continue;
           const ageMs = nowMs - g.timestampMs;
           if (ageMs > 25_000) continue;
+          const matchedTap = traffics.find((t) => t.grantId === g.id);
+          if (matchedTap) continue; // Already drawn in Priority 1
           addPair({
             srcId: g.srcId,
             talkerAlias: null,
@@ -348,7 +368,7 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
             isTraffic: true,
             lpcn: g.lpcn,
             active: ageMs < 6_000,
-            speaking: traffic?.grantId === g.id && Boolean(st.voiceAudioActive),
+            speaking: false,
             emergency: g.emergency,
             encrypted: false,
             ageMs,
@@ -510,50 +530,82 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
       ctx.lineWidth = Math.max(1, 1.3 * dpr);
       ctx.stroke();
 
-      // Hub Top: TDMA TS1 / TS2 Alternating Burst Indicator (30 ms cadence)
+      // Hub Top: Multi-Channel Parallel Pipes (when >= 2 parallel LCNs active) OR TDMA TS1/TS2 indicator
       const tdmaPhase = Math.floor((nowPerf / 30) % 2); // 0 -> TS1, 1 -> TS2
       const tsBarY = hubY + 8 * dpr;
       const tsBarH = 16 * dpr;
-      const tsGap = 6 * dpr;
-      const tsW = (hubW - 18 * dpr - tsGap) * 0.5;
-      const ts1Active =
-        Boolean(st?.slot1?.active) ||
-        (traffic?.timeslot === 1 && anySpeaking) ||
-        st?.activeAudioSlot === 1;
-      const ts2Active =
-        Boolean(st?.slot2?.active) ||
-        (traffic?.timeslot === 2 && anySpeaking) ||
-        st?.activeAudioSlot === 2;
+      const tsGap = 5 * dpr;
 
-      for (const slot of [1, 2] as const) {
-        const sx = hubX + 9 * dpr + (slot === 2 ? tsW + tsGap : 0);
-        const slotOn = slot === 1 ? ts1Active : ts2Active;
-        const slotAudio = st?.activeAudioSlot === slot && anySpeaking;
-        const pulse = slotOn && tdmaPhase === slot - 1 ? 1 : 0.55;
+      if (traffics.length >= 2) {
+        const shown = traffics.slice(0, 4);
+        const pillW = (hubW - 18 * dpr - tsGap * (shown.length - 1)) / shown.length;
+        for (let pi = 0; pi < shown.length; pi++) {
+          const tr = shown[pi];
+          const px = hubX + 9 * dpr + pi * (pillW + tsGap);
+          const isOwner =
+            anySpeaking &&
+            st?.activeAudioChannelKey === tr.channelKey &&
+            st?.activeAudioSlot === tr.timeslot;
+          const pulse = tdmaPhase === tr.timeslot - 1 ? 1 : 0.65;
+          drawRoundedRect(ctx, px, tsBarY, pillW, tsBarH, 4 * dpr);
+          ctx.fillStyle = isOwner
+            ? `rgba(16, 185, 129, ${0.34 * pulse + 0.2})`
+            : `rgba(34, 211, 238, ${0.22 * pulse + 0.1})`;
+          ctx.fill();
+          ctx.strokeStyle = isOwner ? '#34d399' : 'rgba(34, 211, 238, 0.65)';
+          ctx.lineWidth = Math.max(1, dpr);
+          ctx.stroke();
+          ctx.fillStyle = isOwner ? '#a7f3d0' : '#cffafe';
+          ctx.font = `700 ${Math.round(8.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.textAlign = 'center';
+          const lbl = tr.lpcn < 4095 ? `L${tr.lpcn}` : `CH${pi + 1}`;
+          ctx.fillText(
+            isOwner ? `● ${lbl}` : `${lbl}·S${tr.timeslot}`,
+            px + pillW * 0.5,
+            tsBarY + 11 * dpr,
+          );
+        }
+      } else {
+        const tsW = (hubW - 18 * dpr - tsGap) * 0.5;
+        const ts1Active =
+          Boolean(st?.slot1?.active) ||
+          (traffic?.timeslot === 1 && anySpeaking) ||
+          st?.activeAudioSlot === 1;
+        const ts2Active =
+          Boolean(st?.slot2?.active) ||
+          (traffic?.timeslot === 2 && anySpeaking) ||
+          st?.activeAudioSlot === 2;
 
-        drawRoundedRect(ctx, sx, tsBarY, tsW, tsBarH, 4 * dpr);
-        ctx.fillStyle = slotAudio
-          ? `rgba(16, 185, 129, ${0.32 * pulse + 0.18})`
-          : slotOn
-            ? `rgba(34, 211, 238, ${0.24 * pulse + 0.1})`
-            : 'rgba(30, 41, 59, 0.55)';
-        ctx.fill();
-        ctx.strokeStyle = slotAudio
-          ? '#34d399'
-          : slotOn
-            ? 'rgba(34, 211, 238, 0.65)'
-            : 'rgba(148, 163, 184, 0.18)';
-        ctx.lineWidth = Math.max(1, dpr);
-        ctx.stroke();
+        for (const slot of [1, 2] as const) {
+          const sx = hubX + 9 * dpr + (slot === 2 ? tsW + tsGap : 0);
+          const slotOn = slot === 1 ? ts1Active : ts2Active;
+          const slotAudio = st?.activeAudioSlot === slot && anySpeaking;
+          const pulse = slotOn && tdmaPhase === slot - 1 ? 1 : 0.55;
 
-        ctx.fillStyle = slotAudio ? '#a7f3d0' : slotOn ? '#cffafe' : '#64748b';
-        ctx.font = `700 ${Math.round(9.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-        ctx.textAlign = 'center';
-        ctx.fillText(
-          slotAudio ? `● TS${slot} LIVE` : `TS${slot}`,
-          sx + tsW * 0.5,
-          tsBarY + 11.5 * dpr,
-        );
+          drawRoundedRect(ctx, sx, tsBarY, tsW, tsBarH, 4 * dpr);
+          ctx.fillStyle = slotAudio
+            ? `rgba(16, 185, 129, ${0.32 * pulse + 0.18})`
+            : slotOn
+              ? `rgba(34, 211, 238, ${0.24 * pulse + 0.1})`
+              : 'rgba(30, 41, 59, 0.55)';
+          ctx.fill();
+          ctx.strokeStyle = slotAudio
+            ? '#34d399'
+            : slotOn
+              ? 'rgba(34, 211, 238, 0.65)'
+              : 'rgba(148, 163, 184, 0.18)';
+          ctx.lineWidth = Math.max(1, dpr);
+          ctx.stroke();
+
+          ctx.fillStyle = slotAudio ? '#a7f3d0' : slotOn ? '#cffafe' : '#64748b';
+          ctx.font = `700 ${Math.round(9.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            slotAudio ? `● TS${slot} LIVE` : `TS${slot}`,
+            sx + tsW * 0.5,
+            tsBarY + 11.5 * dpr,
+          );
+        }
       }
 
       // Hub Center: Live AMBE+2 Audio Waveform Ribbon
@@ -594,18 +646,23 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
       ctx.lineWidth = (anySpeaking ? 2.0 : 1.2) * dpr;
       ctx.stroke();
 
-      // Hub Bottom Caption: Mode / Site / Traffic Frequency
+      // Hub Bottom Caption: Parallel Channel Count / Mode / Focus
       ctx.textAlign = 'center';
       ctx.font = `600 ${Math.round(9.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      const hubCaption = traffic
-        ? `TCH ${(traffic.freqHz / 1e6).toFixed(4)} MHz · LCN ${traffic.lpcn}`
-        : st?.tier3?.detected
-          ? `TIER III ${st.tier3.siteLabel ?? 'TSCC'} · CC${st.colorCode ?? 0}`
-          : st?.active
-            ? `${(freq / 1e6).toFixed(4)} MHz · CC${st.colorCode ?? 0}`
-            : enabled
-              ? 'SCANNING 4-FSK SYNC…'
-              : 'DMR STANDBY';
+      const hubCaption =
+        traffics.length > 1
+          ? `${traffics.length} PARALLEL TCH${traffic ? ` · 🔊 LCN ${traffic.lpcn}` : ''}`
+          : traffic
+            ? `TCH ${(traffic.freqHz / 1e6).toFixed(4)} MHz · LCN ${traffic.lpcn}`
+            : focus && focus.mode !== 'auto'
+              ? `PINNED · ${focus.label}`
+              : st?.tier3?.detected
+                ? `TIER III ${st.tier3.siteLabel ?? 'TSCC'} · CC${st.colorCode ?? 0}`
+                : st?.active
+                  ? `${(freq / 1e6).toFixed(4)} MHz · CC${st.colorCode ?? 0}`
+                  : enabled
+                    ? 'SCANNING 4-FSK SYNC…'
+                    : 'DMR STANDBY';
       ctx.fillStyle = traffic ? '#86efac' : st?.tier3?.detected ? '#67e8f9' : '#94a3b8';
       ctx.fillText(hubCaption, cx, hubY + hubH - 7 * dpr);
 
@@ -618,7 +675,9 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
       ctx.fillText('TALKGROUPS / CHANNELS', rightX + nodeW - 2 * dpr, 16 * dpr);
       ctx.textAlign = 'center';
       ctx.fillText(
-        st?.tier3?.detected ? 'TDMA · DUAL-TAP AUDIO ENGINE' : 'TDMA · AMBE+2 AUDIO ENGINE',
+        traffics.length > 0 || st?.tier3?.detected
+          ? 'MULTI-CHANNEL TDMA · AMBE+2 ENGINE'
+          : 'TDMA · AMBE+2 AUDIO ENGINE',
         cx,
         16 * dpr,
       );

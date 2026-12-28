@@ -650,4 +650,76 @@ describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
     // Flip bit 4 on TS1 -> corrects TC back to 0 (TS1)!
     expect(tracker.processBurstWithVoice(mkBurst(makeCach(1, 0, 1, 0, 4)), 'off').timeslot).toBe(1);
   });
+
+  it('decodes two simultaneous DMR frequencies into isolated per-channel trackers with zero cross-talk', () => {
+    const hdrA = new Uint8Array([
+      0x00, 0x00, 0x00, // Group Voice Clear
+      0x00, 0x03, 0xe8, // TG 1000
+      0x01, 0x86, 0xa1, // Radio 100001
+      0x00, 0x00, 0x00,
+    ]);
+    const hdrB = new Uint8Array([
+      0x00, 0x00, 0x00, // Group Voice Clear
+      0x00, 0x07, 0xd0, // TG 2000
+      0x03, 0x0d, 0x42, // Radio 200002
+      0x00, 0x00, 0x00,
+    ]);
+
+    const modA = modulateDmrBurstsIq({
+      bursts: [
+        {
+          dibits: buildDmrDataBurstDibits({
+            syncHex: 'DFF57D75DF5D',
+            colorCode: 1,
+            dataType: 1,
+            infoBytes12: hdrA,
+          }),
+          offsetSymbols: 20,
+        },
+      ],
+      sampleRateHz: 48_000,
+    });
+    const modB = modulateDmrBurstsIq({
+      bursts: [
+        {
+          dibits: buildDmrDataBurstDibits({
+            syncHex: 'DFF57D75DF5D',
+            colorCode: 2,
+            dataType: 1,
+            infoBytes12: hdrB,
+          }),
+          offsetSymbols: 20,
+        },
+      ],
+      sampleRateHz: 48_000,
+    });
+
+    const phyA = new DmrPhyScanner(48_000);
+    const phyB = new DmrPhyScanner(48_000);
+    const burstsA = phyA.processBasebandIq(modA.iq, modA.iq.length / 2, 140_212_500);
+    const burstsB = phyB.processBasebandIq(modB.iq, modB.iq.length / 2, 140_237_500);
+    for (const b of burstsA) b.channelKey = 'f:140212500';
+    for (const b of burstsB) b.channelKey = 'f:140237500';
+
+    const trackers = new Map<string, DmrSessionTracker>();
+    const route = (b: (typeof burstsA)[number]) => {
+      const k = b.channelKey ?? 'cc';
+      let tr = trackers.get(k);
+      if (!tr) {
+        tr = new DmrSessionTracker();
+        trackers.set(k, tr);
+      }
+      return tr.processBurstWithVoice(b, 'off');
+    };
+
+    const resA = burstsA.map(route).find((r) => r.packet !== null);
+    const resB = burstsB.map(route).find((r) => r.packet !== null);
+
+    expect(resA?.packet?.summary).toContain('100001');
+    expect(resA?.packet?.summary).toContain('TG 1000');
+    expect(resB?.packet?.summary).toContain('200002');
+    expect(resB?.packet?.summary).toContain('TG 2000');
+    expect(trackers.get('f:140212500')?.getLiveState().seenRadios.map((r) => r.id)).toEqual([100001]);
+    expect(trackers.get('f:140237500')?.getLiveState().seenRadios.map((r) => r.id)).toEqual([200002]);
+  });
 });
