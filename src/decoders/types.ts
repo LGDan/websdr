@@ -528,6 +528,8 @@ export interface DmrTier3ActiveTraffic {
   grantId: string;
   /** Stable channel key matching DSP tap & decoder tracker ('f:<quantizedHz>'). */
   channelKey: string;
+  /** Originating Tier III site label (e.g. "S12-7") when following across multiple TSCCs. */
+  siteLabel?: string | null;
   freqHz: number;
   lpcn: number;
   timeslot: 1 | 2;
@@ -542,10 +544,13 @@ export interface DmrTier3ActiveTraffic {
 export type DmrAudioFocus =
   | { mode: 'auto' }
   | { mode: 'channel'; channelKey: string; slot?: 1 | 2; label: string }
-  | { mode: 'tg'; tgId: number; label: string };
+  | { mode: 'tg'; tgId: number; label: string }
+  | { mode: 'site'; siteLabel: string; label: string };
 
 export interface DmrTier3State {
   detected: boolean;
+  /** Logical channel key of the tracker that decoded this TSCC ('cc', 'tscc:<hz>', or 'f:<hz>'). */
+  channelKey?: string;
   sysCodeHex: string | null;
   model: DmrTier3Model | null;
   netId: number | null;
@@ -570,8 +575,10 @@ export interface DmrTransmissionRecord {
   startedAtMs: number;
   endedAtMs: number;
   source: 'cc' | 'traffic';
-  /** Stable channel identifier ('cc' or 'f:<quantizedHz>'). */
+  /** Stable channel identifier ('cc', 'tscc:<hz>', or 'f:<quantizedHz>'). */
   channelKey: string;
+  /** Originating Tier III site label when known (e.g. "L5-42"). */
+  siteLabel?: string | null;
   freqHz: number;
   lpcn: number | null;
   timeslot: 1 | 2;
@@ -605,6 +612,8 @@ export interface DmrLiveState {
   seenRadios: DmrSeenRadio[];
   recentMessages: DmrTextMessage[];
   tier3?: DmrTier3State | null;
+  /** All detected Tier III TSCC sites across Main VFO + extra TSCC taps + Parallel Monitor channels. */
+  tier3Sites?: DmrTier3State[];
 }
 
 export interface DabDecoderConfig {

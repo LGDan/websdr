@@ -722,4 +722,95 @@ describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
     expect(trackers.get('f:140212500')?.getLiveState().seenRadios.map((r) => r.id)).toEqual([100001]);
     expect(trackers.get('f:140237500')?.getLiveState().seenRadios.map((r) => r.id)).toEqual([200002]);
   });
+
+  it('tracks multiple simultaneous Tier III TSCC sites in isolated trackers with distinct SysCodes and grants', () => {
+    const makeCsbk = (payload10: number[], mask = 0xa5a5) => {
+      const buf = new Uint8Array(12);
+      buf.set(payload10, 0);
+      const crc = computeDmrCrcCcitt(buf, 10, mask);
+      buf[10] = (crc >>> 8) & 0xff;
+      buf[11] = crc & 0xff;
+      return buf;
+    };
+
+    const sysA = parseDmrTier3SysCode((1 << 14) | (10 << 7) | (1 << 2) | 3); // S10-1
+    const sysB = parseDmrTier3SysCode((2 << 14) | (4 << 10) | (22 << 2) | 2); // L4-22
+
+    const alohaA = makeCsbk([
+      0x99, 0x00, 0x05, 0x80, 0xf8,
+      (sysA.raw16 >>> 8) & 0xff, sysA.raw16 & 0xff,
+      0x00, 0x00, 0x00,
+    ]);
+    const grantA = makeCsbk([
+      0xb1, 0x00,
+      0x06, 0x40, // LPCN 100, TS1
+      0x00, 0x0b, 0xb8, // TG 3000
+      0x01, 0x86, 0xa5, // Src 100005
+    ]);
+
+    const alohaB = makeCsbk([
+      0x99, 0x00, 0x05, 0x80, 0xf8,
+      (sysB.raw16 >>> 8) & 0xff, sysB.raw16 & 0xff,
+      0x00, 0x00, 0x00,
+    ]);
+    const grantB = makeCsbk([
+      0xb1, 0x00,
+      0x0c, 0x88, // LPCN 200, TS2
+      0x00, 0x13, 0x88, // TG 5000
+      0x03, 0x0d, 0x49, // Src 200009
+    ]);
+
+    const feedCsbk = (
+      tracker: DmrSessionTracker,
+      bytes12: Uint8Array,
+      freqHz: number,
+      channelKey: string,
+      colorCode: number,
+      tsMs: number,
+    ) => {
+      const dibits = buildDmrDataBurstDibits({
+        syncHex: 'DFF57D75DF5D',
+        colorCode,
+        dataType: 3,
+        infoBytes12: bytes12,
+      });
+      return tracker.processBurst({
+        timestampMs: tsMs,
+        freqHz,
+        channelKey,
+        cfoHz: 0,
+        snrDb: 21,
+        corr: 0.99,
+        syncKind: 'bs_data',
+        voiceBurstIndex: -1,
+        fixedSlot: 1,
+        dibits,
+        cachDibits: null,
+      });
+    };
+
+    const trackerA = new DmrSessionTracker();
+    const trackerB = new DmrSessionTracker();
+
+    feedCsbk(trackerA, alohaA, 451_000_000, 'cc', 1, 1000);
+    feedCsbk(trackerA, grantA, 451_000_000, 'cc', 1, 1100);
+
+    feedCsbk(trackerB, alohaB, 451_400_000, 'tscc:451400000', 4, 1020);
+    feedCsbk(trackerB, grantB, 451_400_000, 'tscc:451400000', 4, 1120);
+
+    const stateA = trackerA.getLiveState().tier3;
+    const stateB = trackerB.getLiveState().tier3;
+
+    expect(stateA?.siteLabel).toBe('S10-1');
+    expect(stateA?.ccFreqHz).toBe(451_000_000);
+    expect(stateA?.activeGrants.length).toBe(1);
+    expect(stateA?.activeGrants[0].lpcn).toBe(100);
+    expect(stateA?.activeGrants[0].dstId).toBe(3000);
+
+    expect(stateB?.siteLabel).toBe('L4-22');
+    expect(stateB?.ccFreqHz).toBe(451_400_000);
+    expect(stateB?.activeGrants.length).toBe(1);
+    expect(stateB?.activeGrants[0].lpcn).toBe(200);
+    expect(stateB?.activeGrants[0].dstId).toBe(5000);
+  });
 });

@@ -77,6 +77,8 @@ interface DmrVisualizerCanvasProps {
   transmissions: readonly DmrTransmissionRecord[];
   liveWaveRef: React.MutableRefObject<DmrLiveWaveBuffer>;
   tunedFreqHz: number;
+  /** Optional user-resized canvas height in CSS pixels. */
+  heightPx?: number;
   onSelectConversationKey?: (convKey: string) => void;
 }
 
@@ -115,6 +117,7 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
   transmissions,
   liveWaveRef,
   tunedFreqHz,
+  heightPx,
   onSelectConversationKey,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -238,6 +241,7 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
         slot: 1 | 2;
         isTraffic: boolean;
         lpcn: number | null;
+        siteLabel?: string | null;
         active: boolean;
         speaking: boolean;
         emergency: boolean;
@@ -288,8 +292,9 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
               ? colorMap.get(makeDmrBookKey(opts.dstIsGroup ? 'tg' : 'radio', opts.dstId))
               : undefined) ?? (opts.dstIsGroup ? '#a78bfa' : '#22d3ee');
           const subParts: string[] = [];
+          if (opts.siteLabel) subParts.push(opts.siteLabel);
           if (opts.dstId !== null) subParts.push(opts.dstIsGroup ? `TG ${opts.dstId}` : `Priv ${opts.dstId}`);
-          if (opts.lpcn !== null && opts.lpcn < 4095) subParts.push(`LCN ${opts.lpcn}`);
+          if (opts.lpcn !== null && opts.lpcn < 4095) subParts.push(`L${opts.lpcn}`);
           subParts.push(`TS${opts.slot}`);
           tIdx = targetNodes.length;
           targetIdxById.set(tKey, tIdx);
@@ -329,7 +334,15 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
         });
       };
 
-      // Priority 1: All Active Simultaneous Tier III Multi-Tap Traffic Calls
+      // Priority 1: All Active Simultaneous Tier III Multi-Tap Traffic Calls (across all sites!)
+      const allSites =
+        st?.tier3Sites && st.tier3Sites.length > 0
+          ? st.tier3Sites.filter((s) => s.detected)
+          : st?.tier3?.detected
+            ? [st.tier3]
+            : [];
+      const multiSite = allSites.length > 1;
+
       for (const tr of traffics) {
         const isSpeakerOwner =
           Boolean(st?.voiceAudioActive) &&
@@ -343,6 +356,7 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
           slot: tr.timeslot,
           isTraffic: true,
           lpcn: tr.lpcn,
+          siteLabel: multiSite ? tr.siteLabel : null,
           active: true,
           speaking: isSpeakerOwner,
           emergency: false,
@@ -351,9 +365,9 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
         });
       }
 
-      // Priority 2: Active Tier III Grants
-      if (st?.tier3?.activeGrants) {
-        for (const g of st.tier3.activeGrants.slice(0, 6)) {
+      // Priority 2: Active Tier III Grants across ALL monitored TSCC sites
+      for (const site of allSites) {
+        for (const g of site.activeGrants.slice(0, 4)) {
           if (g.cleared) continue;
           const ageMs = nowMs - g.timestampMs;
           if (ageMs > 25_000) continue;
@@ -367,6 +381,7 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
             slot: g.timeslot,
             isTraffic: true,
             lpcn: g.lpcn,
+            siteLabel: multiSite ? site.siteLabel : null,
             active: ageMs < 6_000,
             speaking: false,
             emergency: g.emergency,
@@ -646,24 +661,29 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
       ctx.lineWidth = (anySpeaking ? 2.0 : 1.2) * dpr;
       ctx.stroke();
 
-      // Hub Bottom Caption: Parallel Channel Count / Mode / Focus
+      // Hub Bottom Caption: Multi-Site / Parallel Channel Count / Mode / Focus
       ctx.textAlign = 'center';
       ctx.font = `600 ${Math.round(9.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      const siteNames = allSites.map((s) => s.siteLabel ?? 'TSCC').slice(0, 3).join(' · ');
       const hubCaption =
-        traffics.length > 1
-          ? `${traffics.length} PARALLEL TCH${traffic ? ` · 🔊 LCN ${traffic.lpcn}` : ''}`
-          : traffic
-            ? `TCH ${(traffic.freqHz / 1e6).toFixed(4)} MHz · LCN ${traffic.lpcn}`
-            : focus && focus.mode !== 'auto'
-              ? `PINNED · ${focus.label}`
-              : st?.tier3?.detected
-                ? `TIER III ${st.tier3.siteLabel ?? 'TSCC'} · CC${st.colorCode ?? 0}`
-                : st?.active
-                  ? `${(freq / 1e6).toFixed(4)} MHz · CC${st.colorCode ?? 0}`
-                  : enabled
-                    ? 'SCANNING 4-FSK SYNC…'
-                    : 'DMR STANDBY';
-      ctx.fillStyle = traffic ? '#86efac' : st?.tier3?.detected ? '#67e8f9' : '#94a3b8';
+        multiSite && traffics.length > 0
+          ? `${allSites.length} SITES · ${traffics.length} TCH${traffic ? ` · 🔊 ${traffic.siteLabel ?? ''} L${traffic.lpcn}` : ''}`
+          : multiSite
+            ? `${allSites.length} TSCC SITES · ${siteNames}`
+            : traffics.length > 1
+              ? `${traffics.length} PARALLEL TCH${traffic ? ` · 🔊 LCN ${traffic.lpcn}` : ''}`
+              : traffic
+                ? `TCH ${(traffic.freqHz / 1e6).toFixed(4)} MHz · LCN ${traffic.lpcn}`
+                : focus && focus.mode !== 'auto'
+                  ? `PINNED · ${focus.label}`
+                  : st?.tier3?.detected
+                    ? `TIER III ${st.tier3.siteLabel ?? 'TSCC'} · CC${st.colorCode ?? 0}`
+                    : st?.active
+                      ? `${(freq / 1e6).toFixed(4)} MHz · CC${st.colorCode ?? 0}`
+                      : enabled
+                        ? 'SCANNING 4-FSK SYNC…'
+                        : 'DMR STANDBY';
+      ctx.fillStyle = traffic ? '#86efac' : allSites.length > 0 ? '#67e8f9' : '#94a3b8';
       ctx.fillText(hubCaption, cx, hubY + hubH - 7 * dpr);
 
       // Column headers
@@ -805,7 +825,10 @@ export const DmrVisualizerCanvas: React.FC<DmrVisualizerCanvasProps> = ({
 
   return (
     <div className="dmr-stage-card">
-      <div className="dmr-stage-wrap">
+      <div
+        className="dmr-stage-wrap"
+        style={heightPx !== undefined ? { height: `${heightPx}px` } : undefined}
+      >
         <canvas
           ref={canvasRef}
           className="dmr-stage-canvas"

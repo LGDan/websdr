@@ -9360,11 +9360,130 @@ input[type='checkbox']:focus-visible {
 .dmr-studio-hero {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 14px 8px;
+  gap: 0;
+  padding: 10px 14px 2px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--border);
   background: rgba(7, 11, 19, 0.6);
+}
+
+/* ── Resizable Horizontal Grab Handles (Visualizer & Timeline) ── */
+
+.dmr-resize-handle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 14px;
+  width: 100%;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.dmr-resize-grip {
+  width: 44px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.28);
+  transition: background 0.14s ease, width 0.14s ease;
+}
+
+.dmr-resize-handle:hover .dmr-resize-grip,
+.dmr-resize-handle:focus-visible .dmr-resize-grip,
+.dmr-resize-handle.dragging .dmr-resize-grip {
+  background: rgba(56, 189, 248, 0.85);
+  width: 68px;
+}
+
+.dmr-resize-handle:focus-visible {
+  outline: none;
+}
+
+.dmr-resize-readout {
+  position: absolute;
+  right: 8px;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(2, 132, 199, 0.85);
+  color: #f0f9ff;
+  pointer-events: none;
+}
+
+/* ── Multi-TSCC Site Manager Controls ── */
+
+.dmr-tscc-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dmr-tscc-add-row .dmr-search-input {
+  height: 27px;
+  font-size: 11.5px;
+}
+
+.dmr-tscc-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dmr-tscc-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(8, 16, 31, 0.85);
+  overflow: hidden;
+}
+
+.dmr-tscc-pill.locked {
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.dmr-tscc-pill.selected {
+  border-color: #38bdf8;
+  background: rgba(2, 132, 199, 0.22);
+}
+
+.dmr-tscc-pill-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dmr-tscc-pill-act {
+  border: none;
+  border-left: 1px solid rgba(30, 45, 74, 0.75);
+  background: transparent;
+  color: #94a3b8;
+  padding: 4px 6px;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.dmr-tscc-pill-act:hover {
+  background: rgba(56, 189, 248, 0.16);
+  color: #f8fafc;
+}
+
+.dmr-tscc-pill-act.active {
+  background: rgba(2, 132, 199, 0.35);
+  color: #e0f2fe;
+}
+
+.dmr-tscc-pill-act.danger:hover {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
 }
 
 .dmr-stage-card {

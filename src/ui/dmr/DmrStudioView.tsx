@@ -46,6 +46,30 @@ const COLOR_HEX: Record<SourceAliasColor, string> = {
   slate: '#94a3b8',
 };
 
+const DMR_LAYOUT_STORAGE_KEY = 'websdr.dmr.layout.v1';
+const DEFAULT_STAGE_H = 186;
+const DEFAULT_TIMELINE_H = 132;
+const DEFAULT_LCN_PLAN: DmrTier3LcnPlan = { baseMhz: '', refLcn: '0', stepKhz: '12.5' };
+
+function loadDmrLayout(): { stageH: number; timelineH: number } {
+  try {
+    const raw = localStorage.getItem(DMR_LAYOUT_STORAGE_KEY);
+    if (!raw) return { stageH: DEFAULT_STAGE_H, timelineH: DEFAULT_TIMELINE_H };
+    const p = JSON.parse(raw) as Partial<{ stageH: number; timelineH: number }>;
+    const stageH =
+      typeof p.stageH === 'number' && Number.isFinite(p.stageH)
+        ? Math.max(110, Math.min(380, Math.round(p.stageH)))
+        : DEFAULT_STAGE_H;
+    const timelineH =
+      typeof p.timelineH === 'number' && Number.isFinite(p.timelineH)
+        ? Math.max(84, Math.min(360, Math.round(p.timelineH)))
+        : DEFAULT_TIMELINE_H;
+    return { stageH, timelineH };
+  } catch {
+    return { stageH: DEFAULT_STAGE_H, timelineH: DEFAULT_TIMELINE_H };
+  }
+}
+
 function formatClock(ms: number): string {
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
@@ -98,6 +122,8 @@ export interface DmrStudioViewProps {
   dmrTransmissions: readonly DmrTransmissionRecord[];
   dmrTier3TrunkTrack: boolean;
   dmrTier3Plan: DmrTier3LcnPlan;
+  dmrTier3Plans?: Record<string, DmrTier3LcnPlan>;
+  dmrExtraTsccFreqsHz?: readonly number[];
   dmrTier3Traffics: readonly DmrTier3ActiveTraffic[];
   dmrAudioFocus: DmrAudioFocus;
   liveWaveRef: React.MutableRefObject<DmrLiveWaveBuffer>;
@@ -116,8 +142,14 @@ export interface DmrStudioViewProps {
   onTuneDmrBand: (freqHz?: number) => void;
   onRunDmrLoopback: () => void;
   onToggleDmrTier3TrunkTrack: (enabled: boolean) => void;
-  onUpdateDmrTier3Plan: (partial: Partial<DmrTier3LcnPlan>) => void;
-  onFollowDmrTier3Grant: (grant: DmrTier3Grant, freqHz: number) => void;
+  onUpdateDmrTier3Plan: (partial: Partial<DmrTier3LcnPlan>, siteKey?: string) => void;
+  onAddDmrTscc?: (freqHz: number) => void;
+  onRemoveDmrTscc?: (freqHz: number) => void;
+  onFollowDmrTier3Grant: (
+    grant: DmrTier3Grant,
+    freqHz: number,
+    siteLabel?: string | null,
+  ) => void;
   onReleaseDmrTier3Traffic: (channelKey?: string) => void;
   onUpsertDmrContact: (draft: {
     kind: DmrEntityKind;
@@ -141,6 +173,8 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
   dmrTransmissions,
   dmrTier3TrunkTrack,
   dmrTier3Plan,
+  dmrTier3Plans = {},
+  dmrExtraTsccFreqsHz = [],
   dmrTier3Traffics,
   dmrAudioFocus,
   liveWaveRef,
@@ -160,6 +194,8 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
   onRunDmrLoopback,
   onToggleDmrTier3TrunkTrack,
   onUpdateDmrTier3Plan,
+  onAddDmrTscc,
+  onRemoveDmrTscc,
   onFollowDmrTier3Grant,
   onReleaseDmrTier3Traffic,
   onUpsertDmrContact,
@@ -171,7 +207,56 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
   const [convFilterKey, setConvFilterKey] = useState<string | null>(null);
   const [t3PlanOpen, setT3PlanOpen] = useState(false);
+  const [selectedSiteKey, setSelectedSiteKey] = useState<string | null>(null);
+  const [newTsccMhz, setNewTsccMhz] = useState('');
   const [helpOpen, setHelpOpen] = useState(false);
+
+  // Persisted resizable heights for Visualizer & Multidimensional Timeline
+  const [stageHeightPx, setStageHeightPx] = useState<number>(() => loadDmrLayout().stageH);
+  const [timelineHeightPx, setTimelineHeightPx] = useState<number>(() => loadDmrLayout().timelineH);
+  const [resizingTarget, setResizingTarget] = useState<'stage' | 'timeline' | null>(null);
+  const dragStateRef = useRef<{ target: 'stage' | 'timeline'; startY: number; startH: number } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        DMR_LAYOUT_STORAGE_KEY,
+        JSON.stringify({ stageH: stageHeightPx, timelineH: timelineHeightPx }),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [stageHeightPx, timelineHeightPx]);
+
+  const startResize = (target: 'stage' | 'timeline', e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const startH = target === 'stage' ? stageHeightPx : timelineHeightPx;
+    dragStateRef.current = { target, startY: e.clientY, startH };
+    setResizingTarget(target);
+  };
+
+  const moveResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragStateRef.current;
+    if (!d) return;
+    const nextH = d.startH + (e.clientY - d.startY);
+    if (d.target === 'stage') {
+      setStageHeightPx(Math.max(110, Math.min(380, Math.round(nextH))));
+    } else {
+      setTimelineHeightPx(Math.max(84, Math.min(360, Math.round(nextH))));
+    }
+  };
+
+  const endResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragStateRef.current = null;
+    setResizingTarget(null);
+  };
 
   // Audio playback state for recorded DMR clips
   const clipAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -235,13 +320,39 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
 
   const tunedFreqHz = centerFreqHz + vfoOffsetHz;
 
-  const resolveT3GrantFreqHz = (lpcn: number, absoluteTxHz: number | null): number | null => {
+  const detectedSites = useMemo(() => {
+    if (dmrState?.tier3Sites && dmrState.tier3Sites.length > 0) {
+      return dmrState.tier3Sites.filter((s) => s.detected);
+    }
+    return dmrState?.tier3?.detected ? [dmrState.tier3] : [];
+  }, [dmrState?.tier3Sites, dmrState?.tier3]);
+
+  const activeSiteObj = useMemo(() => {
+    if (detectedSites.length === 0) return null;
+    if (selectedSiteKey) {
+      const hit = detectedSites.find(
+        (s) => (s.siteLabel ?? s.channelKey ?? 'site') === selectedSiteKey,
+      );
+      if (hit) return hit;
+    }
+    return detectedSites[0];
+  }, [detectedSites, selectedSiteKey]);
+
+  const activeSitePlanKey = activeSiteObj?.siteLabel ?? 'default';
+  const activeSitePlan: DmrTier3LcnPlan =
+    dmrTier3Plans[activeSitePlanKey] ?? dmrTier3Plan ?? DEFAULT_LCN_PLAN;
+
+  const resolveT3GrantFreqHz = (
+    lpcn: number,
+    absoluteTxHz: number | null,
+    plan: DmrTier3LcnPlan = activeSitePlan,
+  ): number | null => {
     if (absoluteTxHz !== null && Number.isFinite(absoluteTxHz) && absoluteTxHz > 0) {
       return absoluteTxHz;
     }
-    const baseMhz = Number.parseFloat(dmrTier3Plan.baseMhz);
-    const refLcn = Number.parseInt(dmrTier3Plan.refLcn || '0', 10);
-    const stepKhz = Number.parseFloat(dmrTier3Plan.stepKhz || '12.5');
+    const baseMhz = Number.parseFloat(plan.baseMhz);
+    const refLcn = Number.parseInt(plan.refLcn || '0', 10);
+    const stepKhz = Number.parseFloat(plan.stepKhz || '12.5');
     if (
       !Number.isFinite(baseMhz) ||
       baseMhz <= 0 ||
@@ -489,7 +600,7 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
     return m;
   }, [dmrState?.seenRadios]);
 
-  const isTier3 = Boolean(dmrState?.tier3?.detected);
+  const isTier3 = detectedSites.length > 0;
   const isSpeaking = Boolean(dmrState?.voiceAudioActive);
   const activeSpeakerTraffic = useMemo(
     () =>
@@ -516,9 +627,11 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
         <div className="dmr-studio-title-group">
           <div className="dmr-studio-heading">
             <span className={`dmr-mode-pill ${isTier3 ? 'tier3' : 'tier2'}`}>
-              {isTier3
-                ? `TIER III TSCC${dmrState?.tier3?.siteLabel ? ` · ${dmrState.tier3.siteLabel}` : ''}`
-                : 'DMR TIER II'}
+              {detectedSites.length > 1
+                ? `TIER III · ${detectedSites.length} SITES`
+                : isTier3
+                  ? `TIER III TSCC${detectedSites[0]?.siteLabel ? ` · ${detectedSites[0].siteLabel}` : ''}`
+                  : 'DMR TIER II'}
             </span>
             <span className="mono dmr-studio-freq">
               {(tunedFreqHz / 1_000_000).toFixed(4)} MHz
@@ -620,7 +733,7 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
         </div>
       </div>
 
-      {/* Hero Animated Stage + Fixed-Height Multidimensional Timeline */}
+      {/* Hero Animated Stage + Resizable Grab Handles + Multidimensional Timeline */}
       <div className="dmr-studio-hero">
         <DmrVisualizerCanvas
           dmrState={dmrState}
@@ -632,11 +745,42 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
           transmissions={dmrTransmissions}
           liveWaveRef={liveWaveRef}
           tunedFreqHz={tunedFreqHz}
+          heightPx={stageHeightPx}
           onSelectConversationKey={(key) => {
             setConvFilterKey((prev) => (prev === key ? null : key));
             setActiveTab('conversations');
           }}
         />
+
+        {/* Resizable Horizontal Grab Handle #1: Visualizer Height */}
+        <div
+          className={`dmr-resize-handle ${resizingTarget === 'stage' ? 'dragging' : ''}`}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize DMR visualizer height"
+          tabIndex={0}
+          title="Drag vertically to resize visualizer · Double-click to reset"
+          onPointerDown={(e) => startResize('stage', e)}
+          onPointerMove={moveResize}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+          onDoubleClick={() => setStageHeightPx(DEFAULT_STAGE_H)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setStageHeightPx((h) => Math.max(110, h - 12));
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setStageHeightPx((h) => Math.min(380, h + 12));
+            }
+          }}
+        >
+          <span className="dmr-resize-grip" aria-hidden="true" />
+          {resizingTarget === 'stage' && (
+            <span className="dmr-resize-readout mono">{stageHeightPx} px</span>
+          )}
+        </div>
+
         <DmrTimeline
           transmissions={dmrTransmissions}
           dmrState={dmrState}
@@ -645,9 +789,39 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
           dmrBook={dmrBook}
           dmrContacts={dmrContacts}
           selectedTxId={selectedTxId}
+          viewportHeightPx={timelineHeightPx}
           onSelectTransmission={handleSelectTimelineTx}
           onChangeAudioFocus={onChangeDmrAudioFocus}
         />
+
+        {/* Resizable Horizontal Grab Handle #2: Timeline Height */}
+        <div
+          className={`dmr-resize-handle ${resizingTarget === 'timeline' ? 'dragging' : ''}`}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize DMR transmission timeline height"
+          tabIndex={0}
+          title="Drag vertically to resize transmission timeline · Double-click to reset"
+          onPointerDown={(e) => startResize('timeline', e)}
+          onPointerMove={moveResize}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+          onDoubleClick={() => setTimelineHeightPx(DEFAULT_TIMELINE_H)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setTimelineHeightPx((h) => Math.max(84, h - 12));
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setTimelineHeightPx((h) => Math.min(360, h + 12));
+            }
+          }}
+        >
+          <span className="dmr-resize-grip" aria-hidden="true" />
+          {resizingTarget === 'timeline' && (
+            <span className="dmr-resize-readout mono">{timelineHeightPx} px</span>
+          )}
+        </div>
       </div>
 
       {/* Sub-navigation Tabs */}
@@ -879,6 +1053,7 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                                 </div>
                                 <div className="dmr-over-meta mono">
                                   <span>
+                                    {tx.siteLabel ? `${tx.siteLabel} · ` : ''}
                                     {tx.source === 'traffic' && tx.lpcn !== null
                                       ? `TCH LCN ${tx.lpcn} · TS${tx.timeslot}`
                                       : `TS${tx.timeslot} · CC${tx.colorCode}`}
@@ -1013,8 +1188,8 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                         dmrAudioFocus.channelKey === tr.channelKey;
                       const chLabel =
                         tr.lpcn < 4095
-                          ? `LCN ${tr.lpcn} · TS${tr.timeslot}`
-                          : `${(tr.freqHz / 1e6).toFixed(4)} · TS${tr.timeslot}`;
+                          ? `${tr.siteLabel ? `${tr.siteLabel} · ` : ''}LCN ${tr.lpcn} · TS${tr.timeslot}`
+                          : `${tr.siteLabel ? `${tr.siteLabel} · ` : ''}${(tr.freqHz / 1e6).toFixed(4)} · TS${tr.timeslot}`;
                       return (
                         <div
                           key={tr.channelKey}
@@ -1131,153 +1306,330 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                 </div>
               </div>
 
-              {/* Tier III Trunking Site & Channel Grants Matrix */}
-              {dmrState?.tier3?.detected && (
-                <div className="dmr-side-card">
-                  <div className="card-header">
-                    <h4>
-                      Tier III Site{' '}
-                      <span className="accent-text mono">
-                        {dmrState.tier3.siteLabel ?? 'Active'}
-                      </span>
-                    </h4>
+              {/* Multi-TSCC Tier III Sites & Per-Site LCN Map / Grants Card */}
+              <div className="dmr-side-card">
+                <div className="card-header">
+                  <h4>
+                    Tier III TSCC Sites{' '}
+                    <span className="mono accent-text">
+                      ({detectedSites.length} locked · {dmrExtraTsccFreqsHz.length}/4 extra)
+                    </span>
+                  </h4>
+                  <div className="dmr-toolbar-actions">
+                    {onAddDmrTscc && (
+                      <button
+                        type="button"
+                        className="btn-tiny"
+                        onClick={() => onAddDmrTscc(tunedFreqHz)}
+                        disabled={
+                          dmrExtraTsccFreqsHz.length >= 4 ||
+                          dmrExtraTsccFreqsHz.some((f) => Math.abs(f - tunedFreqHz) <= 3_500)
+                        }
+                        title="Pin current Main VFO frequency as a persistent background TSCC so you can tune to another TSCC"
+                      >
+                        + Pin VFO
+                      </button>
+                    )}
+                    {activeSiteObj && (
+                      <button
+                        type="button"
+                        className="btn-tiny"
+                        onClick={() => setT3PlanOpen((v) => !v)}
+                      >
+                        {t3PlanOpen ? 'Hide LCN' : 'LCN Map'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Add Extra TSCC by Frequency (MHz) */}
+                {onAddDmrTscc && (
+                  <form
+                    className="dmr-tscc-add-row"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const mhz = Number.parseFloat(newTsccMhz.trim());
+                      if (Number.isFinite(mhz) && mhz >= 24 && mhz <= 1766) {
+                        onAddDmrTscc(Math.round(mhz * 1_000_000));
+                        setNewTsccMhz('');
+                      }
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="dmr-search-input mono"
+                      placeholder="Add extra TSCC MHz (in span)…"
+                      value={newTsccMhz}
+                      onChange={(e) => setNewTsccMhz(e.target.value)}
+                    />
                     <button
-                      type="button"
-                      className="btn-tiny"
-                      onClick={() => setT3PlanOpen((v) => !v)}
+                      type="submit"
+                      className="btn-tiny btn-primary"
+                      disabled={dmrExtraTsccFreqsHz.length >= 4 || newTsccMhz.trim().length === 0}
                     >
-                      {t3PlanOpen ? 'Hide LCN' : 'LCN Map'}
+                      + Add TSCC
                     </button>
-                  </div>
+                  </form>
+                )}
 
-                  <div className="dmr-t3-meta-grid mono">
-                    <div className="dmr-t3-meta-item">
-                      <span>Model</span>
-                      <strong>
-                        {dmrState.tier3.model ?? '—'} · Net {dmrState.tier3.netId ?? '—'} / Site{' '}
-                        {dmrState.tier3.siteId ?? '—'}
-                      </strong>
-                    </div>
-                    <div className="dmr-t3-meta-item">
-                      <span>SysCode</span>
-                      <strong>
-                        {dmrState.tier3.sysCodeHex ?? '—'} ({dmrState.tier3.par ?? '—'})
-                      </strong>
-                    </div>
-                    <div className="dmr-t3-meta-item">
-                      <span>Service</span>
-                      <strong>
-                        {dmrState.tier3.serviceFunction ?? '—'}
-                        {dmrState.tier3.regRequired ? ' · Reg' : ''}
-                      </strong>
-                    </div>
-                    <div className="dmr-t3-meta-item">
-                      <span>TSCC</span>
-                      <strong>
-                        {dmrState.tier3.alohaCount} Aloha · {dmrState.tier3.grantCount} Grants
-                      </strong>
-                    </div>
-                  </div>
-
-                  {t3PlanOpen && (
-                    <div className="dmr-t3-plan-row">
-                      <label className="dmr-t3-plan-field">
-                        <span>Base MHz</span>
-                        <input
-                          type="text"
-                          className="mono"
-                          placeholder="e.g. 140.000"
-                          value={dmrTier3Plan.baseMhz}
-                          onChange={(e) => onUpdateDmrTier3Plan({ baseMhz: e.target.value })}
-                        />
-                      </label>
-                      <label className="dmr-t3-plan-field">
-                        <span>Ref LCN</span>
-                        <input
-                          type="text"
-                          className="mono"
-                          placeholder="0"
-                          value={dmrTier3Plan.refLcn}
-                          onChange={(e) => onUpdateDmrTier3Plan({ refLcn: e.target.value })}
-                        />
-                      </label>
-                      <label className="dmr-t3-plan-field">
-                        <span>Step kHz</span>
-                        <input
-                          type="text"
-                          className="mono"
-                          placeholder="12.5"
-                          value={dmrTier3Plan.stepKhz}
-                          onChange={(e) => onUpdateDmrTier3Plan({ stepKhz: e.target.value })}
-                        />
-                      </label>
-                    </div>
-                  )}
-
-                  {dmrState.tier3.activeGrants.length > 0 ? (
-                    <div className="dmr-t3-grants">
-                      {dmrState.tier3.activeGrants.slice(0, 12).map((g) => {
-                        const srcLabel = resolveDmrLabel('radio', g.srcId, dmrBook);
-                        const dstLabel = resolveDmrLabel(
-                          g.dstIsGroup ? 'tg' : 'radio',
-                          g.dstId,
-                          dmrBook,
-                        );
-                        const targetFreqHz = resolveT3GrantFreqHz(g.lpcn, g.txFreqHz);
-                        const inSpan =
-                          targetFreqHz !== null &&
-                          Math.abs(targetFreqHz - centerFreqHz) <= sampleRateHz * 0.46;
-                        const isFollowing = dmrTier3Traffics.some((t) => t.grantId === g.id);
-                        return (
-                          <div
-                            key={g.id}
-                            className={`dmr-t3-grant-row ${g.cleared ? 'cleared' : ''} ${g.emergency ? 'emergency' : ''} ${isFollowing ? 'following' : ''}`}
+                {/* Active & Configured TSCC Site Pills */}
+                {(detectedSites.length > 0 || dmrExtraTsccFreqsHz.length > 0) && (
+                  <div className="dmr-tscc-pills">
+                    {detectedSites.map((site) => {
+                      const sKey = site.siteLabel ?? site.channelKey ?? 'site';
+                      const isSel = activeSiteObj === site;
+                      const isPinnedSite =
+                        site.siteLabel !== null &&
+                        dmrAudioFocus.mode === 'site' &&
+                        dmrAudioFocus.siteLabel === site.siteLabel;
+                      const matchingExtraFreq = dmrExtraTsccFreqsHz.find(
+                        (f) => Math.abs(f - site.ccFreqHz) <= 4_000,
+                      );
+                      return (
+                        <div
+                          key={sKey}
+                          className={`dmr-tscc-pill locked ${isSel ? 'selected' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            className="dmr-tscc-pill-main mono"
+                            onClick={() => setSelectedSiteKey(sKey)}
+                            title={`Inspect ${site.siteLabel ?? 'TSCC'} (${(site.ccFreqHz / 1e6).toFixed(4)} MHz)`}
                           >
-                            <div className="dmr-t3-grant-main">
-                              <div className="dmr-t3-grant-ids mono">
-                                {srcLabel ?? g.srcId} →{' '}
-                                {dstLabel ?? `${g.dstIsGroup ? 'TG ' : ''}${g.dstId}`}
-                              </div>
-                              <div className="dmr-t3-grant-sub mono">
-                                LCN {g.lpcn} · TS{g.timeslot} · {g.callType.split(' ')[0]}
-                                {g.emergency ? ' · EMERG' : ''}
-                                {g.cleared ? ' · Cleared' : ''}
-                                {targetFreqHz !== null
-                                  ? ` · ${(targetFreqHz / 1e6).toFixed(4)} MHz`
-                                  : ''}
-                              </div>
-                            </div>
-                            {targetFreqHz !== null && (
+                            <span className="dmr-t3-live-dot" aria-hidden="true" />
+                            <strong>{site.siteLabel ?? 'TSCC'}</strong>
+                            <span>{(site.ccFreqHz / 1e6).toFixed(4)}</span>
+                          </button>
+                          {site.siteLabel && (
+                            <button
+                              type="button"
+                              className={`dmr-tscc-pill-act ${isPinnedSite ? 'active' : ''}`}
+                              onClick={() => {
+                                if (isPinnedSite) {
+                                  onChangeDmrAudioFocus({ mode: 'auto' });
+                                } else {
+                                  onChangeDmrAudioFocus({
+                                    mode: 'site',
+                                    siteLabel: site.siteLabel!,
+                                    label: `Site ${site.siteLabel}`,
+                                  });
+                                }
+                              }}
+                              title={
+                                isPinnedSite
+                                  ? `Unpin audio from ${site.siteLabel}`
+                                  : `Pin live audio to ${site.siteLabel}`
+                              }
+                            >
+                              📌
+                            </button>
+                          )}
+                          {matchingExtraFreq !== undefined && onRemoveDmrTscc && (
+                            <button
+                              type="button"
+                              className="dmr-tscc-pill-act danger"
+                              onClick={() => onRemoveDmrTscc(matchingExtraFreq)}
+                              title={`Remove extra TSCC ${(matchingExtraFreq / 1e6).toFixed(4)} MHz`}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Show extra TSCCs that are configured but not yet locked */}
+                    {dmrExtraTsccFreqsHz
+                      .filter(
+                        (f) => !detectedSites.some((s) => Math.abs(s.ccFreqHz - f) <= 4_000),
+                      )
+                      .map((f) => {
+                        const inSpan = Math.abs(f - centerFreqHz) <= sampleRateHz * 0.46;
+                        return (
+                          <div key={f} className="dmr-tscc-pill">
+                            <span className="dmr-tscc-pill-main mono">
+                              <span>{(f / 1e6).toFixed(4)} MHz</span>
+                              <span className="device-meta">
+                                {inSpan ? 'searching' : 'out of span'}
+                              </span>
+                            </span>
+                            {onRemoveDmrTscc && (
                               <button
                                 type="button"
-                                className={`btn-tiny ${isFollowing ? 'btn-play' : ''}`}
-                                onClick={() => onFollowDmrTier3Grant(g, targetFreqHz)}
+                                className="dmr-tscc-pill-act danger"
+                                onClick={() => onRemoveDmrTscc(f)}
+                                title={`Remove extra TSCC ${(f / 1e6).toFixed(4)} MHz`}
                               >
-                                {isFollowing ? 'Live' : inSpan ? 'Follow' : 'Tune'}
+                                ×
                               </button>
                             )}
                           </div>
                         );
                       })}
-                    </div>
-                  ) : (
-                    <div className="monitor-empty">
-                      Monitoring TSCC control channel for channel grants…
-                    </div>
-                  )}
+                  </div>
+                )}
 
-                  {dmrState.tier3.adjacentSites.length > 0 && (
-                    <div className="dmr-t3-adj-list mono">
-                      {dmrState.tier3.adjacentSites.map((adj) => (
-                        <span key={adj.sysCodeHex} className="dmr-t3-adj-pill">
-                          Adj {adj.siteLabel}
-                          {adj.lpcn !== null ? ` LCN ${adj.lpcn}` : ''}
-                        </span>
-                      ))}
+                {activeSiteObj ? (
+                  <>
+                    <div className="dmr-t3-meta-grid mono">
+                      <div className="dmr-t3-meta-item">
+                        <span>Model</span>
+                        <strong>
+                          {activeSiteObj.model ?? '—'} · Net {activeSiteObj.netId ?? '—'} / Site{' '}
+                          {activeSiteObj.siteId ?? '—'}
+                        </strong>
+                      </div>
+                      <div className="dmr-t3-meta-item">
+                        <span>SysCode</span>
+                        <strong>
+                          {activeSiteObj.sysCodeHex ?? '—'} ({activeSiteObj.par ?? '—'})
+                        </strong>
+                      </div>
+                      <div className="dmr-t3-meta-item">
+                        <span>Service</span>
+                        <strong>
+                          {activeSiteObj.serviceFunction ?? '—'}
+                          {activeSiteObj.regRequired ? ' · Reg' : ''}
+                        </strong>
+                      </div>
+                      <div className="dmr-t3-meta-item">
+                        <span>TSCC</span>
+                        <strong>
+                          {activeSiteObj.alohaCount} Aloha · {activeSiteObj.grantCount} Grants
+                        </strong>
+                      </div>
                     </div>
-                  )}
-                </div>
-              )}
+
+                    {t3PlanOpen && (
+                      <div className="dmr-t3-plan-row">
+                        <label className="dmr-t3-plan-field">
+                          <span>Base MHz ({activeSiteObj.siteLabel ?? 'Site'})</span>
+                          <input
+                            type="text"
+                            className="mono"
+                            placeholder="e.g. 140.000"
+                            value={activeSitePlan.baseMhz}
+                            onChange={(e) =>
+                              onUpdateDmrTier3Plan(
+                                { baseMhz: e.target.value },
+                                activeSitePlanKey,
+                              )
+                            }
+                          />
+                        </label>
+                        <label className="dmr-t3-plan-field">
+                          <span>Ref LCN</span>
+                          <input
+                            type="text"
+                            className="mono"
+                            placeholder="0"
+                            value={activeSitePlan.refLcn}
+                            onChange={(e) =>
+                              onUpdateDmrTier3Plan(
+                                { refLcn: e.target.value },
+                                activeSitePlanKey,
+                              )
+                            }
+                          />
+                        </label>
+                        <label className="dmr-t3-plan-field">
+                          <span>Step kHz</span>
+                          <input
+                            type="text"
+                            className="mono"
+                            placeholder="12.5"
+                            value={activeSitePlan.stepKhz}
+                            onChange={(e) =>
+                              onUpdateDmrTier3Plan(
+                                { stepKhz: e.target.value },
+                                activeSitePlanKey,
+                              )
+                            }
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {activeSiteObj.activeGrants.length > 0 ? (
+                      <div className="dmr-t3-grants">
+                        {activeSiteObj.activeGrants.slice(0, 12).map((g) => {
+                          const srcLabel = resolveDmrLabel('radio', g.srcId, dmrBook);
+                          const dstLabel = resolveDmrLabel(
+                            g.dstIsGroup ? 'tg' : 'radio',
+                            g.dstId,
+                            dmrBook,
+                          );
+                          const targetFreqHz = resolveT3GrantFreqHz(
+                            g.lpcn,
+                            g.txFreqHz,
+                            activeSitePlan,
+                          );
+                          const inSpan =
+                            targetFreqHz !== null &&
+                            Math.abs(targetFreqHz - centerFreqHz) <= sampleRateHz * 0.46;
+                          const isFollowing = dmrTier3Traffics.some((t) => t.grantId === g.id);
+                          return (
+                            <div
+                              key={g.id}
+                              className={`dmr-t3-grant-row ${g.cleared ? 'cleared' : ''} ${g.emergency ? 'emergency' : ''} ${isFollowing ? 'following' : ''}`}
+                            >
+                              <div className="dmr-t3-grant-main">
+                                <div className="dmr-t3-grant-ids mono">
+                                  {srcLabel ?? g.srcId} →{' '}
+                                  {dstLabel ?? `${g.dstIsGroup ? 'TG ' : ''}${g.dstId}`}
+                                </div>
+                                <div className="dmr-t3-grant-sub mono">
+                                  LCN {g.lpcn} · TS{g.timeslot} · {g.callType.split(' ')[0]}
+                                  {g.emergency ? ' · EMERG' : ''}
+                                  {g.cleared ? ' · Cleared' : ''}
+                                  {targetFreqHz !== null
+                                    ? ` · ${(targetFreqHz / 1e6).toFixed(4)} MHz`
+                                    : ''}
+                                </div>
+                              </div>
+                              {targetFreqHz !== null && (
+                                <button
+                                  type="button"
+                                  className={`btn-tiny ${isFollowing ? 'btn-play' : ''}`}
+                                  onClick={() =>
+                                    onFollowDmrTier3Grant(
+                                      g,
+                                      targetFreqHz,
+                                      activeSiteObj.siteLabel,
+                                    )
+                                  }
+                                >
+                                  {isFollowing ? 'Live' : inSpan ? 'Follow' : 'Tune'}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="monitor-empty">
+                        Monitoring {activeSiteObj.siteLabel ?? 'TSCC'} for channel grants…
+                      </div>
+                    )}
+
+                    {activeSiteObj.adjacentSites.length > 0 && (
+                      <div className="dmr-t3-adj-list mono">
+                        {activeSiteObj.adjacentSites.map((adj) => (
+                          <span key={adj.sysCodeHex} className="dmr-t3-adj-pill">
+                            Adj {adj.siteLabel}
+                            {adj.lpcn !== null ? ` LCN ${adj.lpcn}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="dmr-parallel-empty mono">
+                    Tune a Tier III Control Channel or add extra in-span TSCC frequencies above to
+                    monitor multiple trunked sites simultaneously.
+                  </div>
+                )}
+              </div>
 
               {/* Quick Tune Bands & Test */}
               <div className="dmr-side-card">

@@ -108,6 +108,7 @@ const dmrTracker = new DmrSessionTracker();
 const dmrChannelTrackers = new Map<string, { tracker: DmrSessionTracker; lastUsedMs: number }>();
 interface DmrTrafficTapMeta {
   channelKey: string;
+  siteLabel: string | null;
   freqHz: number;
   lpcn: number;
   slot: 1 | 2;
@@ -160,6 +161,7 @@ function decideDmrPlayLive(opts: {
   wantLive: boolean;
   source: 'cc' | 'traffic';
   channelKey: string;
+  siteLabel?: string | null;
   slot: 1 | 2;
   dstId: number | null;
   dstIsGroup: boolean;
@@ -178,6 +180,25 @@ function decideDmrPlayLive(opts: {
       lastAudioMs: opts.now,
     };
     return true;
+  }
+
+  if (dmrAudioFocus.mode === 'site') {
+    if (!opts.siteLabel || opts.siteLabel !== dmrAudioFocus.siteLabel) return false;
+    const ownerExpired =
+      !dmrAudioOwner || opts.now - dmrAudioOwner.lastAudioMs > DMR_AUDIO_OWNER_HOLD_MS;
+    if (
+      ownerExpired ||
+      (dmrAudioOwner!.channelKey === opts.channelKey && dmrAudioOwner!.slot === opts.slot)
+    ) {
+      dmrAudioOwner = {
+        source: opts.source,
+        channelKey: opts.channelKey,
+        slot: opts.slot,
+        lastAudioMs: opts.now,
+      };
+      return true;
+    }
+    return false;
   }
 
   if (dmrAudioFocus.mode === 'tg') {
@@ -199,8 +220,9 @@ function decideDmrPlayLive(opts: {
     return false;
   }
 
-  // Auto mode: active Tier III traffic channels take speaker priority over Main VFO CC bursts
-  if (opts.source === 'cc' && opts.channelKey === 'cc' && dmrTrafficMetas.size > 0) {
+  // Auto mode: active Tier III traffic channels take speaker priority over TSCC control channels
+  const isControlChannel = opts.channelKey === 'cc' || opts.channelKey.startsWith('tscc:');
+  if (opts.source === 'cc' && isControlChannel && dmrTrafficMetas.size > 0) {
     return false;
   }
   const ownerExpired =
@@ -231,15 +253,37 @@ function buildMergedDmrState() {
   cc.activeAudioChannelKey = ownerLive ? dmrAudioOwner!.channelKey : null;
   cc.activeParallelCount = dmrChannelTrackers.size;
 
+  // Collect ALL detected Tier III TSCC sites (Main VFO + extra TSCCs + Parallel Monitor channels)
+  const siteMap = new Map<string, NonNullable<typeof cc.tier3>>();
+  if (cc.tier3?.detected) {
+    const k = cc.tier3.siteLabel ?? `cc:${Math.round(cc.tier3.ccFreqHz / 1_000)}`;
+    siteMap.set(k, { ...cc.tier3, channelKey: 'cc' });
+  }
+
   const byRadioId = new Map(cc.seenRadios.map((r) => [r.id, r]));
   const seenMsgIds = new Set(cc.recentMessages.map((m) => m.id));
   let radiosMerged = false;
   let msgsMerged = false;
 
-  for (const entry of dmrChannelTrackers.values()) {
+  for (const [chKey, entry] of dmrChannelTrackers.entries()) {
     const tr = entry.tracker.getLiveState();
+    if (tr.active) cc.active = true;
     if (tr.voiceAudioActive) cc.voiceAudioActive = true;
     cc.voiceFramesDecoded += tr.voiceFramesDecoded;
+    if (chKey.startsWith('tscc:')) {
+      cc.framesDecoded += tr.framesDecoded;
+    }
+
+    if (tr.tier3?.detected) {
+      const sKey = tr.tier3.siteLabel ?? `${chKey}:${Math.round(tr.tier3.ccFreqHz / 1_000)}`;
+      const existingSite = siteMap.get(sKey);
+      if (
+        !existingSite ||
+        tr.tier3.alohaCount + tr.tier3.grantCount > existingSite.alohaCount + existingSite.grantCount
+      ) {
+        siteMap.set(sKey, { ...tr.tier3, channelKey: chKey });
+      }
+    }
 
     if (tr.seenRadios.length > 0) {
       radiosMerged = true;
@@ -265,6 +309,14 @@ function buildMergedDmrState() {
         }
       }
     }
+  }
+
+  const tier3Sites = Array.from(siteMap.values());
+  cc.tier3Sites = tier3Sites;
+  if (!cc.tier3?.detected && tier3Sites.length > 0) {
+    cc.tier3 = tier3Sites[0];
+  } else if (cc.tier3?.detected) {
+    cc.tier3 = { ...cc.tier3, channelKey: 'cc' };
   }
 
   if (radiosMerged) {
@@ -1074,10 +1126,13 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
         tracker.processBurstWithVoice(b, effectiveSlot, dmrAudioRateHz);
       if (packet) packets.push(packet);
       if (audioPcm && audioPcm.length > 0 && audioMeta) {
+        const isControl = channelKey === 'cc' || channelKey.startsWith('tscc:');
+        const trackerSiteLabel = tracker.getLiveState().tier3?.siteLabel ?? null;
         const playLive = decideDmrPlayLive({
           wantLive,
-          source: channelKey === 'cc' ? 'cc' : 'traffic',
+          source: isControl ? 'cc' : 'traffic',
           channelKey,
+          siteLabel: trackerSiteLabel,
           slot: audioMeta.timeslot,
           dstId: audioMeta.dstId,
           dstIsGroup: audioMeta.dstIsGroup,
@@ -1089,6 +1144,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
             samples: audioPcm,
             sampleRateHz: dmrAudioRateHz,
             channelKey,
+            siteLabel: trackerSiteLabel,
             lpcn: null,
             timeslot: audioMeta.timeslot,
             colorCode: audioMeta.colorCode,
@@ -1148,6 +1204,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
           wantLive: wantLive && (!meta || audioMeta.timeslot === meta.slot),
           source: 'traffic',
           channelKey,
+          siteLabel: meta?.siteLabel ?? null,
           slot: audioMeta.timeslot,
           dstId: resolvedDstId,
           dstIsGroup: resolvedDstIsGroup,
@@ -1159,6 +1216,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
             samples: audioPcm,
             sampleRateHz: dmrAudioRateHz,
             channelKey,
+            siteLabel: meta?.siteLabel ?? null,
             lpcn: meta?.lpcn ?? null,
             timeslot: audioMeta.timeslot,
             colorCode: audioMeta.colorCode,
@@ -1201,6 +1259,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
       }
       dmrTrafficMetas.set(t.channelKey, {
         channelKey: t.channelKey,
+        siteLabel: t.siteLabel ?? null,
         freqHz: t.freqHz,
         lpcn: t.lpcn,
         slot: t.slot,
@@ -1233,6 +1292,7 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
       const channelKey = `f:${Math.round(msg.freqHz / 500) * 500}`;
       dmrTrafficMetas.set(channelKey, {
         channelKey,
+        siteLabel: null,
         freqHz: msg.freqHz,
         lpcn: 0,
         slot: msg.slot,

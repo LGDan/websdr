@@ -80,6 +80,7 @@ export type DecoderWorkerInbound =
       type: 'setDmrTrafficTaps';
       taps: Array<{
         channelKey: string;
+        siteLabel?: string | null;
         freqHz: number;
         lpcn: number;
         slot: 1 | 2;
@@ -199,6 +200,7 @@ export type DecoderWorkerOutbound =
       samples: Float32Array;
       sampleRateHz: number;
       channelKey: string;
+      siteLabel?: string | null;
       lpcn?: number | null;
       timeslot: 1 | 2;
       colorCode: number;

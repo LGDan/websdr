@@ -359,7 +359,23 @@ const REGION_STORAGE_KEY = 'websdr.region.v1';
 const AUDIO_STORAGE_KEY = 'websdr.audio.v1';
 const VFO_STORAGE_KEY = 'websdr.vfo.v1';
 const DMR_T3_PLANS_STORAGE_KEY = 'websdr.dmrTier3Plans.v1';
+const DMR_EXTRA_TSCCS_STORAGE_KEY = 'websdr.dmrExtraTsccs.v1';
 const RADAR_HEIGHT_STORAGE_KEY = 'websdr.radarHeightPx.v1';
+
+function loadSavedExtraTsccs(): number[] {
+  try {
+    const raw = localStorage.getItem(DMR_EXTRA_TSCCS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((n) => Number(n))
+      .filter((n) => Number.isFinite(n) && n >= 24_000_000 && n <= 1_766_000_000)
+      .slice(0, 4);
+  } catch {
+    return [];
+  }
+}
 
 const DEFAULT_T3_LCN_PLAN: DmrTier3LcnPlan = { baseMhz: '', refLcn: '0', stepKhz: '12.5' };
 const TIER3_VOICE_GRANT_OPCODES = new Set([0x30, 0x31, 0x32, 0x35]);
@@ -942,6 +958,11 @@ export const App: React.FC = () => {
   const [dmrTier3Plans, setDmrTier3Plans] = useState<Record<string, DmrTier3LcnPlan>>(() =>
     loadSavedTier3Plans(),
   );
+  const [dmrExtraTsccFreqsHz, setDmrExtraTsccFreqsHz] = useState<number[]>(() =>
+    loadSavedExtraTsccs(),
+  );
+  const dmrExtraTsccFreqsRef = useRef<number[]>(dmrExtraTsccFreqsHz);
+  dmrExtraTsccFreqsRef.current = dmrExtraTsccFreqsHz;
   const [dmrTier3Traffics, setDmrTier3Traffics] = useState<DmrTier3ActiveTraffic[]>([]);
   const dmrTier3TrafficsRef = useRef<DmrTier3ActiveTraffic[]>(dmrTier3Traffics);
   dmrTier3TrafficsRef.current = dmrTier3Traffics;
@@ -1522,6 +1543,7 @@ export const App: React.FC = () => {
             endedAtMs: now + 60,
             source: msg.fromTrafficTap || channelKey !== 'cc' ? 'traffic' : 'cc',
             channelKey,
+            siteLabel: msg.siteLabel ?? trafficMeta?.siteLabel ?? null,
             freqHz: msg.freqHz,
             lpcn: msg.lpcn ?? trafficMeta?.lpcn ?? null,
             timeslot: slot,
@@ -1546,6 +1568,7 @@ export const App: React.FC = () => {
             endedAtMs: now + 60,
             colorCode: msg.colorCode,
             freqHz: msg.freqHz,
+            siteLabel: msg.siteLabel ?? prevRec.siteLabel ?? trafficMeta?.siteLabel ?? null,
             lpcn: msg.lpcn ?? prevRec.lpcn ?? trafficMeta?.lpcn ?? null,
             srcId: msg.srcId ?? prevRec.srcId,
             dstId: msg.dstId ?? prevRec.dstId,
@@ -2850,6 +2873,7 @@ export const App: React.FC = () => {
         partial: {
           demodPlaying: false,
           dmrDecoderEnabled: true,
+          dmrTsccFreqsHz: dmrExtraTsccFreqsRef.current,
           dabSelectedSubchannel: null,
         },
       });
@@ -3840,6 +3864,7 @@ export const App: React.FC = () => {
           type: 'config',
           partial: {
             dmrDecoderEnabled: next.enabled,
+            dmrTsccFreqsHz: next.enabled ? dmrExtraTsccFreqsRef.current : [],
             ...(!next.enabled ? { dmrTrafficFreqHz: null, dmrTrafficFreqsHz: [] } : {}),
           },
         });
@@ -3885,6 +3910,7 @@ export const App: React.FC = () => {
         partial: {
           demodPlaying: false,
           dmrDecoderEnabled: true,
+          dmrTsccFreqsHz: dmrExtraTsccFreqsRef.current,
           dabSelectedSubchannel: null,
         },
       });
@@ -3903,11 +3929,18 @@ export const App: React.FC = () => {
     dmrTier3Plans[activeTier3SiteKey] ?? dmrTier3Plans.default ?? DEFAULT_T3_LCN_PLAN;
 
   const handleUpdateDmrTier3Plan = useCallback(
-    (partial: Partial<DmrTier3LcnPlan>) => {
+    (partial: Partial<DmrTier3LcnPlan>, siteKeyOverride?: string) => {
+      const targetKey = siteKeyOverride && siteKeyOverride.trim().length > 0
+        ? siteKeyOverride.trim()
+        : activeTier3SiteKey;
       setDmrTier3Plans((prev) => {
-        const cur = prev[activeTier3SiteKey] ?? prev.default ?? DEFAULT_T3_LCN_PLAN;
+        const cur = prev[targetKey] ?? prev.default ?? DEFAULT_T3_LCN_PLAN;
         const nextPlan: DmrTier3LcnPlan = { ...cur, ...partial };
-        const nextMap = { ...prev, [activeTier3SiteKey]: nextPlan, default: nextPlan };
+        const nextMap = {
+          ...prev,
+          [targetKey]: nextPlan,
+          ...(targetKey === activeTier3SiteKey ? { default: nextPlan } : {}),
+        };
         try {
           localStorage.setItem(DMR_T3_PLANS_STORAGE_KEY, JSON.stringify(nextMap));
         } catch {
@@ -3917,6 +3950,49 @@ export const App: React.FC = () => {
       });
     },
     [activeTier3SiteKey],
+  );
+
+  const handleAddDmrTscc = useCallback(
+    (freqHz: number) => {
+      const rounded = Math.round(freqHz);
+      if (!Number.isFinite(rounded) || rounded < 24_000_000 || rounded > 1_766_000_000) return;
+      const cur = dmrExtraTsccFreqsRef.current;
+      if (cur.some((f) => Math.abs(f - rounded) <= 3_500)) return;
+      const next = [...cur, rounded].slice(-4);
+      dmrExtraTsccFreqsRef.current = next;
+      setDmrExtraTsccFreqsHz(next);
+      try {
+        localStorage.setItem(DMR_EXTRA_TSCCS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      if (!dmrConfigRef.current.enabled) {
+        setDmrConfig((prev) => ({ ...prev, enabled: true }));
+      }
+      postToWorker({
+        type: 'config',
+        partial: { dmrDecoderEnabled: true, dmrTsccFreqsHz: next },
+      });
+    },
+    [postToWorker],
+  );
+
+  const handleRemoveDmrTscc = useCallback(
+    (freqHz: number) => {
+      const next = dmrExtraTsccFreqsRef.current.filter((f) => Math.abs(f - freqHz) > 3_500);
+      dmrExtraTsccFreqsRef.current = next;
+      setDmrExtraTsccFreqsHz(next);
+      try {
+        localStorage.setItem(DMR_EXTRA_TSCCS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      postToWorker({
+        type: 'config',
+        partial: { dmrTsccFreqsHz: dmrConfigRef.current.enabled ? next : [] },
+      });
+    },
+    [postToWorker],
   );
 
   const syncDmrTrafficTaps = useCallback(
@@ -3934,6 +4010,7 @@ export const App: React.FC = () => {
         type: 'setDmrTrafficTaps',
         taps: nextList.map((t) => ({
           channelKey: t.channelKey,
+          siteLabel: t.siteLabel ?? null,
           freqHz: t.freqHz,
           lpcn: t.lpcn,
           slot: t.timeslot,
@@ -3988,12 +4065,13 @@ export const App: React.FC = () => {
   );
 
   const engageDmrTrafficTap = useCallback(
-    (grant: DmrTier3Grant, freqHz: number, pinAudio = false) => {
+    (grant: DmrTier3Grant, freqHz: number, pinAudio = false, siteLabel?: string | null) => {
       const now = Date.now();
       const channelKey = `f:${Math.round(freqHz / 500) * 500}`;
       const nextItem: DmrTier3ActiveTraffic = {
         grantId: grant.id,
         channelKey,
+        siteLabel: siteLabel ?? dmrState?.tier3?.siteLabel ?? null,
         freqHz,
         lpcn: grant.lpcn,
         timeslot: grant.timeslot,
@@ -4015,10 +4093,11 @@ export const App: React.FC = () => {
       }
       syncDmrTrafficTaps(nextList);
       if (pinAudio) {
+        const prefix = nextItem.siteLabel ? `${nextItem.siteLabel} · ` : '';
         const label =
           grant.lpcn < 4095
-            ? `LCN ${grant.lpcn} · TS${grant.timeslot}`
-            : `${(freqHz / 1e6).toFixed(4)} MHz · TS${grant.timeslot}`;
+            ? `${prefix}LCN ${grant.lpcn} · TS${grant.timeslot}`
+            : `${prefix}${(freqHz / 1e6).toFixed(4)} MHz · TS${grant.timeslot}`;
         handleChangeDmrAudioFocus({
           mode: 'channel',
           channelKey,
@@ -4027,7 +4106,7 @@ export const App: React.FC = () => {
         });
       }
     },
-    [handleChangeDmrAudioFocus, syncDmrTrafficTaps],
+    [dmrState?.tier3?.siteLabel, handleChangeDmrAudioFocus, syncDmrTrafficTaps],
   );
 
   const handleToggleDmrTier3TrunkTrack = useCallback(
@@ -4045,14 +4124,14 @@ export const App: React.FC = () => {
   );
 
   const handleFollowDmrTier3Grant = useCallback(
-    async (grant: DmrTier3Grant, freqHz: number) => {
+    async (grant: DmrTier3Grant, freqHz: number, siteLabel?: string | null) => {
       const inSpan =
         Math.abs(freqHz - radioRef.current.centerFreqHz) <= radioRef.current.sampleRateHz * 0.46;
       if (inSpan) {
         if (dmrConfigRef.current.voiceSlot === 'off') {
           await handleChangeDmrVoiceSlot('any');
         }
-        engageDmrTrafficTap(grant, freqHz, true);
+        engageDmrTrafficTap(grant, freqHz, true, siteLabel);
       } else {
         // Out of current SDR span -> retune Main VFO directly to the traffic channel
         await handleChangeDmrVoiceSlot(grant.timeslot === 1 ? 'ts1' : 'ts2');
@@ -4062,26 +4141,42 @@ export const App: React.FC = () => {
     [engageDmrTrafficTap, handleChangeDmrVoiceSlot],
   );
 
-  // Automatic Simultaneous Multi-Channel DMR Tier III Trunk-Tracker
-  // Follows up to 6 concurrent in-span voice grants in parallel while keeping CC locked!
+  // Automatic Simultaneous Multi-Site, Multi-Channel DMR Tier III Trunk-Tracker
+  // Monitors ALL detected TSCCs (Main VFO + extra TSCC taps + Parallel Monitor) and follows
+  // up to 6 concurrent in-span voice grants using each site's own saved LCN Map!
   useEffect(() => {
-    const t3 = dmrState?.tier3;
-    if (!dmrTier3TrunkTrack || !dmrConfig.enabled || !t3?.detected) {
+    const sites =
+      dmrState?.tier3Sites && dmrState.tier3Sites.length > 0
+        ? dmrState.tier3Sites.filter((s) => s.detected)
+        : dmrState?.tier3?.detected
+          ? [dmrState.tier3]
+          : [];
+    if (!dmrTier3TrunkTrack || !dmrConfig.enabled || sites.length === 0) {
       return;
     }
 
     const halfSpan = radio.sampleRateHz * 0.46;
-    const ccFreqHz = t3.ccFreqHz || radio.centerFreqHz + radio.vfoOffsetHz;
+    const allCcFreqs = [
+      ...sites.map((s) => s.ccFreqHz).filter((f) => f > 0),
+      ...dmrExtraTsccFreqsHz,
+    ];
     const now = Date.now();
     const curList = dmrTier3TrafficsRef.current;
 
-    // 1. Keep currently followed channels that are still in-span and not cleared
+    // 1. Keep currently followed channels that are still in-span and not cleared on any site
     const kept: DmrTier3ActiveTraffic[] = [];
     let changed = false;
     for (const item of curList) {
       const outOfSpan = Math.abs(item.freqHz - radio.centerFreqHz) > halfSpan;
-      const grantObj = t3.activeGrants.find((g) => g.id === item.grantId);
-      if (outOfSpan || grantObj?.cleared) {
+      let cleared = false;
+      for (const s of sites) {
+        const g = s.activeGrants.find((gr) => gr.id === item.grantId);
+        if (g?.cleared) {
+          cleared = true;
+          break;
+        }
+      }
+      if (outOfSpan || cleared) {
         finalizeDmrRecSlot(`${item.channelKey}:1`);
         finalizeDmrRecSlot(`${item.channelKey}:2`);
         freedDmrGrantIdsRef.current.add(item.grantId);
@@ -4091,46 +4186,54 @@ export const App: React.FC = () => {
       }
     }
 
-    // 2. Add any new active in-span voice grants distinct from CC (up to 6 simultaneous channels!)
+    // 2. Add any new active in-span voice grants across ALL monitored Tier III sites (up to 6 total!)
     const byKey = new Map(kept.map((t) => [t.channelKey, t]));
-    for (const g of t3.activeGrants) {
-      if (byKey.size >= 6) break;
-      if (g.cleared || freedDmrGrantIdsRef.current.has(g.id)) continue;
-      if (!TIER3_VOICE_GRANT_OPCODES.has(g.opcode)) continue;
-      if (now - g.timestampMs > 4_000) continue;
-      const freqHz = resolveTier3GrantFreqHz(g.lpcn, g.txFreqHz, activeTier3Plan);
-      if (freqHz === null) continue;
-      if (Math.abs(freqHz - ccFreqHz) <= 5_000) continue;
-      if (Math.abs(freqHz - radio.centerFreqHz) > halfSpan) continue;
-      const channelKey = `f:${Math.round(freqHz / 500) * 500}`;
-      const existing = byKey.get(channelKey);
-      if (!existing) {
-        byKey.set(channelKey, {
-          grantId: g.id,
-          channelKey,
-          freqHz,
-          lpcn: g.lpcn,
-          timeslot: g.timeslot,
-          srcId: g.srcId,
-          dstId: g.dstId,
-          dstIsGroup: g.dstIsGroup,
-          callType: g.callType,
-          startedAtMs: now,
-          lastActivityMs: now,
-        });
-        changed = true;
-      } else if (existing.grantId !== g.id && g.timestampMs > existing.startedAtMs) {
-        byKey.set(channelKey, {
-          ...existing,
-          grantId: g.id,
-          timeslot: g.timeslot,
-          srcId: g.srcId,
-          dstId: g.dstId,
-          dstIsGroup: g.dstIsGroup,
-          callType: g.callType,
-          lastActivityMs: now,
-        });
-        changed = true;
+    for (const site of sites) {
+      const sitePlan =
+        (site.siteLabel ? dmrTier3Plans[site.siteLabel] : undefined) ??
+        dmrTier3Plans.default ??
+        DEFAULT_T3_LCN_PLAN;
+      for (const g of site.activeGrants) {
+        if (byKey.size >= 6) break;
+        if (g.cleared || freedDmrGrantIdsRef.current.has(g.id)) continue;
+        if (!TIER3_VOICE_GRANT_OPCODES.has(g.opcode)) continue;
+        if (now - g.timestampMs > 4_000) continue;
+        const freqHz = resolveTier3GrantFreqHz(g.lpcn, g.txFreqHz, sitePlan);
+        if (freqHz === null) continue;
+        if (allCcFreqs.some((ccF) => Math.abs(freqHz - ccF) <= 5_000)) continue;
+        if (Math.abs(freqHz - radio.centerFreqHz) > halfSpan) continue;
+        const channelKey = `f:${Math.round(freqHz / 500) * 500}`;
+        const existing = byKey.get(channelKey);
+        if (!existing) {
+          byKey.set(channelKey, {
+            grantId: g.id,
+            channelKey,
+            siteLabel: site.siteLabel ?? null,
+            freqHz,
+            lpcn: g.lpcn,
+            timeslot: g.timeslot,
+            srcId: g.srcId,
+            dstId: g.dstId,
+            dstIsGroup: g.dstIsGroup,
+            callType: g.callType,
+            startedAtMs: now,
+            lastActivityMs: now,
+          });
+          changed = true;
+        } else if (existing.grantId !== g.id && g.timestampMs > existing.startedAtMs) {
+          byKey.set(channelKey, {
+            ...existing,
+            grantId: g.id,
+            siteLabel: site.siteLabel ?? existing.siteLabel ?? null,
+            timeslot: g.timeslot,
+            srcId: g.srcId,
+            dstId: g.dstId,
+            dstIsGroup: g.dstIsGroup,
+            callType: g.callType,
+            lastActivityMs: now,
+          });
+          changed = true;
+        }
       }
     }
 
@@ -4141,7 +4244,8 @@ export const App: React.FC = () => {
     dmrState,
     dmrTier3TrunkTrack,
     dmrConfig.enabled,
-    activeTier3Plan,
+    dmrTier3Plans,
+    dmrExtraTsccFreqsHz,
     radio.centerFreqHz,
     radio.vfoOffsetHz,
     radio.sampleRateHz,
@@ -5848,37 +5952,64 @@ export const App: React.FC = () => {
     [postalCoordsDb],
   );
 
-  // Dynamic D-prefixed Monitor markers for active DMR Tier III grants when Auto-Follow is enabled
+  // Dynamic D-prefixed Monitor markers for active DMR Tier III grants across ALL monitored TSCC sites
   const waterfallMonitorChannels = useMemo<MonitorChannel[]>(() => {
     void dmrGrantMarkerTick;
-    if (!dmrTier3TrunkTrack || !dmrConfig.enabled || !dmrState?.tier3?.detected) {
-      return monitorChannels;
-    }
-    const grants = dmrState.tier3.activeGrants;
-    if (grants.length === 0) return monitorChannels;
+    if (!dmrConfig.enabled) return monitorChannels;
+
+    const sites =
+      dmrState?.tier3Sites && dmrState.tier3Sites.length > 0
+        ? dmrState.tier3Sites.filter((s) => s.detected)
+        : dmrState?.tier3?.detected
+          ? [dmrState.tier3]
+          : [];
 
     const now = Date.now();
     const freed = freedDmrGrantIdsRef.current;
     const byFreqKey = new Map<number, MonitorChannel>();
     let fallbackIdx = 1;
 
-    for (const g of grants) {
-      if (g.cleared || freed.has(g.id)) continue;
-      const isFollowed = dmrTier3Traffics.some((t) => t.grantId === g.id);
-      if (!isFollowed && now - g.timestampMs > 12_000) continue;
-      const freqHz = resolveTier3GrantFreqHz(g.lpcn, g.txFreqHz, activeTier3Plan);
-      if (freqHz === null) continue;
-      const freqKey = Math.round(freqHz / 1_000);
-      if (byFreqKey.has(freqKey) && !isFollowed) continue;
-      const label = g.lpcn < 4095 ? `D${g.lpcn}` : `D${fallbackIdx++}`;
+    // Show extra TSCC markers so the user sees every monitored control channel on the waterfall
+    for (let i = 0; i < dmrExtraTsccFreqsHz.length; i++) {
+      const f = dmrExtraTsccFreqsHz[i];
+      const freqKey = Math.round(f / 1_000);
+      const matchedSite = sites.find((s) => Math.abs(s.ccFreqHz - f) <= 4_000);
       byFreqKey.set(freqKey, {
-        id: `dmr-grant-${freqKey}`,
-        label,
-        freqHz,
+        id: `dmr-tscc-${freqKey}`,
+        label: matchedSite?.siteLabel ? `CC ${matchedSite.siteLabel}` : `TSCC ${i + 2}`,
+        freqHz: f,
         mode: 'NFM',
         bandwidthHz: 12_500,
         enabled: true,
       });
+    }
+
+    if (dmrTier3TrunkTrack && sites.length > 0) {
+      for (const site of sites) {
+        const sitePlan =
+          (site.siteLabel ? dmrTier3Plans[site.siteLabel] : undefined) ??
+          dmrTier3Plans.default ??
+          DEFAULT_T3_LCN_PLAN;
+        for (const g of site.activeGrants) {
+          if (g.cleared || freed.has(g.id)) continue;
+          const isFollowed = dmrTier3Traffics.some((t) => t.grantId === g.id);
+          if (!isFollowed && now - g.timestampMs > 12_000) continue;
+          const freqHz = resolveTier3GrantFreqHz(g.lpcn, g.txFreqHz, sitePlan);
+          if (freqHz === null) continue;
+          const freqKey = Math.round(freqHz / 1_000);
+          if (byFreqKey.has(freqKey) && !isFollowed) continue;
+          const baseLbl = g.lpcn < 4095 ? `D${g.lpcn}` : `D${fallbackIdx++}`;
+          const label = sites.length > 1 && site.siteLabel ? `${site.siteLabel} ${baseLbl}` : baseLbl;
+          byFreqKey.set(freqKey, {
+            id: `dmr-grant-${freqKey}`,
+            label,
+            freqHz,
+            mode: 'NFM',
+            bandwidthHz: 12_500,
+            enabled: true,
+          });
+        }
+      }
     }
 
     if (byFreqKey.size === 0) return monitorChannels;
@@ -5888,8 +6019,10 @@ export const App: React.FC = () => {
     dmrTier3TrunkTrack,
     dmrConfig.enabled,
     dmrState?.tier3,
+    dmrState?.tier3Sites,
     dmrTier3Traffics,
-    activeTier3Plan,
+    dmrTier3Plans,
+    dmrExtraTsccFreqsHz,
     dmrGrantMarkerTick,
   ]);
 
@@ -5944,6 +6077,8 @@ export const App: React.FC = () => {
         dmrTransmissions={dmrTransmissions}
         dmrTier3TrunkTrack={dmrTier3TrunkTrack}
         dmrTier3Plan={activeTier3Plan}
+        dmrTier3Plans={dmrTier3Plans}
+        dmrExtraTsccFreqsHz={dmrExtraTsccFreqsHz}
         dmrTier3Traffics={dmrTier3Traffics}
         dmrAudioFocus={dmrAudioFocus}
         liveWaveRef={dmrLiveWaveRef}
@@ -5963,7 +6098,9 @@ export const App: React.FC = () => {
         onRunDmrLoopback={() => handleRunLoopback('dmr')}
         onToggleDmrTier3TrunkTrack={(en) => void handleToggleDmrTier3TrunkTrack(en)}
         onUpdateDmrTier3Plan={handleUpdateDmrTier3Plan}
-        onFollowDmrTier3Grant={(g, f) => void handleFollowDmrTier3Grant(g, f)}
+        onAddDmrTscc={handleAddDmrTscc}
+        onRemoveDmrTscc={handleRemoveDmrTscc}
+        onFollowDmrTier3Grant={(g, f, siteLbl) => void handleFollowDmrTier3Grant(g, f, siteLbl)}
         onReleaseDmrTier3Traffic={releaseDmrTrafficTap}
         onUpsertDmrContact={handleUpsertDmrContact}
         onDeleteDmrContact={handleDeleteDmrContact}

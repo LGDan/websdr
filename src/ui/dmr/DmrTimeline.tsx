@@ -32,7 +32,7 @@ const COLOR_HEX: Record<SourceAliasColor, string> = {
 const TG_PALETTE = ['#22d3ee', '#a78bfa', '#34d399', '#38bdf8', '#fb923c', '#f472b6'];
 const ROW_H_CSS = 28;
 
-type LaneGroupMode = 'channel' | 'talkgroup';
+type LaneGroupMode = 'channel' | 'talkgroup' | 'site';
 
 interface TimelineLane {
   id: string;
@@ -53,6 +53,8 @@ interface DmrTimelineProps {
   dmrBook: DmrBookLabels;
   dmrContacts: readonly DmrContact[];
   selectedTxId: string | null;
+  /** Optional user-resized viewport height in CSS pixels. */
+  viewportHeightPx?: number;
   onSelectTransmission: (tx: DmrTransmissionRecord) => void;
   onChangeAudioFocus: (focus: DmrAudioFocus) => void;
 }
@@ -80,6 +82,10 @@ function tgLaneId(tx: { dstIsGroup: boolean; dstId: number | null; timeslot: 1 |
   return `slot:${tx.timeslot}`;
 }
 
+function siteLaneId(siteLabel?: string | null): string {
+  return siteLabel && siteLabel.trim().length > 0 ? `site:${siteLabel}` : 'site:vfo';
+}
+
 export const DmrTimeline: React.FC<DmrTimelineProps> = ({
   transmissions,
   dmrState,
@@ -88,6 +94,7 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
   dmrBook,
   dmrContacts,
   selectedTxId,
+  viewportHeightPx,
   onSelectTransmission,
   onChangeAudioFocus,
 }) => {
@@ -154,6 +161,8 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
         });
       }
 
+      const multiSite = (dmrState?.tier3Sites?.length ?? 0) > 1;
+
       // Add currently active Tier III traffic channels
       for (const tr of dmrTier3Traffics) {
         const id = channelLaneId(tr.channelKey, tr.timeslot);
@@ -162,14 +171,15 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
           dmrAudioFocus.mode === 'channel' &&
           dmrAudioFocus.channelKey === tr.channelKey &&
           (dmrAudioFocus.slot === undefined || dmrAudioFocus.slot === tr.timeslot);
+        const sitePrefix = multiSite && tr.siteLabel ? `${tr.siteLabel} ` : '';
         const chLabel =
           tr.lpcn < 4095
-            ? `LCN ${tr.lpcn} · TS${tr.timeslot}`
-            : `${(tr.freqHz / 1e6).toFixed(3)} · TS${tr.timeslot}`;
+            ? `${sitePrefix}L${tr.lpcn}·S${tr.timeslot}`
+            : `${sitePrefix}${(tr.freqHz / 1e6).toFixed(3)}·S${tr.timeslot}`;
         map.set(id, {
           id,
           label: chLabel,
-          sub: `${(tr.freqHz / 1e6).toFixed(4)} MHz`,
+          sub: `${tr.siteLabel ? `${tr.siteLabel} · ` : ''}${(tr.freqHz / 1e6).toFixed(4)} MHz`,
           accent: '#34d399',
           isTraffic: true,
           isSpeaking: speakingChKey === tr.channelKey && speakingSlot === tr.timeslot,
@@ -190,11 +200,12 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
         if (map.has(id)) continue;
         ensureRank(id);
         const isTraffic = chKey !== 'cc';
+        const sitePrefix = multiSite && tx.siteLabel ? `${tx.siteLabel} ` : '';
         const chLabel =
           isTraffic && tx.lpcn !== null && tx.lpcn < 4095
-            ? `LCN ${tx.lpcn} · TS${tx.timeslot}`
+            ? `${sitePrefix}L${tx.lpcn}·S${tx.timeslot}`
             : isTraffic
-              ? `${(tx.freqHz / 1e6).toFixed(3)} · TS${tx.timeslot}`
+              ? `${sitePrefix}${(tx.freqHz / 1e6).toFixed(3)}·S${tx.timeslot}`
               : `CC · TS${tx.timeslot}`;
         const isPinned =
           dmrAudioFocus.mode === 'channel' &&
@@ -203,12 +214,90 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
         map.set(id, {
           id,
           label: chLabel,
-          sub: `${(tx.freqHz / 1e6).toFixed(4)} MHz`,
+          sub: `${tx.siteLabel ? `${tx.siteLabel} · ` : ''}${(tx.freqHz / 1e6).toFixed(4)} MHz`,
           accent: isTraffic ? '#22d3ee' : '#38bdf8',
           isTraffic,
           isSpeaking: speakingChKey === chKey && speakingSlot === tx.timeslot,
           isPinned,
           pinFocus: { mode: 'channel', channelKey: chKey, slot: tx.timeslot, label: chLabel },
+        });
+      }
+
+      return Array.from(map.values()).sort(
+        (a, b) => (order.get(a.id) ?? 999) - (order.get(b.id) ?? 999),
+      );
+    }
+
+    if (groupMode === 'site') {
+      const map = new Map<string, TimelineLane>();
+      const allSites =
+        dmrState?.tier3Sites && dmrState.tier3Sites.length > 0
+          ? dmrState.tier3Sites.filter((s) => s.detected)
+          : dmrState?.tier3?.detected
+            ? [dmrState.tier3]
+            : [];
+
+      const siteColors = ['#34d399', '#22d3ee', '#a78bfa', '#fbbf24', '#fb7185'];
+      allSites.forEach((s, idx) => {
+        const sLbl = s.siteLabel ?? `TSCC ${idx + 1}`;
+        const id = siteLaneId(sLbl);
+        ensureRank(id, 10 + idx);
+        const speakingHere =
+          dmrTier3Traffics.some(
+            (tr) =>
+              tr.siteLabel === sLbl &&
+              speakingChKey === tr.channelKey &&
+              speakingSlot === tr.timeslot,
+          ) || (s.channelKey !== undefined && speakingChKey === s.channelKey);
+        const isPinned = dmrAudioFocus.mode === 'site' && dmrAudioFocus.siteLabel === sLbl;
+        map.set(id, {
+          id,
+          label: sLbl,
+          sub: `${(s.ccFreqHz / 1e6).toFixed(4)} MHz`,
+          accent: siteColors[idx % siteColors.length],
+          isTraffic: true,
+          isSpeaking: speakingHere,
+          isPinned,
+          pinFocus: { mode: 'site', siteLabel: sLbl, label: `Site ${sLbl}` },
+        });
+      });
+
+      for (const tx of transmissions) {
+        const id = siteLaneId(tx.siteLabel);
+        if (map.has(id)) {
+          if (tx.active && tx.isSpeakingLive) map.get(id)!.isSpeaking = true;
+          continue;
+        }
+        ensureRank(id);
+        const label = tx.siteLabel ?? 'Main VFO';
+        const isPinned =
+          Boolean(tx.siteLabel) &&
+          dmrAudioFocus.mode === 'site' &&
+          dmrAudioFocus.siteLabel === tx.siteLabel;
+        map.set(id, {
+          id,
+          label,
+          sub: `${(tx.freqHz / 1e6).toFixed(4)} MHz`,
+          accent: tx.siteLabel ? '#22d3ee' : '#38bdf8',
+          isTraffic: Boolean(tx.siteLabel),
+          isSpeaking: tx.active && tx.isSpeakingLive,
+          isPinned,
+          pinFocus: tx.siteLabel
+            ? { mode: 'site', siteLabel: tx.siteLabel, label: `Site ${tx.siteLabel}` }
+            : { mode: 'channel', channelKey: 'cc', label: 'Main VFO' },
+        });
+      }
+
+      if (map.size === 0) {
+        map.set('site:vfo', {
+          id: 'site:vfo',
+          label: 'Main VFO',
+          sub: 'Conventional / TSCC',
+          accent: '#38bdf8',
+          isTraffic: false,
+          isSpeaking: speakingChKey === 'cc',
+          isPinned: dmrAudioFocus.mode === 'channel' && dmrAudioFocus.channelKey === 'cc',
+          pinFocus: { mode: 'channel', channelKey: 'cc', label: 'Main VFO' },
         });
       }
 
@@ -414,7 +503,9 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
                     (tx.source === 'traffic' ? `f:${Math.round(tx.freqHz / 500) * 500}` : 'cc'),
                   tx.timeslot,
                 )
-              : tgLaneId(tx);
+              : mode === 'site'
+                ? siteLaneId(tx.siteLabel)
+                : tgLaneId(tx);
           const laneIdx = laneIndexById.get(lid);
           if (laneIdx === undefined) continue;
 
@@ -566,6 +657,14 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
             >
               By Talkgroup
             </button>
+            <button
+              type="button"
+              className={`dmr-seg-btn ${groupMode === 'site' ? 'active' : ''}`}
+              onClick={() => setGroupMode('site')}
+              title="One swimlane per Tier III TSCC Site (click a site lane to pin audio to that site)"
+            >
+              By Site
+            </button>
           </div>
           {dmrAudioFocus.mode !== 'auto' && (
             <button
@@ -605,8 +704,11 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
         </div>
       </div>
 
-      {/* Fixed-height scroll viewport -> NEVER shifts elements below! */}
-      <div className="dmr-timeline-viewport">
+      {/* Fixed-height (user-resizable) scroll viewport -> NEVER shifts elements below! */}
+      <div
+        className="dmr-timeline-viewport"
+        style={viewportHeightPx !== undefined ? { height: `${viewportHeightPx}px` } : undefined}
+      >
         <div className="dmr-timeline-scroll">
           <div className="dmr-timeline-grid" style={{ height: `${stackHeightPx}px` }}>
             <div className="dmr-timeline-lanes-col">
@@ -666,7 +768,7 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
         {/* Sticky bottom time axis (never scrolls out of view) */}
         <div className="dmr-timeline-axis-row">
           <div className="dmr-timeline-axis-corner mono">
-            {lanes.length} {groupMode === 'channel' ? 'ch' : 'tg'}
+            {lanes.length} {groupMode === 'channel' ? 'ch' : groupMode === 'site' ? 'site' : 'tg'}
           </div>
           <div className="dmr-timeline-axis-wrap">
             <canvas ref={axisCanvasRef} className="dmr-timeline-axis-canvas" />
@@ -700,6 +802,7 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
                   1000,
               ).toFixed(1)}
               s · TS{hovered.tx.timeslot}
+              {hovered.tx.siteLabel ? ` · ${hovered.tx.siteLabel}` : ''}
               {hovered.tx.lpcn !== null && hovered.tx.lpcn < 4095
                 ? ` · LCN ${hovered.tx.lpcn}`
                 : ''}

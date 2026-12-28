@@ -344,28 +344,32 @@ export const DmrHelpModal: React.FC<DmrHelpModalProps> = ({ open, onClose }) => 
               </section>
 
               <section className="dmr-help-card">
-                <h3>Tier III Auto-Follow &amp; LCN Map</h3>
+                <h3>Tier III Auto-Follow, Multi-TSCC &amp; LCN Maps</h3>
                 <p>
-                  When a Tier III Control Channel is detected, the top pill switches to{' '}
-                  <strong>TIER III TSCC</strong> and the <strong>Tier III Site</strong> card appears
-                  in the right rail.
+                  When one or more Tier III Control Channels are locked, the top pill switches to{' '}
+                  <strong>TIER III TSCC</strong> and the <strong>Tier III TSCC Sites</strong> card
+                  tracks every site independently.
                 </p>
                 <ul>
                   <li>
+                    <strong>Multiple TSCCs at once</strong>: Click <strong>+ Pin VFO</strong> or
+                    enter up to <strong>4 extra in-span TSCC MHz</strong> frequencies (or pin them
+                    in Monitor → Parallel Decode). Every site decodes concurrently and resolves its
+                    own grants using its own saved <strong>LCN Map</strong>.
+                  </li>
+                  <li>
                     Turn on <strong>Auto-Follow</strong> to automatically spawn up to{' '}
-                    <strong>6 parallel in-span Traffic Channels</strong> whenever grants appear,
-                    while leaving your Main VFO locked on the Control Channel.
+                    <strong>6 parallel in-span Traffic Channels</strong> across all monitored sites
+                    while leaving every Control Channel locked.
                   </li>
                   <li>
-                    If grants use logical channel numbers (<code>LCN</code>) rather than absolute
-                    frequencies, click <strong>LCN Map</strong> and enter the site&apos;s{' '}
-                    <strong>Base MHz</strong>, <strong>Ref LCN</strong>, and{' '}
-                    <strong>Step kHz</strong> (usually <code>12.5</code>). Plans are saved
-                    automatically per site.
+                    Click any site pill, then click <strong>LCN Map</strong> to configure that
+                    site&apos;s <strong>Base MHz</strong>, <strong>Ref LCN</strong>, and{' '}
+                    <strong>Step kHz</strong> (usually <code>12.5</code>).
                   </li>
                   <li>
-                    On the Spectrum waterfall, active grants appear as <code>D&lt;LCN&gt;</code>{' '}
-                    markers and clear automatically when freed.
+                    Drag the horizontal grab handles beneath the Visualizer and Timeline to resize
+                    either pane (double-click a handle to reset).
                   </li>
                 </ul>
               </section>

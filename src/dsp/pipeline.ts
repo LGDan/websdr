@@ -120,6 +120,8 @@ export interface DspPipelineConfig {
   dmrTrafficFreqHz?: number | null;
   /** Up to 6 simultaneous in-span Tier III traffic channel frequencies in Hz (runs alongside Main VFO CC). */
   dmrTrafficFreqsHz?: number[];
+  /** Up to 4 additional simultaneous in-span Tier III TSCC control channel frequencies in Hz. */
+  dmrTsccFreqsHz?: number[];
   tetraDecoderEnabled?: boolean;
   mpt1327DecoderEnabled?: boolean;
   pagerDecoderEnabled?: boolean;
@@ -241,6 +243,18 @@ export class DspPipeline {
   private dmrDecimator: ChannelDecimator;
   private dmrScanner = new DmrPhyScanner();
   private dmrTrafficTaps = new Map<
+    string,
+    {
+      channelKey: string;
+      freqHz: number;
+      offsetHz: number;
+      sampleRateHz: number;
+      nco: ComplexNco;
+      decimator: ChannelDecimator;
+      scanner: DmrPhyScanner;
+    }
+  >();
+  private dmrTsccTaps = new Map<
     string,
     {
       channelKey: string;
@@ -472,6 +486,7 @@ export class DspPipeline {
       this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled ||
       this.config.dmrTrafficFreqHz !== prev.dmrTrafficFreqHz ||
       this.config.dmrTrafficFreqsHz !== prev.dmrTrafficFreqsHz ||
+      this.config.dmrTsccFreqsHz !== prev.dmrTsccFreqsHz ||
       this.config.tetraDecoderEnabled !== prev.tetraDecoderEnabled ||
       this.config.mpt1327DecoderEnabled !== prev.mpt1327DecoderEnabled ||
       this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled ||
@@ -494,6 +509,7 @@ export class DspPipeline {
         this.dmrScanner.reset();
         if (!this.config.dmrDecoderEnabled) {
           this.dmrTrafficTaps.clear();
+          this.dmrTsccTaps.clear();
         }
       }
       if (
@@ -602,6 +618,11 @@ export class DspPipeline {
     this.dmrDecimator.reset();
     this.dmrScanner.reset();
     for (const tap of this.dmrTrafficTaps.values()) {
+      tap.nco.reset();
+      tap.decimator.reset();
+      tap.scanner.reset();
+    }
+    for (const tap of this.dmrTsccTaps.values()) {
       tap.nco.reset();
       tap.decimator.reset();
       tap.scanner.reset();
@@ -743,6 +764,11 @@ export class DspPipeline {
     this.dmrDecimator.reset();
     this.dmrScanner.reset();
     for (const tap of this.dmrTrafficTaps.values()) {
+      tap.nco.reset();
+      tap.decimator.reset();
+      tap.scanner.reset();
+    }
+    for (const tap of this.dmrTsccTaps.values()) {
       tap.nco.reset();
       tap.decimator.reset();
       tap.scanner.reset();
@@ -1226,6 +1252,54 @@ export class DspPipeline {
         this.dmrTrafficTaps.delete(existingKey);
       }
     }
+
+    // Reconcile persistent extra Tier III TSCC Control Channel taps (up to 4 simultaneous extra TSCCs!)
+    const desiredTsccFreqs = Array.isArray(this.config.dmrTsccFreqsHz)
+      ? this.config.dmrTsccFreqsHz.filter((f) => Number.isFinite(f) && f > 0).slice(0, 4)
+      : [];
+    const activeTsccKeys = new Set<string>();
+    const mainTunedHz = this.config.centerFreqHz + this.config.vfoOffsetHz;
+    for (const freqHz of desiredTsccFreqs) {
+      if (Math.abs(freqHz - this.config.centerFreqHz) > halfSpan) continue;
+      if (Math.abs(freqHz - mainTunedHz) <= 3_500) continue; // Already decoded by Main VFO
+      const channelKey = `tscc:${Math.round(freqHz / 500) * 500}`;
+      if (activeTsccKeys.has(channelKey)) continue;
+      activeTsccKeys.add(channelKey);
+      let tap = this.dmrTsccTaps.get(channelKey);
+      const tOff = freqHz - this.config.centerFreqHz;
+      if (!tap) {
+        const decimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
+        const tRate = decimator.configure(this.config.sampleRateHz, 48_000, 12_500);
+        const nco = new ComplexNco();
+        nco.configure(tOff, this.config.sampleRateHz);
+        const scanner = new DmrPhyScanner(tRate);
+        tap = {
+          channelKey,
+          freqHz,
+          offsetHz: tOff,
+          sampleRateHz: this.config.sampleRateHz,
+          nco,
+          decimator,
+          scanner,
+        };
+        this.dmrTsccTaps.set(channelKey, tap);
+      } else if (
+        Math.abs(tap.offsetHz - tOff) > 10 ||
+        tap.sampleRateHz !== this.config.sampleRateHz
+      ) {
+        tap.freqHz = freqHz;
+        tap.offsetHz = tOff;
+        tap.sampleRateHz = this.config.sampleRateHz;
+        tap.nco.configure(tOff, this.config.sampleRateHz);
+        const tRate = tap.decimator.configure(this.config.sampleRateHz, 48_000, 12_500);
+        tap.scanner.configure(tRate);
+      }
+    }
+    for (const existingKey of Array.from(this.dmrTsccTaps.keys())) {
+      if (!activeTsccKeys.has(existingKey)) {
+        this.dmrTsccTaps.delete(existingKey);
+      }
+    }
     this.tetraNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const tetraRate = this.tetraDecimator.configure(this.config.sampleRateHz, 72_000, 26_000);
     this.tetraScanner.configure(tetraRate);
@@ -1590,6 +1664,34 @@ export class DspPipeline {
     ) {
       const lteRx = this.lteScanner.processIq(f32, numComplex, this.config.centerFreqHz, nowMs);
       for (const d of lteRx) vfoAcc.lteDetections.push(d);
+    }
+
+    // 5a-extra. Simultaneous Extra Tier III TSCC Control Channel Taps (routed into dmrBursts with 'tscc:<hz>' keys)
+    if (this.config.dmrDecoderEnabled && this.dmrTsccTaps.size > 0) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+      }
+      if (this.decoderBasebandIq.length < numComplex * 2) {
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      const halfSpan = this.config.sampleRateHz * 0.46;
+      for (const tap of this.dmrTsccTaps.values()) {
+        if (Math.abs(tap.freqHz - this.config.centerFreqHz) > halfSpan) continue;
+        if (this.parallelBank.hasTapNear(tap.freqHz, 3_500)) continue; // Avoid duplicating a parallel monitor tap
+        tap.nco.mix(f32, numComplex, this.decoderShiftedIq);
+        const cCount = tap.decimator.process(
+          this.decoderShiftedIq,
+          numComplex,
+          this.decoderBasebandIq,
+        );
+        if (cCount > 0) {
+          const rx = tap.scanner.processBasebandIq(this.decoderBasebandIq, cCount, tap.freqHz);
+          for (const b of rx) {
+            b.channelKey = tap.channelKey;
+            vfoAcc.dmrBursts.push(b);
+          }
+        }
+      }
     }
 
     // 5b. Simultaneous Multi-Channel DMR Tier III Traffic Tap Bank (up to 6 parallel LCNs alongside CC!)
