@@ -690,9 +690,10 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             ctx.stroke();
           }
 
-          // Monitor Threshold horizontal dashed line
+          // Monitor Threshold horizontal dashed line (only for real Monitor channels / Peak mode, not ephemeral DMR grant pins)
           const isPeakMonitor = monCfg.mode === 'peak';
-          if (monCfg.enabled || monChannels.length > 0 || isPeakMonitor) {
+          const hasRegularMonChannels = monChannels.some((c) => !c.id.startsWith('dmr-grant-'));
+          if (monCfg.enabled || hasRegularMonChannels || isPeakMonitor) {
             const thNorm = (monCfg.thresholdDb - disp.minDb) / dbRange;
             if (thNorm >= 0 && thNorm <= 1) {
               const thY = plotBottom - thNorm * plotH;
@@ -740,14 +741,24 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
             ctx.restore();
           }
 
-          // Monitor channel vertical pins & label tags
+          // Monitor channel vertical pins & label tags (M* user monitors + D* live DMR Tier III grants)
           for (const ch of monChannels) {
             const chOffset = ch.freqHz - cf;
             if (Math.abs(chOffset) > fs * 0.5) continue;
             const chX = offsetToX(chOffset, w);
             if (chX < -10 || chX > w + 10) continue;
 
+            const isDmrGrant = ch.id.startsWith('dmr-grant-');
             const isActive = ch.id === activeMonId;
+
+            if (isDmrGrant && isActive) {
+              const halfBw = (ch.bandwidthHz || 12_500) * 0.5;
+              const gx0 = offsetToX(chOffset - halfBw, w);
+              const gx1 = offsetToX(chOffset + halfBw, w);
+              ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+              ctx.fillRect(gx0, plotTop, Math.max(2 * dpr, gx1 - gx0), plotH);
+            }
+
             ctx.save();
             if (!isActive) {
               ctx.setLineDash([3 * dpr, 3 * dpr]);
@@ -756,7 +767,9 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
               ? 'rgba(148, 163, 184, 0.35)'
               : isActive
                 ? '#34d399'
-                : 'rgba(251, 191, 36, 0.85)';
+                : isDmrGrant
+                  ? 'rgba(34, 211, 238, 0.88)'
+                  : 'rgba(251, 191, 36, 0.85)';
             ctx.lineWidth = isActive ? Math.max(2, 2 * dpr) : Math.max(1, dpr);
             ctx.beginPath();
             ctx.moveTo(chX, plotTop);
@@ -777,7 +790,9 @@ export const SpectrumWaterfall: React.FC<SpectrumWaterfallProps> = ({
               ? 'rgba(30, 41, 59, 0.85)'
               : isActive
                 ? 'rgba(16, 185, 129, 0.92)'
-                : 'rgba(217, 119, 6, 0.88)';
+                : isDmrGrant
+                  ? 'rgba(8, 145, 178, 0.92)'
+                  : 'rgba(217, 119, 6, 0.88)';
             ctx.fillRect(pillX, pillY, pillW, pillH);
             ctx.fillStyle = isActive ? '#052e16' : '#f8fafc';
             ctx.textAlign = 'center';

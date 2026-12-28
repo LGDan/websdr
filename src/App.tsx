@@ -925,6 +925,8 @@ export const App: React.FC = () => {
   const [dmrTier3Traffic, setDmrTier3Traffic] = useState<DmrTier3ActiveTraffic | null>(null);
   const dmrTier3TrafficRef = useRef<DmrTier3ActiveTraffic | null>(dmrTier3Traffic);
   dmrTier3TrafficRef.current = dmrTier3Traffic;
+  const freedDmrGrantIdsRef = useRef<Set<string>>(new Set());
+  const [dmrGrantMarkerTick, setDmrGrantMarkerTick] = useState(0);
   const [dmrClips, setDmrClips] = useState<DmrVoiceClip[]>([]);
   const [tetraConfig, setTetraConfig] = useState<TetraDecoderConfig>({ enabled: false });
   const [tetraState, setTetraState] = useState<TetraLiveState | null>(null);
@@ -1436,6 +1438,7 @@ export const App: React.FC = () => {
           finalizeDmrRecSlot(msg.timeslot);
         }
         if (msg.fromTrafficTap && dmrTier3TrafficRef.current) {
+          freedDmrGrantIdsRef.current.add(dmrTier3TrafficRef.current.grantId);
           dmrTier3TrafficRef.current = null;
           setDmrTier3Traffic(null);
           worker.postMessage({
@@ -3645,6 +3648,7 @@ export const App: React.FC = () => {
 
   const releaseDmrTrafficTap = useCallback(() => {
     if (!dmrTier3TrafficRef.current) return;
+    freedDmrGrantIdsRef.current.add(dmrTier3TrafficRef.current.grantId);
     dmrTier3TrafficRef.current = null;
     setDmrTier3Traffic(null);
     postToWorker({ type: 'config', partial: { dmrTrafficFreqHz: null } });
@@ -3776,6 +3780,21 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [dmrTier3Traffic, releaseDmrTrafficTap]);
 
+  // Periodically expire stale unfollowed DMR Tier III grant markers when sites omit P_CLEAR
+  useEffect(() => {
+    if (!dmrTier3TrunkTrack || !dmrConfig.enabled || !dmrState?.tier3?.activeGrants.length) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setDmrGrantMarkerTick((n) => n + 1);
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, [dmrTier3TrunkTrack, dmrConfig.enabled, dmrState?.tier3?.activeGrants.length]);
+
+  const handleClearDmrGrantsCache = useCallback(() => {
+    freedDmrGrantIdsRef.current.clear();
+  }, []);
+
   const handleToggleDmrRecording = useCallback(() => {
     const nextRec = !dmrRecordingRef.current;
     setDmrRecording(nextRec);
@@ -3830,9 +3849,10 @@ export const App: React.FC = () => {
 
   const handleClearDmr = useCallback(() => {
     setDmrState(null);
+    handleClearDmrGrantsCache();
     releaseDmrTrafficTap();
     postToDecoder({ type: 'clearDmr' });
-  }, [postToDecoder, releaseDmrTrafficTap]);
+  }, [handleClearDmrGrantsCache, postToDecoder, releaseDmrTrafficTap]);
 
   const handleUpdateTetraConfig = useCallback(
     (partial: Partial<TetraDecoderConfig>) => {
@@ -5376,6 +5396,57 @@ export const App: React.FC = () => {
     [postalCoordsDb],
   );
 
+  // Dynamic D-prefixed Monitor markers for active DMR Tier III grants when Auto-Follow is enabled
+  const waterfallMonitorChannels = useMemo<MonitorChannel[]>(() => {
+    void dmrGrantMarkerTick;
+    if (!dmrTier3TrunkTrack || !dmrConfig.enabled || !dmrState?.tier3?.detected) {
+      return monitorChannels;
+    }
+    const grants = dmrState.tier3.activeGrants;
+    if (grants.length === 0) return monitorChannels;
+
+    const now = Date.now();
+    const freed = freedDmrGrantIdsRef.current;
+    const byFreqKey = new Map<number, MonitorChannel>();
+    let fallbackIdx = 1;
+
+    for (const g of grants) {
+      if (g.cleared || freed.has(g.id)) continue;
+      const isFollowed = dmrTier3Traffic?.grantId === g.id;
+      if (!isFollowed && now - g.timestampMs > 12_000) continue;
+      const freqHz = resolveTier3GrantFreqHz(g.lpcn, g.txFreqHz, activeTier3Plan);
+      if (freqHz === null) continue;
+      const freqKey = Math.round(freqHz / 1_000);
+      if (byFreqKey.has(freqKey) && !isFollowed) continue;
+      const label = g.lpcn < 4095 ? `D${g.lpcn}` : `D${fallbackIdx++}`;
+      byFreqKey.set(freqKey, {
+        id: `dmr-grant-${freqKey}`,
+        label,
+        freqHz,
+        mode: 'NFM',
+        bandwidthHz: 12_500,
+        enabled: true,
+      });
+    }
+
+    if (byFreqKey.size === 0) return monitorChannels;
+    return [...monitorChannels, ...byFreqKey.values()];
+  }, [
+    monitorChannels,
+    dmrTier3TrunkTrack,
+    dmrConfig.enabled,
+    dmrState?.tier3,
+    dmrTier3Traffic,
+    activeTier3Plan,
+    dmrGrantMarkerTick,
+  ]);
+
+  const waterfallActiveMonitorId =
+    activeMonitorId ??
+    (dmrTier3TrunkTrack && dmrTier3Traffic
+      ? `dmr-grant-${Math.round(dmrTier3Traffic.freqHz / 1_000)}`
+      : null);
+
   const activeMainView =
     viewMode === 'radar' ? (
       <AdsbRadarView
@@ -5448,9 +5519,9 @@ export const App: React.FC = () => {
         modeMeta={effectiveModeMeta}
         display={display}
         regionId={regionId}
-        monitorChannels={monitorChannels}
+        monitorChannels={waterfallMonitorChannels}
         monitorConfig={monitorConfig}
-        activeMonitorId={activeMonitorId}
+        activeMonitorId={waterfallActiveMonitorId}
         pinMode={pinMode}
         labels={frequencyLabels}
         highlightedLabelId={highlightedLabelId}
