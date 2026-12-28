@@ -256,6 +256,10 @@ export function decodeBptc196_96(rx196: Uint8Array): {
   for (let r = 0; r < 9; r++) {
     if (hamming15_11Syndrome(mat, 1 + r * 15) !== 0) uncorrectedErrors++;
   }
+  for (let c = 0; c < 15; c++) {
+    for (let r = 0; r < 13; r++) colBuf[r] = mat[1 + r * 15 + c];
+    if (hamming13_9Syndrome(colBuf) !== 0) uncorrectedErrors++;
+  }
 
   const info96 = new Uint8Array(96);
   for (let i = 0; i < 8; i++) info96[i] = mat[4 + i];
@@ -963,10 +967,12 @@ export class DmrSessionTracker {
   private tier3BcastCount = 0;
   private tier3GrantCount = 0;
   private tier3LastAnnouncement: string | null = null;
+  private tier3RasDetected = false;
+  private tier3RasHits = 0;
+  private tier3CapacityMax = false;
   private tier3Grants: DmrTier3Grant[] = [];
   private tier3AdjacentSites = new Map<string, DmrTier3AdjacentSite>();
-  private tier3LastAlohaLogKey = '';
-  private tier3LastAlohaLogMs = 0;
+  private tier3LastAlohaLogMs = new Map<string, number>();
   private tier3LastBcastLogMs = new Map<number, number>();
   private tier3LastGrantLogKey = '';
   private tier3LastGrantLogMs = 0;
@@ -1010,10 +1016,12 @@ export class DmrSessionTracker {
     this.tier3BcastCount = 0;
     this.tier3GrantCount = 0;
     this.tier3LastAnnouncement = null;
+    this.tier3RasDetected = false;
+    this.tier3RasHits = 0;
+    this.tier3CapacityMax = false;
     this.tier3Grants = [];
     this.tier3AdjacentSites.clear();
-    this.tier3LastAlohaLogKey = '';
-    this.tier3LastAlohaLogMs = 0;
+    this.tier3LastAlohaLogMs.clear();
     this.tier3LastBcastLogMs.clear();
     this.tier3LastGrantLogKey = '';
     this.tier3LastGrantLogMs = 0;
@@ -1046,6 +1054,8 @@ export class DmrSessionTracker {
           bcastCount: this.tier3BcastCount,
           grantCount: this.tier3GrantCount,
           lastAnnouncement: this.tier3LastAnnouncement,
+          rasDetected: this.tier3RasDetected,
+          capacityMax: this.tier3CapacityMax,
           activeGrants: this.tier3Grants.slice(0, 16).map((g) => ({ ...g })),
           adjacentSites: Array.from(this.tier3AdjacentSites.values())
             .sort((a, b) => b.lastSeenMs - a.lastSeenMs)
@@ -1154,6 +1164,9 @@ export class DmrSessionTracker {
       this.tier3AlohaCount = 0;
       this.tier3BcastCount = 0;
       this.tier3GrantCount = 0;
+      this.tier3RasDetected = false;
+      this.tier3RasHits = 0;
+      this.tier3CapacityMax = false;
       this.tier3Grants = [];
       this.tier3AdjacentSites.clear();
     }
@@ -1361,7 +1374,7 @@ export class DmrSessionTracker {
       };
     }
 
-    // CSBK (dt = 3) — Tier II & ETSI TS 102 361-4 Tier III Trunking Control Signalling
+    // CSBK (dt = 3) — Tier II & ETSI TS 102 361-4 Tier III / Motorola Capacity Max Trunking
     if (dt === 3) {
       const rxCrc = (bptc.bytes[10] << 8) | bptc.bytes[11];
       const calcEtsi = computeDmrCrcCcitt(bptc.bytes, 10, 0xa5a5);
@@ -1369,10 +1382,38 @@ export class DmrSessionTracker {
       const opcode = bptc.bytes[0] & 0x3f;
       const fid = bptc.bytes[1];
       const isCapPlusBeacon = opcode === 0x3e && fid === 0x10;
+      const isCapMaxAloha = opcode === 0x19 && fid === 0x10;
       const crcOk = rxCrc === calcEtsi || (isCapPlusBeacon && rxCrc === calcCapPlus);
+      // 0 residual row+column BPTC(196,96) errors (< 1e-15 false positive rate) enables automatic
+      // Motorola RAS (Restricted Access to System) handling where CSBK CRC is keyed with a secret RAS key.
+      const bptcZeroError = bptc.uncorrectedErrors === 0;
+      if (isCapMaxAloha && bptcZeroError) {
+        this.tier3CapacityMax = true;
+      }
+      if (!crcOk && bptcZeroError && (fid === 0x00 || isCapMaxAloha)) {
+        if (opcode === 0x19 || opcode === 0x28 || TIER3_GRANT_OPCODES.has(opcode)) {
+          this.tier3RasHits++;
+          if (this.tier3RasHits >= 2) this.tier3RasDetected = true;
+        }
+      }
+      const acceptRas =
+        !crcOk &&
+        bptcZeroError &&
+        (this.tier3RasDetected || opcode === 0x19 || opcode === 0x28);
 
-      if (fid === 0x00) {
-        const t3Res = this.handleTier3Csbk(burst, slot, cc, dtName, opcode, bptc.bytes, crcOk, null);
+      if (fid === 0x00 || isCapMaxAloha) {
+        const t3Res = this.handleTier3Csbk(
+          burst,
+          slot,
+          cc,
+          dtName,
+          opcode,
+          bptc.bytes,
+          crcOk,
+          null,
+          acceptRas,
+          fid,
+        );
         if (t3Res !== undefined) {
           return { packet: logControlPackets ? t3Res : null, audioPcm: null, timeslot: slot };
         }
@@ -1455,7 +1496,8 @@ export class DmrSessionTracker {
       const crcOk = rxCrc === calcMbc;
       const opcode = bptc.bytes[0] & 0x3f;
       const fid = bptc.bytes[1];
-      if (crcOk) {
+      const acceptRasMbc = !crcOk && bptc.uncorrectedErrors === 0 && this.tier3RasDetected;
+      if (crcOk || acceptRasMbc) {
         this.pendingMbc[slot] = {
           headerBytes: new Uint8Array(bptc.bytes),
           opcode,
@@ -1490,6 +1532,8 @@ export class DmrSessionTracker {
               pending.headerBytes,
               pending.crcOk,
               absFreq,
+              !pending.crcOk && bptc.uncorrectedErrors === 0 && this.tier3RasDetected,
+              pending.fid,
             );
             if (t3Res !== undefined) {
               return { packet: logControlPackets ? t3Res : null, audioPcm: null, timeslot: slot };
@@ -1945,7 +1989,16 @@ export class DmrSessionTracker {
       txFreqHz: number | null;
       rxFreqHz: number | null;
     } | null,
+    acceptRas = false,
+    fid = 0x00,
   ): DecodedPacket | null | undefined {
+    const valid = crcOk || acceptRas;
+    const isRasFrame = !crcOk && acceptRas;
+    const crcLabel = crcOk ? 'OK' : 'RAS (BPTC OK)';
+    const sysName =
+      this.tier3CapacityMax || fid === 0x10
+        ? `Motorola Capacity Max (DMR Tier III${isRasFrame || this.tier3RasDetected ? ' · RAS' : ''})`
+        : `DMR Tier III (ETSI TS 102 361-4${isRasFrame || this.tier3RasDetected ? ' · RAS' : ''})`;
     const srcType = syncKindLabel(burst.syncKind);
     const opName =
       CSBK_OPCODES[opcode] ?? `CSBK 0x${opcode.toString(16).toUpperCase().padStart(2, '0')}`;
@@ -1953,9 +2006,9 @@ export class DmrSessionTracker {
       .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
       .join(' ');
 
-    // 1. C_ALOHA (0x19) — Periodic TSCC Site Beacon
+    // 1. C_ALOHA (0x19) — Periodic TSCC Site Beacon (ETSI FID 0x00 & Motorola Capacity Max FID 0x10)
     if (opcode === 0x19) {
-      if (!crcOk) return null;
+      if (!valid) return null;
       const version = (bytes[2] >>> 1) & 0x07;
       const offsetTiming = (bytes[2] & 1) === 1;
       const activeNet = ((bytes[3] >>> 7) & 1) === 1;
@@ -1969,7 +2022,10 @@ export class DmrSessionTracker {
       const msAddr = (bytes[7] << 16) | (bytes[8] << 8) | bytes[9];
 
       this.tier3Detected = true;
-      this.tier3SysCode = sys;
+      // Prefer standard ETSI FID 0x00 SysCode when both TS1 (FID 0x00) and TS2 (Capacity Max FID 0x10) are present
+      if (fid === 0x00 || !this.tier3SysCode) {
+        this.tier3SysCode = sys;
+      }
       this.tier3Version = version;
       this.tier3RegRequired = regReq;
       this.tier3ActiveNetwork = activeNet;
@@ -1980,8 +2036,8 @@ export class DmrSessionTracker {
       this.slots[slot] = {
         timeslot: slot,
         colorCode: cc,
-        sourceType: 'Tier III TSCC',
-        callType: `C_ALOHA · Site ${sys.siteLabel}`,
+        sourceType: this.tier3CapacityMax ? 'CapMax TSCC' : 'Tier III TSCC',
+        callType: `C_ALOHA · Site ${sys.siteLabel}${this.tier3RasDetected ? ' [RAS]' : ''}`,
         srcId: msAddr > 0 ? msAddr : null,
         dstId: null,
         dstIsGroup: false,
@@ -1992,38 +2048,35 @@ export class DmrSessionTracker {
         lastSeenMs: burst.timestampMs,
       };
 
-      // Throttle identical idle beacons (transmitted ~16x/sec on TSCC) to 1 log entry per 15s
-      const logKey = `${cc}|${sys.hex}|${version}|${regReq}|${activeNet}|${sfIdx}|${msAddr}`;
-      if (
-        msAddr === 0 &&
-        this.tier3LastAlohaLogKey === logKey &&
-        burst.timestampMs - this.tier3LastAlohaLogMs < 15_000
-      ) {
+      // Throttle identical idle beacons per (cc, fid, sysCode) to 1 log entry per 15s
+      const logKey = `${cc}|${fid}|${sys.hex}|${version}|${regReq}|${activeNet}|${sfIdx}|${msAddr}`;
+      const prevAlohaMs = this.tier3LastAlohaLogMs.get(logKey) ?? 0;
+      if (msAddr === 0 && prevAlohaMs > 0 && burst.timestampMs - prevAlohaMs < 15_000) {
         return null;
       }
-      this.tier3LastAlohaLogKey = logKey;
-      this.tier3LastAlohaLogMs = burst.timestampMs;
+      this.tier3LastAlohaLogMs.set(logKey, burst.timestampMs);
 
       const msTag = msAddr > 0 ? ` · MS ${msAddr}` : '';
+      const rasTag = isRasFrame ? ' [RAS]' : '';
       return {
         id: `dmr-${burst.timestampMs}-${this.burstCounter}`,
         timestampMs: burst.timestampMs,
         protocol: 'dmr',
         freqHz: burst.freqHz,
-        phyLabel: `TS${slot} · CC${cc} · Tier III TSCC`,
+        phyLabel: `TS${slot} · CC${cc} · ${this.tier3CapacityMax ? 'CapMax' : 'Tier III'} TSCC`,
         sf: 7,
         bandwidthHz: 12_500,
         codingRate: 'BPTC',
         syncWord: cc,
         snrDb: burst.snrDb,
         cfoHz: burst.cfoHz,
-        crcValid: true,
+        crcValid: crcOk || isRasFrame,
         payloadHex: hex,
         payloadBytes: Array.from(bytes),
         sourceLabel: `T3 ${sys.siteLabel}`,
-        summary: `TS${slot} CC${cc} Tier III C_ALOHA · Site ${sys.siteLabel} (${sys.model} Net ${sys.netId} Site ${sys.siteId}, ${sys.par}) · ${sfLabel}${regReq ? ' · RegReq' : ''}${msTag}`,
+        summary: `TS${slot} CC${cc} ${this.tier3CapacityMax ? 'CapMax' : 'Tier III'} C_ALOHA · Site ${sys.siteLabel} (${sys.model} Net ${sys.netId} Site ${sys.siteId}, ${sys.par}) · ${sfLabel}${regReq ? ' · RegReq' : ''}${rasTag}${msTag}`,
         details: {
-          System: 'DMR Tier III (ETSI TS 102 361-4)',
+          System: sysName,
           Mode: srcType,
           Slot: `TS${slot}`,
           'Color Code': cc,
@@ -2043,14 +2096,14 @@ export class DmrSessionTracker {
           'Aloha Mask': mask,
           'Rand Wait / Backoff': `${nRandWait} / ${backoff}`,
           ...(msAddr > 0 ? { 'MS Address': msAddr } : {}),
-          CRC: 'OK',
+          CRC: crcLabel,
         },
       };
     }
 
     // 2. C_BCAST (0x28) — Tier III System Broadcast / Site Announcement
     if (opcode === 0x28) {
-      if (!crcOk) return null;
+      if (!valid) return null;
       const annType = (bytes[2] >>> 3) & 0x1f;
       const annName = TIER3_BCAST_ANN_TYPES[annType] ?? `Announce Type ${annType}`;
       const sys = parseDmrTier3SysCode((bytes[5] << 8) | bytes[6]);
@@ -2068,9 +2121,15 @@ export class DmrSessionTracker {
       // Extract neighbour site + LPCN on Adjacent Site (6) or Vote Now (2) announcements
       let adjLpcn: number | null = null;
       if (annType === 2 || annType === 6) {
-        const candLpcn = ((bytes[8] << 4) | (bytes[9] >>> 4)) & 0xfff;
-        adjLpcn = candLpcn < 4095 ? candLpcn : null;
-        this.tier3AdjacentSites.set(sys.hex, {
+        const lpcnFromParms1 = ((bytes[3] << 4) | (bytes[4] >>> 4)) & 0xfff;
+        const lpcnFromParms2 = ((bytes[8] << 4) | (bytes[9] >>> 4)) & 0xfff;
+        const candLpcn =
+          annType === 6 && lpcnFromParms1 > 0 && lpcnFromParms1 < 4095
+            ? lpcnFromParms1
+            : lpcnFromParms2;
+        adjLpcn = candLpcn > 0 && candLpcn < 4095 ? candLpcn : null;
+        const adjKey = `${sys.hex}:${adjLpcn ?? ''}`;
+        this.tier3AdjacentSites.set(adjKey, {
           sysCodeHex: sys.hex,
           siteLabel: sys.siteLabel,
           model: sys.model,
@@ -2099,20 +2158,20 @@ export class DmrSessionTracker {
         timestampMs: burst.timestampMs,
         protocol: 'dmr',
         freqHz: burst.freqHz,
-        phyLabel: `TS${slot} · CC${cc} · Tier III TSCC`,
+        phyLabel: `TS${slot} · CC${cc} · ${this.tier3CapacityMax ? 'CapMax' : 'Tier III'} TSCC`,
         sf: 7,
         bandwidthHz: 12_500,
         codingRate: 'BPTC',
         syncWord: cc,
         snrDb: burst.snrDb,
         cfoHz: burst.cfoHz,
-        crcValid: true,
+        crcValid: crcOk || isRasFrame,
         payloadHex: hex,
         payloadBytes: Array.from(bytes),
         sourceLabel: `T3 ${sys.siteLabel}`,
-        summary: `TS${slot} CC${cc} Tier III C_BCAST · ${annName}${extraTag}`,
+        summary: `TS${slot} CC${cc} Tier III C_BCAST · ${annName}${extraTag}${isRasFrame ? ' [RAS]' : ''}`,
         details: {
-          System: 'DMR Tier III (ETSI TS 102 361-4)',
+          System: sysName,
           Mode: srcType,
           Slot: `TS${slot}`,
           'Color Code': cc,
@@ -2125,14 +2184,14 @@ export class DmrSessionTracker {
           ...(adjLpcn !== null ? { 'Neighbour LPCN': adjLpcn } : {}),
           ...(absFreq?.txFreqHz ? { 'Downlink Freq (MHz)': Number((absFreq.txFreqHz / 1e6).toFixed(5)) } : {}),
           ...(absFreq?.rxFreqHz ? { 'Uplink Freq (MHz)': Number((absFreq.rxFreqHz / 1e6).toFixed(5)) } : {}),
-          CRC: 'OK',
+          CRC: crcLabel,
         },
       };
     }
 
     // 3. Tier III Channel Grants (0x30..0x36: PV_GRANT, TV_GRANT, BTV_GRANT, PD_GRANT, TD_GRANT, Duplex)
     if (TIER3_GRANT_OPCODES.has(opcode)) {
-      if (!crcOk) return null;
+      if (!valid) return null;
       const rawLpcn = ((bytes[2] << 4) | (bytes[3] >>> 4)) & 0xfff;
       const grantSlot: 1 | 2 = ((bytes[3] >>> 3) & 1) === 1 ? 2 : 1;
       const ovcm = ((bytes[3] >>> 2) & 1) === 1;
@@ -2235,9 +2294,9 @@ export class DmrSessionTracker {
         payloadHex: hex,
         payloadBytes: Array.from(bytes),
         sourceLabel: `${srcId} → ${dstTag}`,
-        summary: `TS${slot} CC${cc} Tier III ${opName} · ${srcId} → ${dstTag} on ${chTag}${emergency ? ' [EMERGENCY]' : ''}${ovcm ? ' [OVCM]' : ''}`,
+        summary: `TS${slot} CC${cc} Tier III ${opName} · ${srcId} → ${dstTag} on ${chTag}${emergency ? ' [EMERGENCY]' : ''}${ovcm ? ' [OVCM]' : ''}${isRasFrame ? ' [RAS]' : ''}`,
         details: {
-          System: 'DMR Tier III (ETSI TS 102 361-4)',
+          System: sysName,
           Mode: srcType,
           Slot: `TS${slot}`,
           'Color Code': cc,
@@ -2253,7 +2312,7 @@ export class DmrSessionTracker {
           Emergency: emergency ? 'YES' : 'No',
           OVCM: ovcm ? 'Yes' : 'No',
           Timing: offsetTiming ? 'Offset' : 'Aligned',
-          CRC: 'OK',
+          CRC: crcLabel,
         },
       };
     }
@@ -2262,7 +2321,7 @@ export class DmrSessionTracker {
     // NOTE: Traffic channels (TCH) also transmit P_CLEAR on call teardown, so P_CLEAR alone
     // MUST NOT mark a channel as a Tier III TSCC control site!
     if (opcode === 0x2e) {
-      if (!crcOk) return null;
+      if (!valid) return null;
       const lpcn = ((bytes[2] << 4) | (bytes[3] >>> 4)) & 0xfff;
       const dstId = (bytes[4] << 16) | (bytes[5] << 8) | bytes[6];
       const srcId = (bytes[7] << 16) | (bytes[8] << 8) | bytes[9];
@@ -2291,21 +2350,21 @@ export class DmrSessionTracker {
         sourceLabel: `T3 Clear LCN ${lpcn}`,
         summary: `TS${slot} CC${cc} Tier III P_CLEAR · LCN ${lpcn} released (${srcId} → ${dstId})`,
         details: {
-          System: 'DMR Tier III (ETSI TS 102 361-4)',
+          System: sysName,
           Slot: `TS${slot}`,
           'Color Code': cc,
           Opcode: opName,
           'Released LPCN': lpcn,
           'Src ID': srcId,
           'Dst ID': dstId,
-          CRC: 'OK',
+          CRC: crcLabel,
         },
       };
     }
 
     // 5. C_MOVE (0x39) — TSCC Control Channel Move
     if (opcode === 0x39) {
-      if (!crcOk) return null;
+      if (!valid) return null;
       const newLpcn = ((bytes[2] << 4) | (bytes[3] >>> 4)) & 0xfff;
       const mask = bytes[4] & 0x1f;
       const msAddr = (bytes[7] << 16) | (bytes[8] << 8) | bytes[9];
@@ -2327,14 +2386,14 @@ export class DmrSessionTracker {
         sourceLabel: `T3 Move → LCN ${newLpcn}`,
         summary: `TS${slot} CC${cc} Tier III C_MOVE · Move TSCC to LCN ${newLpcn}${msAddr > 0 ? ` (MS ${msAddr})` : ''}`,
         details: {
-          System: 'DMR Tier III (ETSI TS 102 361-4)',
+          System: sysName,
           Slot: `TS${slot}`,
           'Color Code': cc,
           Opcode: opName,
           'New TSCC LPCN': newLpcn,
           Mask: mask,
           ...(msAddr > 0 ? { 'MS Address': msAddr } : {}),
-          CRC: 'OK',
+          CRC: crcLabel,
         },
       };
     }
@@ -2349,7 +2408,7 @@ export class DmrSessionTracker {
       opcode === 0x29 ||
       opcode === 0x2f
     ) {
-      if (!crcOk) return null;
+      if (!valid) return null;
       const dstId = (bytes[4] << 16) | (bytes[5] << 8) | bytes[6];
       const srcId = (bytes[7] << 16) | (bytes[8] << 8) | bytes[9];
       if (srcId > 0) {
@@ -2373,13 +2432,13 @@ export class DmrSessionTracker {
         sourceLabel: `${srcId} → ${dstId}`,
         summary: `TS${slot} CC${cc} Tier III ${opName} · ${srcId} → ${dstId}`,
         details: {
-          System: 'DMR Tier III (ETSI TS 102 361-4)',
+          System: sysName,
           Slot: `TS${slot}`,
           'Color Code': cc,
           Opcode: opName,
           'Src ID': srcId,
           'Dst ID': dstId,
-          CRC: 'OK',
+          CRC: crcLabel,
         },
       };
     }

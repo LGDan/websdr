@@ -1420,6 +1420,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                   <strong>
                     {dmrState.tier3.serviceFunction ?? '—'}
                     {dmrState.tier3.regRequired ? ' · Reg' : ''}
+                    {dmrState.tier3.capacityMax ? ' · CapMax' : ''}
+                    {dmrState.tier3.rasDetected ? ' · RAS' : ''}
                   </strong>
                 </div>
                 <div className="dmr-t3-meta-item">

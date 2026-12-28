@@ -571,6 +571,10 @@ export interface DmrTier3State {
   bcastCount: number;
   grantCount: number;
   lastAnnouncement: string | null;
+  /** True when Motorola RAS (Restricted Access to System) keyed CSBK CRCs are detected on 0-error BPTC frames. */
+  rasDetected?: boolean;
+  /** True when Motorola Capacity Max (FID 0x10) Tier III extensions are seen on this site. */
+  capacityMax?: boolean;
   activeGrants: DmrTier3Grant[];
   adjacentSites: DmrTier3AdjacentSite[];
 }

@@ -934,4 +934,72 @@ describe('DMR (ETSI TS 102 361) FEC & decoder', () => {
     );
     expect(staleSlotTracker.getLiveState().slot2?.active).toBe(false);
   });
+
+  it('auto-detects Motorola Capacity Max / RAS Tier III sites on 0-error BPTC frames with keyed CSBK CRCs', () => {
+    const sysRas = parseDmrTier3SysCode((2 << 14) | (3 << 10) | (9 << 2) | 3); // Synthetic L3-9
+    // Construct a 0-error BPTC Motorola Capacity Max C_ALOHA (FID 0x10) + ETSI C_ALOHA (FID 0x00) + TV_GRANT with keyed (non-ETSI) CRC bytes
+    const rasMotoAloha = new Uint8Array([
+      0x99, 0x10, 0x09, 0x00, 0xf6,
+      (sysRas.raw16 >>> 8) & 0xff, sysRas.raw16 & 0xff,
+      0x00, 0x00, 0x00,
+      0xde, 0xad, // Keyed RAS checksum (fails standard ETSI CRC-16)
+    ]);
+    const rasEtsiAloha = new Uint8Array([
+      0x99, 0x00, 0x09, 0x00, 0xf6,
+      (sysRas.raw16 >>> 8) & 0xff, sysRas.raw16 & 0xff,
+      0x00, 0x00, 0x00,
+      0xbe, 0xef,
+    ]);
+    const rasGrant = new Uint8Array([
+      0xb1, 0x00,
+      0x14, 0x50, // LPCN 325, TS1
+      0x00, 0x0f, 0xa0, // TG 4000
+      0x01, 0x86, 0xaa, // Src 100010
+      0xca, 0xfe,
+    ]);
+
+    const feed = (tr: DmrSessionTracker, infoBytes12: Uint8Array, slot: 1 | 2, ts: number) => {
+      const dibits = buildDmrDataBurstDibits({
+        syncHex: 'DFF57D75DF5D',
+        colorCode: 7,
+        dataType: 3,
+        infoBytes12,
+      });
+      return tr.processBurstWithVoice(
+        {
+          timestampMs: ts,
+          freqHz: 452_000_000,
+          channelKey: 'cc',
+          cfoHz: 0,
+          snrDb: 22,
+          corr: 0.996,
+          syncKind: 'bs_data',
+          voiceBurstIndex: -1,
+          fixedSlot: slot,
+          dibits,
+          cachDibits: null,
+        },
+        'off',
+      );
+    };
+
+    const tr = new DmrSessionTracker();
+    const r1 = feed(tr, rasMotoAloha, 2, 1000);
+    const r2 = feed(tr, rasEtsiAloha, 1, 1060);
+    const r3 = feed(tr, rasGrant, 1, 1120);
+
+    expect(r1.packet?.details.CRC).toBe('RAS (BPTC OK)');
+    expect(r2.packet?.summary).toContain('L3-9');
+    expect(r3.packet?.summary).toContain('TV_GRANT');
+    expect(r3.packet?.details.CRC).toBe('RAS (BPTC OK)');
+
+    const t3 = tr.getLiveState().tier3;
+    expect(t3?.detected).toBe(true);
+    expect(t3?.siteLabel).toBe('L3-9');
+    expect(t3?.rasDetected).toBe(true);
+    expect(t3?.capacityMax).toBe(true);
+    expect(t3?.activeGrants.length).toBe(1);
+    expect(t3?.activeGrants[0].lpcn).toBe(325);
+    expect(t3?.activeGrants[0].dstId).toBe(4000);
+  });
 });

@@ -1438,6 +1438,8 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                         <strong>
                           {activeSiteObj.serviceFunction ?? '—'}
                           {activeSiteObj.regRequired ? ' · Reg' : ''}
+                          {activeSiteObj.capacityMax ? ' · CapMax' : ''}
+                          {activeSiteObj.rasDetected ? ' · RAS' : ''}
                         </strong>
                       </div>
                       <div className="dmr-t3-meta-item">
