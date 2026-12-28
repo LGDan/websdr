@@ -4374,6 +4374,55 @@ input[type='number'] {
   background: rgba(127, 29, 29, 0.22);
 }
 
+.dmr-t3-grant-row.following {
+  border-color: rgba(34, 197, 94, 0.7);
+  background: rgba(20, 83, 45, 0.26);
+}
+
+.dmr-t3-following-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: rgba(20, 83, 45, 0.34);
+  border: 1px solid rgba(34, 197, 94, 0.55);
+}
+
+.dmr-t3-following-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.dmr-t3-following-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #86efac;
+}
+
+.dmr-t3-following-sub {
+  font-size: 10px;
+  color: #d1fae5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dmr-t3-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #4ade80;
+  box-shadow: 0 0 6px #4ade80;
+  flex-shrink: 0;
+}
+
 .dmr-t3-grant-main {
   display: flex;
   flex-direction: column;

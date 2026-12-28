@@ -72,6 +72,7 @@ export type DspWorkerOutbound =
   | { type: 'lteDetections'; detections: LteRawDetection[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
+  | { type: 'dmrTrafficBursts'; bursts: DmrRawBurst[] }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
   | { type: 'mpt1327Frames'; frames: Mpt1327RawFrame[] }
   | { type: 'pagerEvents'; events: PagerRawEvent[] }

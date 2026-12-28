@@ -341,6 +341,13 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
         });
       }
 
+      if (result.dmrTrafficBursts.length > 0) {
+        postOutbound({
+          type: 'dmrTrafficBursts',
+          bursts: result.dmrTrafficBursts,
+        });
+      }
+
       if (result.tetraBursts.length > 0) {
         postOutbound(
           {

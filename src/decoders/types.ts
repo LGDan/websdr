@@ -516,6 +516,25 @@ export interface DmrTier3AdjacentSite {
   lastSeenMs: number;
 }
 
+export interface DmrTier3LcnPlan {
+  baseMhz: string;
+  refLcn: string;
+  stepKhz: string;
+}
+
+export interface DmrTier3ActiveTraffic {
+  grantId: string;
+  freqHz: number;
+  lpcn: number;
+  timeslot: 1 | 2;
+  srcId: number;
+  dstId: number;
+  dstIsGroup: boolean;
+  callType: string;
+  startedAtMs: number;
+  lastActivityMs: number;
+}
+
 export interface DmrTier3State {
   detected: boolean;
   sysCodeHex: string | null;

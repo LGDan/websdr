@@ -66,6 +66,15 @@ export type DecoderWorkerInbound =
   | { type: 'lteDetections'; detections: LteRawDetection[] }
   | { type: 'ismBursts'; bursts: IsmPulseBurst[] }
   | { type: 'dmrBursts'; bursts: DmrRawBurst[] }
+  | { type: 'dmrTrafficBursts'; bursts: DmrRawBurst[] }
+  | {
+      type: 'setDmrTrafficTap';
+      freqHz: number | null;
+      slot: 1 | 2 | null;
+      srcId?: number | null;
+      dstId?: number | null;
+      dstIsGroup?: boolean;
+    }
   | { type: 'tetraBursts'; bursts: TetraRawBurst[] }
   | { type: 'mpt1327Frames'; frames: Mpt1327RawFrame[] }
   | { type: 'pagerEvents'; events: PagerRawEvent[] }
@@ -180,8 +189,9 @@ export type DecoderWorkerOutbound =
       dstIsGroup: boolean;
       talkerAlias: string | null;
       playLive: boolean;
+      fromTrafficTap?: boolean;
     }
-  | { type: 'dmrCallEnded'; timeslot: 1 | 2 }
+  | { type: 'dmrCallEnded'; timeslot: 1 | 2; fromTrafficTap?: boolean }
   | { type: 'dabEnsemble'; ensemble: DabEnsembleState }
   | { type: 'dabAudio'; left: Float32Array; right: Float32Array; sampleRateHz: number }
   | { type: 'dabAudioStatus'; status: DabAudioStatus }

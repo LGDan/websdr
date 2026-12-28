@@ -30,6 +30,9 @@ import type {
   DabServiceInfo,
   DmrDecoderConfig,
   DmrLiveState,
+  DmrTier3ActiveTraffic,
+  DmrTier3Grant,
+  DmrTier3LcnPlan,
   DmrVoiceSlotFilter,
   GeoDecoderConfig,
   GeoLiveState,
@@ -102,6 +105,9 @@ interface DecoderPanelProps {
   dmrBook: DmrBookLabels;
   dmrRecording: boolean;
   dmrClips: readonly DmrVoiceClip[];
+  dmrTier3TrunkTrack: boolean;
+  dmrTier3Plan: DmrTier3LcnPlan;
+  dmrTier3Traffic: DmrTier3ActiveTraffic | null;
   tetraConfig: TetraDecoderConfig;
   tetraState: TetraLiveState | null;
   mpt1327Config: Mpt1327DecoderConfig;
@@ -186,6 +192,10 @@ interface DecoderPanelProps {
   onSetDmrBookLabel: (kind: DmrEntityKind, id: number, label: string) => void;
   onClearDmr: () => void;
   onTuneDmrBand: (freqHz?: number) => void;
+  onToggleDmrTier3TrunkTrack: (enabled: boolean) => void;
+  onUpdateDmrTier3Plan: (partial: Partial<DmrTier3LcnPlan>) => void;
+  onFollowDmrTier3Grant: (grant: DmrTier3Grant, freqHz: number) => void;
+  onReleaseDmrTier3Traffic: () => void;
   onTuneDabChannel: (block: string, freqHz: number) => void;
   onSelectDabService: (service: DabServiceInfo | null) => void;
   onTuneAcarsPreset: (region: Exclude<AcarsRegionPresetId, 'vfo'>) => void;
@@ -255,6 +265,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   dmrBook,
   dmrRecording,
   dmrClips,
+  dmrTier3TrunkTrack,
+  dmrTier3Plan,
+  dmrTier3Traffic,
   tetraConfig,
   tetraState,
   mpt1327Config,
@@ -339,6 +352,10 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onSetDmrBookLabel,
   onClearDmr,
   onTuneDmrBand,
+  onToggleDmrTier3TrunkTrack,
+  onUpdateDmrTier3Plan,
+  onFollowDmrTier3Grant,
+  onReleaseDmrTier3Traffic,
   onTuneDabChannel,
   onSelectDabService,
   onTuneAcarsPreset,
@@ -357,16 +374,13 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   const [editingRadioId, setEditingRadioId] = useState<number | null>(null);
   const [editingRadioLabel, setEditingRadioLabel] = useState('');
   const [t3PlanOpen, setT3PlanOpen] = useState(false);
-  const [t3BaseMhz, setT3BaseMhz] = useState<string>('');
-  const [t3RefLcn, setT3RefLcn] = useState<string>('0');
-  const [t3StepKhz, setT3StepKhz] = useState<string>('12.5');
 
   const resolveT3GrantFreqHz = (lpcn: number, absTxFreqHz: number | null): number | null => {
     if (absTxFreqHz !== null) return absTxFreqHz;
     if (lpcn >= 4095) return null;
-    const baseMhz = Number.parseFloat(t3BaseMhz);
-    const refLcn = Number.parseInt(t3RefLcn, 10);
-    const stepKhz = Number.parseFloat(t3StepKhz);
+    const baseMhz = Number.parseFloat(dmrTier3Plan.baseMhz);
+    const refLcn = Number.parseInt(dmrTier3Plan.refLcn, 10);
+    const stepKhz = Number.parseFloat(dmrTier3Plan.stepKhz);
     if (!Number.isFinite(baseMhz) || baseMhz < 30 || baseMhz > 1700) return null;
     if (!Number.isFinite(stepKhz) || stepKhz <= 0 || stepKhz > 100) return null;
     const r = Number.isFinite(refLcn) ? refLcn : 0;
@@ -1292,15 +1306,55 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                     {dmrState.tier3.siteLabel ?? 'Detected'}
                   </strong>
                 </span>
-                <button
-                  type="button"
-                  className="btn-tiny"
-                  onClick={() => setT3PlanOpen((v) => !v)}
-                  title="Configure optional LCN base frequency and channel step to make relative LCN grants 1-click tunable"
-                >
-                  {t3PlanOpen ? 'Hide LCN Map' : 'LCN Map'}
-                </button>
+                <div className="dmr-voice-header-right">
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={() => setT3PlanOpen((v) => !v)}
+                    title="Configure saved LCN base frequency and channel step for this Tier III site"
+                  >
+                    {t3PlanOpen ? 'Hide LCN' : 'LCN Map'}
+                  </button>
+                  <ToggleSwitch
+                    checked={dmrTier3TrunkTrack}
+                    onChange={onToggleDmrTier3TrunkTrack}
+                    onLabel="Auto-Follow"
+                    offLabel="Track"
+                    ariaLabel="Enable dual-tap Tier III voice trunk tracking"
+                  />
+                </div>
               </div>
+
+              {dmrTier3Traffic && (
+                <div className="dmr-t3-following-bar">
+                  <div className="dmr-t3-following-info">
+                    <div className="dmr-t3-following-title mono">
+                      <span className="dmr-t3-live-dot" aria-hidden="true" />
+                      FOLLOWING {(dmrTier3Traffic.freqHz / 1e6).toFixed(4)} MHz · LCN{' '}
+                      {dmrTier3Traffic.lpcn} · TS{dmrTier3Traffic.timeslot}
+                    </div>
+                    <div className="dmr-t3-following-sub mono">
+                      {resolveDmrLabel('radio', dmrTier3Traffic.srcId, dmrBook) ??
+                        dmrTier3Traffic.srcId}{' '}
+                      →{' '}
+                      {resolveDmrLabel(
+                        dmrTier3Traffic.dstIsGroup ? 'tg' : 'radio',
+                        dmrTier3Traffic.dstId,
+                        dmrBook,
+                      ) ?? `${dmrTier3Traffic.dstIsGroup ? 'TG ' : ''}${dmrTier3Traffic.dstId}`}{' '}
+                      (CC stays locked)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={onReleaseDmrTier3Traffic}
+                    title="Release dual-tap traffic channel and wait for next grant"
+                  >
+                    Release
+                  </button>
+                </div>
+              )}
 
               <div className="dmr-t3-meta-grid mono">
                 <div className="dmr-t3-meta-item">
@@ -1338,9 +1392,9 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                     <input
                       type="text"
                       className="mono"
-                      placeholder="e.g. 450.000"
-                      value={t3BaseMhz}
-                      onChange={(e) => setT3BaseMhz(e.target.value)}
+                      placeholder="e.g. 140.219"
+                      value={dmrTier3Plan.baseMhz}
+                      onChange={(e) => onUpdateDmrTier3Plan({ baseMhz: e.target.value })}
                     />
                   </label>
                   <label className="dmr-t3-plan-field">
@@ -1349,8 +1403,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                       type="text"
                       className="mono"
                       placeholder="0"
-                      value={t3RefLcn}
-                      onChange={(e) => setT3RefLcn(e.target.value)}
+                      value={dmrTier3Plan.refLcn}
+                      onChange={(e) => onUpdateDmrTier3Plan({ refLcn: e.target.value })}
                     />
                   </label>
                   <label className="dmr-t3-plan-field">
@@ -1359,8 +1413,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                       type="text"
                       className="mono"
                       placeholder="12.5"
-                      value={t3StepKhz}
-                      onChange={(e) => setT3StepKhz(e.target.value)}
+                      value={dmrTier3Plan.stepKhz}
+                      onChange={(e) => onUpdateDmrTier3Plan({ stepKhz: e.target.value })}
                     />
                   </label>
                 </div>
@@ -1372,10 +1426,14 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                     const srcLabel = resolveDmrLabel('radio', g.srcId, dmrBook);
                     const dstLabel = resolveDmrLabel(g.dstIsGroup ? 'tg' : 'radio', g.dstId, dmrBook);
                     const targetFreqHz = resolveT3GrantFreqHz(g.lpcn, g.txFreqHz);
+                    const inSpan =
+                      targetFreqHz !== null &&
+                      Math.abs(targetFreqHz - centerFreqHz) <= sampleRateHz * 0.46;
+                    const isFollowing = dmrTier3Traffic?.grantId === g.id;
                     return (
                       <div
                         key={g.id}
-                        className={`dmr-t3-grant-row ${g.cleared ? 'cleared' : ''} ${g.emergency ? 'emergency' : ''}`}
+                        className={`dmr-t3-grant-row ${g.cleared ? 'cleared' : ''} ${g.emergency ? 'emergency' : ''} ${isFollowing ? 'following' : ''}`}
                       >
                         <div className="dmr-t3-grant-main">
                           <div className="dmr-t3-grant-ids mono">
@@ -1387,18 +1445,22 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
                             {g.emergency ? ' · EMERG' : ''}
                             {g.cleared ? ' · Cleared' : ''}
                             {targetFreqHz !== null
-                              ? ` · ${(targetFreqHz / 1e6).toFixed(4)} MHz`
+                              ? ` · ${(targetFreqHz / 1e6).toFixed(4)} MHz${inSpan ? '' : ' (out of span)'}`
                               : ''}
                           </div>
                         </div>
                         {targetFreqHz !== null && (
                           <button
                             type="button"
-                            className="btn-tiny"
-                            onClick={() => onTuneDmrBand(targetFreqHz)}
-                            title={`Tune VFO to ${(targetFreqHz / 1e6).toFixed(5)} MHz (LCN ${g.lpcn} TS${g.timeslot})`}
+                            className={`btn-tiny ${isFollowing ? 'btn-play' : ''}`}
+                            onClick={() => onFollowDmrTier3Grant(g, targetFreqHz)}
+                            title={
+                              inSpan
+                                ? `Follow ${(targetFreqHz / 1e6).toFixed(5)} MHz (LCN ${g.lpcn} TS${g.timeslot}) on simultaneous dual-tap while keeping CC locked`
+                                : `Retune Main VFO to ${(targetFreqHz / 1e6).toFixed(5)} MHz (outside current SDR span)`
+                            }
                           >
-                            Tune
+                            {isFollowing ? 'Live' : inSpan ? 'Follow' : 'Tune'}
                           </button>
                         )}
                       </div>

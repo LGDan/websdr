@@ -116,6 +116,8 @@ export interface DspPipelineConfig {
   dabDecoderEnabled?: boolean;
   dabSelectedSubchannel?: DabMscSelection | null;
   dmrDecoderEnabled?: boolean;
+  /** Optional Tier III dual-tap traffic channel frequency in Hz (runs simultaneously alongside Main VFO CC). */
+  dmrTrafficFreqHz?: number | null;
   tetraDecoderEnabled?: boolean;
   mpt1327DecoderEnabled?: boolean;
   pagerDecoderEnabled?: boolean;
@@ -146,6 +148,7 @@ export interface DspProcessResult {
   lteDetections: LteRawDetection[];
   ismBursts: IsmPulseBurst[];
   dmrBursts: DmrRawBurst[];
+  dmrTrafficBursts: DmrRawBurst[];
   tetraBursts: TetraRawBurst[];
   mpt1327Frames: Mpt1327RawFrame[];
   pagerEvents: PagerRawEvent[];
@@ -235,6 +238,9 @@ export class DspPipeline {
   private dmrNco = new ComplexNco();
   private dmrDecimator: ChannelDecimator;
   private dmrScanner = new DmrPhyScanner();
+  private dmrTrafficNco = new ComplexNco();
+  private dmrTrafficDecimator: ChannelDecimator;
+  private dmrTrafficScanner = new DmrPhyScanner();
   private tetraNco = new ComplexNco();
   private tetraDecimator: ChannelDecimator;
   private tetraScanner = new TetraPhyScanner();
@@ -330,6 +336,7 @@ export class DspPipeline {
     this.geoDecimator = new ChannelDecimator(this.config.sampleRateHz, 512_000, 240_000);
     this.ismDecimator = new ChannelDecimator(this.config.sampleRateHz, 256_000, 120_000);
     this.dmrDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
+    this.dmrTrafficDecimator = new ChannelDecimator(this.config.sampleRateHz, 48_000, 12_500);
     this.tetraDecimator = new ChannelDecimator(this.config.sampleRateHz, 72_000, 26_000);
     this.mpt1327Decimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 12_500);
     this.pagerDecimator = new ChannelDecimator(this.config.sampleRateHz, 32_000, 16_000);
@@ -453,6 +460,7 @@ export class DspPipeline {
       this.config.dabDecoderEnabled !== prev.dabDecoderEnabled ||
       this.config.dabSelectedSubchannel !== prev.dabSelectedSubchannel ||
       this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled ||
+      this.config.dmrTrafficFreqHz !== prev.dmrTrafficFreqHz ||
       this.config.tetraDecoderEnabled !== prev.tetraDecoderEnabled ||
       this.config.mpt1327DecoderEnabled !== prev.mpt1327DecoderEnabled ||
       this.config.pagerDecoderEnabled !== prev.pagerDecoderEnabled ||
@@ -473,6 +481,14 @@ export class DspPipeline {
       }
       if (this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled) {
         this.dmrScanner.reset();
+      }
+      if (
+        this.config.dmrDecoderEnabled !== prev.dmrDecoderEnabled ||
+        this.config.dmrTrafficFreqHz !== prev.dmrTrafficFreqHz
+      ) {
+        this.dmrTrafficNco.reset();
+        this.dmrTrafficDecimator.reset();
+        this.dmrTrafficScanner.reset();
       }
       if (
         this.config.tetraDecoderEnabled !== prev.tetraDecoderEnabled ||
@@ -579,6 +595,9 @@ export class DspPipeline {
     this.dmrNco.reset();
     this.dmrDecimator.reset();
     this.dmrScanner.reset();
+    this.dmrTrafficNco.reset();
+    this.dmrTrafficDecimator.reset();
+    this.dmrTrafficScanner.reset();
     this.tetraNco.reset();
     this.tetraDecimator.reset();
     this.tetraScanner.reset();
@@ -715,6 +734,9 @@ export class DspPipeline {
     this.dmrNco.reset();
     this.dmrDecimator.reset();
     this.dmrScanner.reset();
+    this.dmrTrafficNco.reset();
+    this.dmrTrafficDecimator.reset();
+    this.dmrTrafficScanner.reset();
     this.tetraNco.reset();
     this.tetraDecimator.reset();
     this.tetraScanner.reset();
@@ -1131,6 +1153,13 @@ export class DspPipeline {
     this.dmrNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const dmrRate = this.dmrDecimator.configure(this.config.sampleRateHz, 48_000, 12_500);
     this.dmrScanner.configure(dmrRate);
+    const tFreq = this.config.dmrTrafficFreqHz ?? null;
+    if (tFreq !== null) {
+      const tOff = tFreq - this.config.centerFreqHz;
+      this.dmrTrafficNco.configure(tOff, this.config.sampleRateHz);
+      const tRate = this.dmrTrafficDecimator.configure(this.config.sampleRateHz, 48_000, 12_500);
+      this.dmrTrafficScanner.configure(tRate);
+    }
     this.tetraNco.configure(this.config.vfoOffsetHz, this.config.sampleRateHz);
     const tetraRate = this.tetraDecimator.configure(this.config.sampleRateHz, 72_000, 26_000);
     this.tetraScanner.configure(tetraRate);
@@ -1188,6 +1217,7 @@ export class DspPipeline {
         lteDetections: [],
         ismBursts: [],
         dmrBursts: [],
+        dmrTrafficBursts: [],
         tetraBursts: [],
         mpt1327Frames: [],
         pagerEvents: [],
@@ -1496,6 +1526,36 @@ export class DspPipeline {
       for (const d of lteRx) vfoAcc.lteDetections.push(d);
     }
 
+    // 5b. Simultaneous Dual-Tap DMR Tier III Traffic Channel (runs alongside Control Channel VFO!)
+    const dmrTrafficBursts: DmrRawBurst[] = [];
+    const trafficFreqHz = this.config.dmrTrafficFreqHz ?? null;
+    if (
+      this.config.dmrDecoderEnabled &&
+      trafficFreqHz !== null &&
+      Math.abs(trafficFreqHz - this.config.centerFreqHz) <= this.config.sampleRateHz * 0.46
+    ) {
+      if (this.decoderShiftedIq.length < numComplex * 2) {
+        this.decoderShiftedIq = new Float32Array(numComplex * 2);
+      }
+      if (this.decoderBasebandIq.length < numComplex * 2) {
+        this.decoderBasebandIq = new Float32Array(numComplex * 2);
+      }
+      this.dmrTrafficNco.mix(f32, numComplex, this.decoderShiftedIq);
+      const tCount = this.dmrTrafficDecimator.process(
+        this.decoderShiftedIq,
+        numComplex,
+        this.decoderBasebandIq,
+      );
+      if (tCount > 0) {
+        const rx = this.dmrTrafficScanner.processBasebandIq(
+          this.decoderBasebandIq,
+          tCount,
+          trafficFreqHz,
+        );
+        for (const b of rx) dmrTrafficBursts.push(b);
+      }
+    }
+
     // 6. Maintain 160 ms rolling pre-trigger raw IQ buffer when Monitor + VFO decoder are active
     if (this.monitorConfig.enabled && this.hasAnyVfoProtocolDecoderEnabled()) {
       this.preTriggerRing.push(rawU8Iq);
@@ -1521,6 +1581,7 @@ export class DspPipeline {
       lteDetections: vfoAcc.lteDetections,
       ismBursts: vfoAcc.ismBursts,
       dmrBursts: vfoAcc.dmrBursts,
+      dmrTrafficBursts,
       tetraBursts: vfoAcc.tetraBursts,
       mpt1327Frames: vfoAcc.mpt1327Frames,
       pagerEvents: vfoAcc.pagerEvents,

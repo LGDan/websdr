@@ -22,6 +22,9 @@ import type {
   DecodedPacket,
   DmrDecoderConfig,
   DmrLiveState,
+  DmrTier3ActiveTraffic,
+  DmrTier3Grant,
+  DmrTier3LcnPlan,
   DmrVoiceSlotFilter,
   GeoDecoderConfig,
   GeoLiveState,
@@ -343,7 +346,50 @@ const MONITOR_STORAGE_KEY = 'websdr.monitor.v1';
 const RX_LOCATION_STORAGE_KEY = 'websdr.rxLocation.v1';
 const REGION_STORAGE_KEY = 'websdr.region.v1';
 const AUDIO_STORAGE_KEY = 'websdr.audio.v1';
+const VFO_STORAGE_KEY = 'websdr.vfo.v1';
+const DMR_T3_PLANS_STORAGE_KEY = 'websdr.dmrTier3Plans.v1';
 const RADAR_HEIGHT_STORAGE_KEY = 'websdr.radarHeightPx.v1';
+
+const DEFAULT_T3_LCN_PLAN: DmrTier3LcnPlan = { baseMhz: '', refLcn: '0', stepKhz: '12.5' };
+const TIER3_VOICE_GRANT_OPCODES = new Set([0x30, 0x31, 0x32, 0x35]);
+
+function loadSavedTier3Plans(): Record<string, DmrTier3LcnPlan> {
+  try {
+    const raw = localStorage.getItem(DMR_T3_PLANS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<DmrTier3LcnPlan>>;
+    const out: Record<string, DmrTier3LcnPlan> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === 'object') {
+        out[k] = {
+          baseMhz: typeof v.baseMhz === 'string' ? v.baseMhz : '',
+          refLcn: typeof v.refLcn === 'string' ? v.refLcn : '0',
+          stepKhz: typeof v.stepKhz === 'string' ? v.stepKhz : '12.5',
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function resolveTier3GrantFreqHz(
+  lpcn: number,
+  absTxFreqHz: number | null,
+  plan: DmrTier3LcnPlan,
+): number | null {
+  if (absTxFreqHz !== null) return absTxFreqHz;
+  if (lpcn >= 4095) return null;
+  const baseMhz = Number.parseFloat(plan.baseMhz);
+  const refLcn = Number.parseInt(plan.refLcn, 10);
+  const stepKhz = Number.parseFloat(plan.stepKhz);
+  if (!Number.isFinite(baseMhz) || baseMhz < 30 || baseMhz > 1700) return null;
+  if (!Number.isFinite(stepKhz) || stepKhz <= 0 || stepKhz > 100) return null;
+  const r = Number.isFinite(refLcn) ? refLcn : 0;
+  const hz = Math.round(baseMhz * 1_000_000 + (lpcn - r) * stepKhz * 1000);
+  return hz >= 24_000_000 && hz <= 1_766_000_000 ? hz : null;
+}
 const MAX_SAVED_BURSTS = 12;
 
 function loadSavedRadarHeight(): number | null {
@@ -381,6 +427,56 @@ function loadSavedAudioPrefs(): { volume: number; muted: boolean } {
     return { volume, muted };
   } catch {
     return { volume: INITIAL_RADIO.volume, muted: INITIAL_RADIO.muted };
+  }
+}
+
+function loadSavedVfoPrefs(): Partial<
+  Pick<RadioConfig, 'centerFreqHz' | 'vfoOffsetHz' | 'mode' | 'bandwidthHz'>
+> {
+  try {
+    const raw = localStorage.getItem(VFO_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as {
+      centerFreqHz?: unknown;
+      vfoOffsetHz?: unknown;
+      mode?: unknown;
+      bandwidthHz?: unknown;
+    };
+    const out: Partial<
+      Pick<RadioConfig, 'centerFreqHz' | 'vfoOffsetHz' | 'mode' | 'bandwidthHz'>
+    > = {};
+    if (
+      typeof parsed.centerFreqHz === 'number' &&
+      Number.isFinite(parsed.centerFreqHz) &&
+      parsed.centerFreqHz >= 500_000 &&
+      parsed.centerFreqHz <= 1_766_000_000
+    ) {
+      out.centerFreqHz = Math.round(parsed.centerFreqHz);
+    }
+    if (
+      typeof parsed.vfoOffsetHz === 'number' &&
+      Number.isFinite(parsed.vfoOffsetHz) &&
+      Math.abs(parsed.vfoOffsetHz) <= 1_600_000
+    ) {
+      out.vfoOffsetHz = Math.round(parsed.vfoOffsetHz);
+    }
+    if (
+      typeof parsed.mode === 'string' &&
+      defaultDemodulatorRegistry.listModes().some((m) => m.id === parsed.mode)
+    ) {
+      out.mode = parsed.mode as RadioConfig['mode'];
+    }
+    if (
+      typeof parsed.bandwidthHz === 'number' &&
+      Number.isFinite(parsed.bandwidthHz) &&
+      parsed.bandwidthHz >= 500 &&
+      parsed.bandwidthHz <= 250_000
+    ) {
+      out.bandwidthHz = Math.round(parsed.bandwidthHz);
+    }
+    return out;
+  } catch {
+    return {};
   }
 }
 
@@ -455,6 +551,7 @@ export const App: React.FC = () => {
   const [geoError, setGeoError] = useState<string | null>(null);
   const [radio, setRadio] = useState<RadioConfig>(() => ({
     ...INITIAL_RADIO,
+    ...loadSavedVfoPrefs(),
     ...loadSavedAudioPrefs(),
   }));
   const [display, setDisplay] = useState<DisplayConfig>(INITIAL_DISPLAY);
@@ -819,6 +916,15 @@ export const App: React.FC = () => {
   const [dmrState, setDmrState] = useState<DmrLiveState | null>(null);
   const [dmrBook, setDmrBook] = useState<DmrBookLabels>(() => loadDmrBookFromStorage());
   const [dmrRecording, setDmrRecording] = useState(false);
+  const [dmrTier3TrunkTrack, setDmrTier3TrunkTrack] = useState(false);
+  const dmrTier3TrunkTrackRef = useRef(dmrTier3TrunkTrack);
+  dmrTier3TrunkTrackRef.current = dmrTier3TrunkTrack;
+  const [dmrTier3Plans, setDmrTier3Plans] = useState<Record<string, DmrTier3LcnPlan>>(() =>
+    loadSavedTier3Plans(),
+  );
+  const [dmrTier3Traffic, setDmrTier3Traffic] = useState<DmrTier3ActiveTraffic | null>(null);
+  const dmrTier3TrafficRef = useRef<DmrTier3ActiveTraffic | null>(dmrTier3Traffic);
+  dmrTier3TrafficRef.current = dmrTier3Traffic;
   const [dmrClips, setDmrClips] = useState<DmrVoiceClip[]>([]);
   const [tetraConfig, setTetraConfig] = useState<TetraDecoderConfig>({ enabled: false });
   const [tetraState, setTetraState] = useState<TetraLiveState | null>(null);
@@ -1045,6 +1151,31 @@ export const App: React.FC = () => {
       // Ignore storage quota errors
     }
   }, [radio.volume, radio.muted]);
+
+  // Persist VFO position (center frequency, VFO offset, mode, bandwidth) with light debounce
+  useEffect(() => {
+    const saveVfo = () => {
+      try {
+        localStorage.setItem(
+          VFO_STORAGE_KEY,
+          JSON.stringify({
+            centerFreqHz: radioRef.current.centerFreqHz,
+            vfoOffsetHz: radioRef.current.vfoOffsetHz,
+            mode: radioRef.current.mode,
+            bandwidthHz: radioRef.current.bandwidthHz,
+          }),
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    };
+    const timer = window.setTimeout(saveVfo, 200);
+    window.addEventListener('pagehide', saveVfo);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', saveVfo);
+    };
+  }, [radio.centerFreqHz, radio.vfoOffsetHz, radio.mode, radio.bandwidthHz]);
 
   // Persist favourites presets
   useEffect(() => {
@@ -1294,12 +1425,28 @@ export const App: React.FC = () => {
             finalizeDmrRecSlot(slot);
           }
         }
+        if (msg.fromTrafficTap && dmrTier3TrafficRef.current) {
+          dmrTier3TrafficRef.current.lastActivityMs = Date.now();
+        }
         if (msg.playLive) {
           audio.pushStereoSamples(msg.samples, msg.samples);
         }
       } else if (msg.type === 'dmrCallEnded') {
         if (dmrRecordingRef.current) {
           finalizeDmrRecSlot(msg.timeslot);
+        }
+        if (msg.fromTrafficTap && dmrTier3TrafficRef.current) {
+          dmrTier3TrafficRef.current = null;
+          setDmrTier3Traffic(null);
+          worker.postMessage({
+            type: 'config',
+            partial: { dmrTrafficFreqHz: null },
+          } satisfies DspWorkerInbound);
+          decoderWorker.postMessage({
+            type: 'setDmrTrafficTap',
+            freqHz: null,
+            slot: null,
+          } satisfies DecoderWorkerInbound);
         }
       } else if (msg.type === 'dabEnsemble') {
         setDabEnsemble(msg.ensemble);
@@ -1473,6 +1620,14 @@ export const App: React.FC = () => {
       } else if (msg.type === 'dmrBursts' && msg.bursts.length > 0) {
         decoderWorker.postMessage({
           type: 'dmrBursts',
+          bursts: msg.bursts,
+        } satisfies DecoderWorkerInbound);
+      } else if (msg.type === 'dmrTrafficBursts' && msg.bursts.length > 0) {
+        if (dmrTier3TrafficRef.current) {
+          dmrTier3TrafficRef.current.lastActivityMs = Date.now();
+        }
+        decoderWorker.postMessage({
+          type: 'dmrTrafficBursts',
           bursts: msg.bursts,
         } satisfies DecoderWorkerInbound);
       } else if (msg.type === 'tetraBursts' && msg.bursts.length > 0) {
@@ -3402,11 +3557,17 @@ export const App: React.FC = () => {
             finalizeDmrRecSlot(1);
             finalizeDmrRecSlot(2);
           }
+          setDmrTier3Traffic(null);
+          dmrTier3TrafficRef.current = null;
+          postToDecoder({ type: 'setDmrTrafficTap', freqHz: null, slot: null });
           postToDecoder({ type: 'setDmrVoice', voiceSlot: 'off', recordEnabled: false });
         }
         postToWorker({
           type: 'config',
-          partial: { dmrDecoderEnabled: next.enabled },
+          partial: {
+            dmrDecoderEnabled: next.enabled,
+            ...(!next.enabled ? { dmrTrafficFreqHz: null } : {}),
+          },
         });
         if (next.enabled) setConsoleOpen(true);
         return next;
@@ -3460,6 +3621,160 @@ export const App: React.FC = () => {
     },
     [postToDecoder, postToWorker],
   );
+
+  const activeTier3SiteKey = dmrState?.tier3?.siteLabel ?? 'default';
+  const activeTier3Plan: DmrTier3LcnPlan =
+    dmrTier3Plans[activeTier3SiteKey] ?? dmrTier3Plans.default ?? DEFAULT_T3_LCN_PLAN;
+
+  const handleUpdateDmrTier3Plan = useCallback(
+    (partial: Partial<DmrTier3LcnPlan>) => {
+      setDmrTier3Plans((prev) => {
+        const cur = prev[activeTier3SiteKey] ?? prev.default ?? DEFAULT_T3_LCN_PLAN;
+        const nextPlan: DmrTier3LcnPlan = { ...cur, ...partial };
+        const nextMap = { ...prev, [activeTier3SiteKey]: nextPlan, default: nextPlan };
+        try {
+          localStorage.setItem(DMR_T3_PLANS_STORAGE_KEY, JSON.stringify(nextMap));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return nextMap;
+      });
+    },
+    [activeTier3SiteKey],
+  );
+
+  const releaseDmrTrafficTap = useCallback(() => {
+    if (!dmrTier3TrafficRef.current) return;
+    dmrTier3TrafficRef.current = null;
+    setDmrTier3Traffic(null);
+    postToWorker({ type: 'config', partial: { dmrTrafficFreqHz: null } });
+    postToDecoder({ type: 'setDmrTrafficTap', freqHz: null, slot: null });
+  }, [postToDecoder, postToWorker]);
+
+  const engageDmrTrafficTap = useCallback(
+    (grant: DmrTier3Grant, freqHz: number) => {
+      const now = Date.now();
+      const next: DmrTier3ActiveTraffic = {
+        grantId: grant.id,
+        freqHz,
+        lpcn: grant.lpcn,
+        timeslot: grant.timeslot,
+        srcId: grant.srcId,
+        dstId: grant.dstId,
+        dstIsGroup: grant.dstIsGroup,
+        callType: grant.callType,
+        startedAtMs: now,
+        lastActivityMs: now,
+      };
+      dmrTier3TrafficRef.current = next;
+      setDmrTier3Traffic(next);
+      postToWorker({ type: 'config', partial: { dmrTrafficFreqHz: freqHz } });
+      postToDecoder({
+        type: 'setDmrTrafficTap',
+        freqHz,
+        slot: grant.timeslot,
+        srcId: grant.srcId,
+        dstId: grant.dstId,
+        dstIsGroup: grant.dstIsGroup,
+      });
+    },
+    [postToDecoder, postToWorker],
+  );
+
+  const handleToggleDmrTier3TrunkTrack = useCallback(
+    async (enabled: boolean) => {
+      setDmrTier3TrunkTrack(enabled);
+      if (enabled) {
+        if (dmrConfigRef.current.voiceSlot === 'off') {
+          await handleChangeDmrVoiceSlot('any');
+        }
+      } else {
+        releaseDmrTrafficTap();
+      }
+    },
+    [handleChangeDmrVoiceSlot, releaseDmrTrafficTap],
+  );
+
+  const handleFollowDmrTier3Grant = useCallback(
+    async (grant: DmrTier3Grant, freqHz: number) => {
+      const inSpan = Math.abs(freqHz - radioRef.current.centerFreqHz) <= radioRef.current.sampleRateHz * 0.46;
+      if (inSpan) {
+        if (dmrConfigRef.current.voiceSlot === 'off') {
+          await handleChangeDmrVoiceSlot('any');
+        }
+        engageDmrTrafficTap(grant, freqHz);
+      } else {
+        // Out of current SDR span -> retune Main VFO directly to the traffic channel
+        await handleChangeDmrVoiceSlot(grant.timeslot === 1 ? 'ts1' : 'ts2');
+        void handleSetTunedFrequency(freqHz);
+      }
+    },
+    [engageDmrTrafficTap, handleChangeDmrVoiceSlot],
+  );
+
+  // Automatic Simultaneous Dual-Tap DMR Tier III Trunk-Tracker (follows voice grants in SDR span while keeping CC locked)
+  useEffect(() => {
+    const t3 = dmrState?.tier3;
+    if (!dmrTier3TrunkTrack || !dmrConfig.enabled || !t3?.detected) {
+      return;
+    }
+
+    const halfSpan = radio.sampleRateHz * 0.46;
+    const ccFreqHz = t3.ccFreqHz || radio.centerFreqHz + radio.vfoOffsetHz;
+    const now = Date.now();
+    const cur = dmrTier3TrafficRef.current;
+
+    if (cur) {
+      const outOfSpan = Math.abs(cur.freqHz - radio.centerFreqHz) > halfSpan;
+      const curGrant = t3.activeGrants.find((g) => g.id === cur.grantId);
+      if (outOfSpan) {
+        releaseDmrTrafficTap();
+      } else if (!curGrant?.cleared) {
+        // Still locked on an active voice grant
+        return;
+      }
+    }
+
+    // Pick newest active in-span voice grant distinct from the Control Channel
+    for (const g of t3.activeGrants) {
+      if (g.cleared) continue;
+      if (!TIER3_VOICE_GRANT_OPCODES.has(g.opcode)) continue;
+      if (now - g.timestampMs > 4_000) continue;
+      const freqHz = resolveTier3GrantFreqHz(g.lpcn, g.txFreqHz, activeTier3Plan);
+      if (freqHz === null) continue;
+      if (Math.abs(freqHz - ccFreqHz) <= 5_000) continue;
+      if (Math.abs(freqHz - radio.centerFreqHz) > halfSpan) continue;
+      engageDmrTrafficTap(g, freqHz);
+      return;
+    }
+
+    // If previous grant was cleared and no replacement grant is active, release tap
+    if (cur) {
+      releaseDmrTrafficTap();
+    }
+  }, [
+    dmrState,
+    dmrTier3TrunkTrack,
+    dmrConfig.enabled,
+    activeTier3Plan,
+    radio.centerFreqHz,
+    radio.vfoOffsetHz,
+    radio.sampleRateHz,
+    engageDmrTrafficTap,
+    releaseDmrTrafficTap,
+  ]);
+
+  // Hang-timeout release (3.0s of traffic channel silence frees the dual-tap for the next grant)
+  useEffect(() => {
+    if (!dmrTier3Traffic) return;
+    const timer = window.setInterval(() => {
+      const cur = dmrTier3TrafficRef.current;
+      if (cur && Date.now() - cur.lastActivityMs >= 3_000) {
+        releaseDmrTrafficTap();
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [dmrTier3Traffic, releaseDmrTrafficTap]);
 
   const handleToggleDmrRecording = useCallback(() => {
     const nextRec = !dmrRecordingRef.current;
@@ -3515,8 +3830,9 @@ export const App: React.FC = () => {
 
   const handleClearDmr = useCallback(() => {
     setDmrState(null);
+    releaseDmrTrafficTap();
     postToDecoder({ type: 'clearDmr' });
-  }, [postToDecoder]);
+  }, [postToDecoder, releaseDmrTrafficTap]);
 
   const handleUpdateTetraConfig = useCallback(
     (partial: Partial<TetraDecoderConfig>) => {
@@ -5367,6 +5683,9 @@ export const App: React.FC = () => {
                 dmrBook={dmrBook}
                 dmrRecording={dmrRecording}
                 dmrClips={dmrClips}
+                dmrTier3TrunkTrack={dmrTier3TrunkTrack}
+                dmrTier3Plan={activeTier3Plan}
+                dmrTier3Traffic={dmrTier3Traffic}
                 tetraConfig={tetraConfig}
                 tetraState={tetraState}
                 mpt1327Config={mpt1327Config}
@@ -5451,6 +5770,10 @@ export const App: React.FC = () => {
                 onSetDmrBookLabel={handleSetDmrBookLabel}
                 onClearDmr={handleClearDmr}
                 onTuneDmrBand={(f) => void handleTuneDmrBand(f)}
+                onToggleDmrTier3TrunkTrack={(en) => void handleToggleDmrTier3TrunkTrack(en)}
+                onUpdateDmrTier3Plan={handleUpdateDmrTier3Plan}
+                onFollowDmrTier3Grant={(g, f) => void handleFollowDmrTier3Grant(g, f)}
+                onReleaseDmrTier3Traffic={releaseDmrTrafficTap}
                 onTuneDabChannel={(blk, f) => void handleTuneDabChannel(blk, f)}
                 onSelectDabService={(svc) => void handleSelectDabService(svc)}
                 onTuneAcarsPreset={(r) => void handleTuneAcarsPreset(r)}

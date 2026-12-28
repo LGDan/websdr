@@ -99,6 +99,14 @@ const dabFicDecoder = new DabFicDecoder();
 const dabEnsembleParser = new DabEnsembleParser();
 const dabAudioSession = new DabAudioSession();
 const dmrTracker = new DmrSessionTracker();
+const dmrTrafficTracker = new DmrSessionTracker();
+let dmrTrafficMeta: {
+  freqHz: number;
+  slot: 1 | 2;
+  srcId: number | null;
+  dstId: number | null;
+  dstIsGroup: boolean;
+} | null = null;
 const tetraTracker = new TetraSessionTracker();
 const mpt1327Tracker = new Mpt1327SessionTracker();
 const vdl2Tracker = new Vdl2SessionTracker();
@@ -912,7 +920,81 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
     if (packets.length > 0) {
       postOut({ type: 'packets', packets });
     }
-    postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
+    const ccState = dmrTracker.getLiveState();
+    if (dmrTrafficMeta && dmrTrafficTracker.getLiveState().voiceAudioActive) {
+      ccState.voiceAudioActive = true;
+    }
+    postOut({ type: 'dmrState', state: ccState });
+    return;
+  }
+
+  if (msg.type === 'dmrTrafficBursts') {
+    const packets: DecodedPacket[] = [];
+    const wantAudio = dmrVoiceSlot !== 'off' || dmrRecordEnabled;
+    const playLive = dmrVoiceSlot !== 'off';
+    const slotFilter: DmrVoiceSlotFilter = !wantAudio
+      ? 'off'
+      : dmrTrafficMeta
+        ? dmrTrafficMeta.slot === 1
+          ? 'ts1'
+          : 'ts2'
+        : 'any';
+
+    for (const b of msg.bursts) {
+      const { packet, audioPcm, timeslot, callEnded, audioMeta } =
+        dmrTrafficTracker.processBurstWithVoice(b, slotFilter, dmrAudioRateHz);
+      if (packet) packets.push(packet);
+      if (audioPcm && audioPcm.length > 0 && audioMeta) {
+        postOut(
+          {
+            type: 'dmrAudio',
+            samples: audioPcm,
+            sampleRateHz: dmrAudioRateHz,
+            timeslot: audioMeta.timeslot,
+            colorCode: audioMeta.colorCode,
+            freqHz: dmrTrafficMeta?.freqHz ?? audioMeta.freqHz,
+            srcId: audioMeta.srcId ?? dmrTrafficMeta?.srcId ?? null,
+            dstId: audioMeta.dstId ?? dmrTrafficMeta?.dstId ?? null,
+            dstIsGroup:
+              audioMeta.dstId !== null ? audioMeta.dstIsGroup : dmrTrafficMeta?.dstIsGroup ?? false,
+            talkerAlias: audioMeta.talkerAlias,
+            playLive,
+            fromTrafficTap: true,
+          },
+          [audioPcm.buffer],
+        );
+      }
+      if (callEnded && (!dmrTrafficMeta || timeslot === dmrTrafficMeta.slot)) {
+        postOut({ type: 'dmrCallEnded', timeslot, fromTrafficTap: true });
+      }
+    }
+    if (packets.length > 0) {
+      postOut({ type: 'packets', packets });
+    }
+    const ccState = dmrTracker.getLiveState();
+    if (dmrTrafficTracker.getLiveState().voiceAudioActive) {
+      ccState.voiceAudioActive = true;
+    }
+    postOut({ type: 'dmrState', state: ccState });
+    return;
+  }
+
+  if (msg.type === 'setDmrTrafficTap') {
+    if (msg.freqHz === null || msg.slot === null) {
+      dmrTrafficMeta = null;
+      dmrTrafficTracker.reset();
+    } else {
+      if (!dmrTrafficMeta || Math.abs(dmrTrafficMeta.freqHz - msg.freqHz) > 2_000) {
+        dmrTrafficTracker.reset();
+      }
+      dmrTrafficMeta = {
+        freqHz: msg.freqHz,
+        slot: msg.slot,
+        srcId: msg.srcId ?? null,
+        dstId: msg.dstId ?? null,
+        dstIsGroup: msg.dstIsGroup ?? false,
+      };
+    }
     return;
   }
 
@@ -930,6 +1012,8 @@ workerSelf.onmessage = async (event: MessageEvent<DecoderWorkerInbound>) => {
 
   if (msg.type === 'clearDmr') {
     dmrTracker.reset();
+    dmrTrafficTracker.reset();
+    dmrTrafficMeta = null;
     postOut({ type: 'dmrState', state: dmrTracker.getLiveState() });
     return;
   }
