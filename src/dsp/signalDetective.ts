@@ -39,6 +39,14 @@ export interface SignalDiagnosticItem {
   status: 'hit' | 'warn' | 'neutral' | 'miss';
 }
 
+export interface VideoEmiMatch {
+  standard: string;
+  hSyncHz: number;
+  vSyncHz: number;
+  sidebandSnrDb: number;
+  hasVsyncComb: boolean;
+}
+
 export interface SignalDetectiveReport {
   timestampMs: number;
   durationSec: number;
@@ -70,6 +78,11 @@ export interface SignalDetectiveReport {
   fm1fSlopeDb: number;
   /** SNR (dB) of 19.000 kHz FM stereo pilot tone in discriminator output, if detected. */
   pilot19kHzSnrDb: number | null;
+  /** Detected standard EIA CTCSS sub-audible tone in FM discriminator (67.0–254.1 Hz), if present. */
+  ctcssToneHz: number | null;
+  ctcssSnrDb: number | null;
+  /** Detected HDMI/DisplayPort/VGA video EMI H-sync + V-sync sideband signature, if present. */
+  videoEmiMatch: VideoEmiMatch | null;
   /** Detected high-frequency switching ripple tone in 10–55 kHz discriminator output (Hz), if any. */
   switchingRippleHz: number | null;
   /** Higher-order carrier recovery SNR (dB) from x² FFT (BPSK/OQPSK). */
@@ -123,6 +136,31 @@ const COMMON_CLOCKS: readonly KnownClock[] = [
   { mhz: 26.0, name: '26 MHz Cellular / Wi-Fi XTAL', maxHarmonic: 40 },
   { mhz: 32.0, name: '32 MHz MCU / RF Crystal', maxHarmonic: 32 },
   { mhz: 16.0, name: '16 MHz Digital / MCU Clock', maxHarmonic: 48 },
+];
+
+/** Standard EIA/TIA-603 CTCSS sub-audible squelch tones (Hz). */
+const CTCSS_TONES_HZ: readonly number[] = [
+  67.0, 69.3, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5, 94.8, 97.4,
+  100.0, 103.5, 107.2, 110.9, 114.8, 118.8, 123.0, 127.3, 131.8, 136.5,
+  141.3, 146.2, 151.4, 156.7, 162.2, 167.9, 173.8, 179.9, 186.2, 192.8,
+  203.5, 206.5, 210.7, 218.1, 225.7, 229.1, 233.6, 241.8, 250.3, 254.1,
+];
+
+/** Common display horizontal/vertical sync timing standards for HDMI/DP/VGA EMI detection. */
+const VIDEO_EMI_STANDARDS: ReadonlyArray<{
+  standard: string;
+  hSyncHz: number;
+  vSyncHz: number;
+}> = [
+  { standard: '1080p60 (HDMI/DP)', hSyncHz: 67_500, vSyncHz: 60 },
+  { standard: '1080p59.94 (HDMI)', hSyncHz: 67_433, vSyncHz: 59.94 },
+  { standard: '1080p50 (HDMI)', hSyncHz: 56_250, vSyncHz: 50 },
+  { standard: '720p60 (HDMI/DP)', hSyncHz: 45_000, vSyncHz: 60 },
+  { standard: '1440p60 CVT-RB', hSyncHz: 88_819, vSyncHz: 60 },
+  { standard: '1080p75 / 1200p60', hSyncHz: 74_556, vSyncHz: 60 },
+  { standard: '480p60 / VGA 640×480', hSyncHz: 31_469, vSyncHz: 60 },
+  { standard: 'PAL 576i / 50 Hz', hSyncHz: 15_625, vSyncHz: 50 },
+  { standard: 'NTSC 480i / 60 Hz', hSyncHz: 15_734, vSyncHz: 59.94 },
 ];
 
 function fftRadix2(re: Float64Array, im: Float64Array): void {
@@ -406,9 +444,15 @@ export function analyzeIqSignal(options: {
         gap = 0;
       } else if (++gap > maxGap) break;
     }
+    let activeBins = 0;
+    for (let k = lo; k <= hi; k++) {
+      if (bwCurve[k] >= bwFloorDb + 4.5) activeBins++;
+    }
+    const spanBins = Math.max(1, hi - lo + 1);
     return {
-      bwHz: Math.round((hi - lo + 1) * binHz),
+      bwHz: Math.round(spanBins * binHz),
       centerOffHz: Math.round(((lo + hi) * 0.5 - (N >>> 1)) * binHz),
+      fillRatio: activeBins / spanBins,
     };
   };
   const bw6 = measureBw(6);
@@ -417,8 +461,15 @@ export function analyzeIqSignal(options: {
   const bw20 = {
     bwHz: Math.max(bw10.bwHz, bw20Raw.bwHz),
     centerOffHz: bw20Raw.centerOffHz,
+    fillRatio: bw20Raw.fillRatio,
   };
   const skirtRatio = Number((bw20.bwHz / Math.max(1, bw6.bwHz)).toFixed(2));
+  // Detect sparse unmodulated multi-tone CW spurs (1-4 narrow lines with mostly empty noise floor between them)
+  const isSparseCwCluster =
+    !useSmoothedBw &&
+    bw6.bwHz <= 14_000 &&
+    bw10.fillRatio < 0.22 &&
+    peakDb - smoothPeakDb >= 8.0;
 
   // Build 64-bin zoomed spectrum thumbnail (±32 kHz around bw10.centerOffHz)
   const spectrumProfile: number[] = [];
@@ -715,9 +766,14 @@ export function analyzeIqSignal(options: {
     dominantSymbolRateHz = fmCyclo.hz;
   }
 
-  // 4b. Welch-averaged FM Discriminator PSD: 1/f slope (SMPS detector), 19 kHz FM stereo pilot, & switching ripple
+  // 4b. Welch-averaged FM Discriminator PSD: 1/f slope (SMPS detector), 19 kHz FM stereo pilot,
+  // CTCSS sub-audible tones (67–254 Hz), V-sync 50/60 Hz harmonic comb, & switching ripple
   let fm1fSlopeDb = 0;
   let pilot19kHzSnrDb: number | null = null;
+  let ctcssToneHz: number | null = null;
+  let ctcssSnrDb: number | null = null;
+  let hasVsync50Comb = false;
+  let hasVsync60Comb = false;
   let switchingRippleHz: number | null = null;
   {
     // Compute full discriminator over up to 262k samples of ch.iq and Welch-average 4096-pt slices
@@ -734,6 +790,97 @@ export function analyzeIqSignal(options: {
       fullMean += v;
     }
     fullMean /= Math.max(1, maxDiscN);
+
+    // Goertzel scan across all 42 standard EIA CTCSS tones (only when narrowband & continuous)
+    if (peakSnrDb >= 8 && bw10.bwHz <= 18_000 && maxDiscN >= 4096) {
+      // Decimate fullFm down to ~2 kHz for ultra-fast Goertzel tone detection
+      const gDec = Math.max(1, Math.floor(chFs / 2_000));
+      const gFs = chFs / gDec;
+      const gLen = Math.min(8_000, Math.floor(maxDiscN / gDec));
+      const gBuf = new Float32Array(gLen);
+      for (let i = 0; i < gLen; i++) {
+        let s = 0;
+        const base = i * gDec;
+        for (let j = 0; j < gDec; j++) s += fullFm[base + j] - fullMean;
+        gBuf[i] = s / gDec;
+      }
+      const goertzelPwr = (targetHz: number): number => {
+        const w = (2 * Math.PI * targetHz) / gFs;
+        const coeff = 2 * Math.cos(w);
+        let s1 = 0;
+        let s2 = 0;
+        for (let i = 0; i < gLen; i++) {
+          const s0 = gBuf[i] + coeff * s1 - s2;
+          s2 = s1;
+          s1 = s0;
+        }
+        return s1 * s1 + s2 * s2 - coeff * s1 * s2;
+      };
+      const tonePowers = CTCSS_TONES_HZ.map((hz) => ({ hz, p: goertzelPwr(hz) }));
+      const sortedTp = [...tonePowers].sort((a, b) => a.p - b.p);
+      const medP = sortedTp[Math.floor(sortedTp.length * 0.5)].p || 1e-18;
+      const bestTp = sortedTp[sortedTp.length - 1];
+      const snr = 10 * Math.log10(bestTp.p / medP);
+      // Confirm it is not a 50/60 Hz mains/video harmonic comb (check 120/180/300 Hz)
+      const p120 = goertzelPwr(120);
+      const p180 = goertzelPwr(180);
+      const p300 = goertzelPwr(300);
+      const p100 = goertzelPwr(100);
+      const p150 = goertzelPwr(150);
+      if (10 * Math.log10(p120 / medP) >= 10 && 10 * Math.log10(p180 / medP) >= 10 && 10 * Math.log10(p300 / medP) >= 8) {
+        hasVsync60Comb = true;
+      }
+      if (10 * Math.log10(p100 / medP) >= 10 && 10 * Math.log10(p150 / medP) >= 10) {
+        hasVsync50Comb = true;
+      }
+      if (snr >= 12.5 && !hasVsync60Comb && !hasVsync50Comb) {
+        // Also check fine peak amplitude isn't tiny noise (< 25 Hz deviation)
+        const estDevHz = (2 * Math.sqrt(Math.max(0, bestTp.p))) / gLen;
+        if (estDevHz >= 30 && estDevHz <= 900) {
+          ctcssToneHz = bestTp.hz;
+          ctcssSnrDb = Number(snr.toFixed(1));
+        }
+      }
+    } else if (maxDiscN >= 4096) {
+      // Wideband check for 60 Hz / 50 Hz V-sync comb in FM discriminator
+      const gDec = Math.max(1, Math.floor(chFs / 2_000));
+      const gFs = chFs / gDec;
+      const gLen = Math.min(8_000, Math.floor(maxDiscN / gDec));
+      const gBuf = new Float32Array(gLen);
+      for (let i = 0; i < gLen; i++) {
+        let s = 0;
+        const base = i * gDec;
+        for (let j = 0; j < gDec; j++) s += fullFm[base + j] - fullMean;
+        gBuf[i] = s / gDec;
+      }
+      const goertzelPwr = (targetHz: number): number => {
+        const w = (2 * Math.PI * targetHz) / gFs;
+        const coeff = 2 * Math.cos(w);
+        let s1 = 0;
+        let s2 = 0;
+        for (let i = 0; i < gLen; i++) {
+          const s0 = gBuf[i] + coeff * s1 - s2;
+          s2 = s1;
+          s1 = s0;
+        }
+        return s1 * s1 + s2 * s2 - coeff * s1 * s2;
+      };
+      const refVals = [73, 87, 137, 163, 213, 267, 333].map((f) => goertzelPwr(f)).sort((a, b) => a - b);
+      const refMed = refVals[3] || 1e-18;
+      if (
+        10 * Math.log10(goertzelPwr(120) / refMed) >= 9 &&
+        10 * Math.log10(goertzelPwr(180) / refMed) >= 9 &&
+        10 * Math.log10(goertzelPwr(300) / refMed) >= 7
+      ) {
+        hasVsync60Comb = true;
+      }
+      if (
+        10 * Math.log10(goertzelPwr(100) / refMed) >= 9 &&
+        10 * Math.log10(goertzelPwr(150) / refMed) >= 9
+      ) {
+        hasVsync50Comb = true;
+      }
+    }
 
     const W = Math.min(4096, 1 << Math.floor(Math.log2(Math.max(512, maxDiscN))));
     const wRe = new Float64Array(W);
@@ -816,9 +963,11 @@ export function analyzeIqSignal(options: {
   }
 
   // 4c. Higher-order carrier recovery: x² (BPSK/OQPSK) and x⁴ (QPSK)
+  // True BPSK/QPSK is suppressed-carrier: skip if raw x already consists of unmodulated CW spur(s),
+  // because squaring a pure CW tone e^{j2πft} trivially creates a false spike at 2f.
   let bpskCarrierSnrDb: number | null = null;
   let qpskCarrierSnrDb: number | null = null;
-  if (carrierCoherence < 0.72 && bw6.bwHz >= 400) {
+  if (carrierCoherence < 0.72 && bw6.bwHz >= 400 && !isSparseCwCluster && bw10.fillRatio >= 0.25) {
     const checkPowerCarrier = (power: 2 | 4): number | null => {
       const pRe = new Float64Array(M);
       const pIm = new Float64Array(M);
@@ -852,8 +1001,37 @@ export function analyzeIqSignal(options: {
       const snr = 10 * Math.log10(bestP / med);
       return snr >= 13.5 ? Number(snr.toFixed(1)) : null;
     };
-    bpskCarrierSnrDb = checkPowerCarrier(2);
-    qpskCarrierSnrDb = checkPowerCarrier(4);
+    // Also verify the carrier is actually suppressed in linear x (x¹ peak must not dominate by >= 14 dB over median)
+    const x1Re = new Float64Array(M);
+    const x1Im = new Float64Array(M);
+    for (let k = 0; k < M; k++) {
+      const idx = (bestChStart + k) * 2;
+      const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * k) / (M - 1));
+      x1Re[k] = ch.iq[idx] * w;
+      x1Im[k] = ch.iq[idx + 1] * w;
+    }
+    fftRadix2(x1Re, x1Im);
+    let x1Peak = 0;
+    const x1Vals: number[] = [];
+    const x1Half = Math.round(M * 0.35);
+    for (let d = -x1Half; d <= x1Half; d++) {
+      const k = (d + M) & (M - 1);
+      const p = x1Re[k] * x1Re[k] + x1Im[k] * x1Im[k];
+      x1Vals.push(p);
+      if (p > x1Peak) x1Peak = p;
+    }
+    x1Vals.sort((a, b) => a - b);
+    const x1Med = x1Vals[Math.floor(x1Vals.length * 0.5)] || 1e-18;
+    const x1ToneSnrDb = 10 * Math.log10(x1Peak / x1Med);
+    const x2Snr = checkPowerCarrier(2);
+    const x4Snr = checkPowerCarrier(4);
+    // Genuine suppressed-carrier BPSK/QPSK has x² or x⁴ peak strictly stronger than any residual CW line in x¹
+    if (x2Snr !== null && x2Snr > x1ToneSnrDb - 1.5) {
+      bpskCarrierSnrDb = x2Snr;
+    }
+    if (x4Snr !== null && x4Snr > x1ToneSnrDb - 1.5) {
+      qpskCarrierSnrDb = x4Snr;
+    }
   }
 
   // 4d. Complex autocorrelation for OFDM cyclic prefix / repeating frame sync (0.15 ms .. 4.0 ms)
@@ -896,14 +1074,15 @@ export function analyzeIqSignal(options: {
     }
   }
 
-  // 4e. High-resolution (16384-pt) embedded narrow CW / crystal spur hunter inside ±90 kHz
+  // 4e. High-resolution (16384-pt) embedded narrow CW / crystal spur hunter & Video EMI H-sync detector
   const embeddedCwFreqsHz: number[] = [];
+  let videoEmiMatch: VideoEmiMatch | null = null;
   if (nComplex >= 16384) {
     const H = 16384;
     const hPsd = new Float64Array(H);
     const hRe = new Float64Array(H);
     const hIm = new Float64Array(H);
-    const hSlices = Math.max(1, Math.min(12, Math.floor(nComplex / H)));
+    const hSlices = Math.max(1, Math.min(32, Math.floor(nComplex / (H >>> 1))));
     for (let s = 0; s < hSlices; s++) {
       const start =
         hSlices === 1 ? 0 : Math.floor((s * (nComplex - H)) / Math.max(1, hSlices - 1));
@@ -923,8 +1102,8 @@ export function analyzeIqSignal(options: {
       hDb[k] = 10 * Math.log10(hPsd[k] / hSlices + 1e-12);
     }
     const hBinHz = fsHz / H;
-    const hSpan = Math.min((H >>> 1) - 100, Math.round(Math.min(90_000, fsHz * 0.36) / hBinHz));
-    const found: { fHz: number; prom: number }[] = [];
+    const hSpan = Math.min((H >>> 1) - 100, Math.round(Math.min(95_000, fsHz * 0.38) / hBinHz));
+    const found: { fHz: number; prom: number; bin: number; db: number }[] = [];
     for (let k = (H >>> 1) - hSpan; k <= (H >>> 1) + hSpan; k++) {
       const ref = (hDb[k - 48] + hDb[k + 48] + hDb[k - 24] + hDb[k + 24]) * 0.25;
       const prom = hDb[k] - ref;
@@ -935,13 +1114,66 @@ export function analyzeIqSignal(options: {
           const fHz = Math.round(tunedFreqHz + (k - (H >>> 1)) * hBinHz);
           // Merge peaks within 250 Hz
           if (!found.some((x) => Math.abs(x.fHz - fHz) < 250)) {
-            found.push({ fHz, prom });
+            found.push({ fHz, prom, bin: k, db: hDb[k] });
           }
         }
       }
     }
     found.sort((a, b) => b.prom - a.prom);
     for (const f of found.slice(0, 6)) embeddedCwFreqsHz.push(f.fHz);
+
+    // Check symmetric Display/HDMI H-sync sidebands around the strongest CW carrier line!
+    if (found.length > 0 && found[0].prom >= 18) {
+      const carBin = found[0].bin;
+      const checkSb = (deltaHz: number): number => {
+        const targetK = Math.round(carBin + deltaHz / hBinHz);
+        if (targetK < 64 || targetK >= H - 64) return -99;
+        let pk = -999;
+        const tol = Math.max(2, Math.round(120 / hBinHz));
+        for (let d = -tol; d <= tol; d++) {
+          if (hDb[targetK + d] > pk) pk = hDb[targetK + d];
+        }
+        const refBins: number[] = [];
+        for (let d = 14; d <= 42; d += 4) {
+          refBins.push(hDb[targetK - d], hDb[targetK + d]);
+        }
+        refBins.sort((a, b) => a - b);
+        const localRef = refBins[refBins.length >>> 1];
+        return pk - localRef;
+      };
+
+      // Also check RF V-sync sidebands directly at ±60/±120 Hz and ±50/±100 Hz around carrier
+      const rfVsync60 =
+        checkSb(60) >= 6 && checkSb(-60) >= 6 && (checkSb(120) >= 5 || checkSb(-120) >= 5);
+      const rfVsync50 =
+        checkSb(50) >= 6 && checkSb(-50) >= 6 && (checkSb(100) >= 5 || checkSb(-100) >= 5);
+
+      let bestVidScore = 0;
+      for (const std of VIDEO_EMI_STANDARDS) {
+        const loSnr = checkSb(-std.hSyncHz);
+        const hiSnr = checkSb(+std.hSyncHz);
+        const minSb = Math.min(loSnr, hiSnr);
+        const avgSb = (loSnr + hiSnr) * 0.5;
+        const vComb =
+          std.vSyncHz >= 55 ? hasVsync60Comb || rfVsync60 : hasVsync50Comb || rfVsync50;
+        if (
+          (minSb >= 5.5 && avgSb >= 7.0) ||
+          (Math.max(loSnr, hiSnr) >= 7.5 && minSb >= 4.0 && vComb)
+        ) {
+          const score = avgSb + (vComb ? 6 : 0);
+          if (score > bestVidScore) {
+            bestVidScore = score;
+            videoEmiMatch = {
+              standard: std.standard,
+              hSyncHz: std.hSyncHz,
+              vSyncHz: std.vSyncHz,
+              sidebandSnrDb: Number(avgSb.toFixed(1)),
+              hasVsyncComb: vComb,
+            };
+          }
+        }
+      }
+    }
   }
 
   // 5. Crystal Harmonic & Known RFI / Band Plan lookup
@@ -1143,6 +1375,17 @@ export function analyzeIqSignal(options: {
     title = 'Wideband FM Stereo Broadcast';
     confidencePct = 97;
     explanation = `Detected 19.000 kHz stereo pilot (+${pilot19kHzSnrDb.toFixed(1)} dB) inside ${(bw10.bwHz / 1000).toFixed(0)} kHz FM carrier. Tune in WFM mode for audio & RDS.`;
+  } else if (videoEmiMatch !== null) {
+    verdictKind = 'rfi';
+    title = `HDMI / Monitor Video EMI — ${videoEmiMatch.standard}`;
+    confidencePct = videoEmiMatch.hasVsyncComb ? 96 : 90;
+    explanation = `Detected symmetric ±${(videoEmiMatch.hSyncHz / 1000).toFixed(2)} kHz horizontal scanline sidebands (+${videoEmiMatch.sidebandSnrDb.toFixed(1)} dB)${videoEmiMatch.hasVsyncComb ? ` plus ${videoEmiMatch.vSyncHz} Hz vertical refresh harmonics` : ''} around a strong carrier — classic monitor / HDMI / DisplayPort TEMPEST video leakage.`;
+    recommendedDecoder = 'tempest';
+  } else if (ctcssToneHz !== null && ctcssSnrDb !== null) {
+    verdictKind = 'confirmed';
+    title = `Analog NFM Voice / Repeater (CTCSS ${ctcssToneHz.toFixed(1)} Hz)`;
+    confidencePct = 96;
+    explanation = `Locked standard ${ctcssToneHz.toFixed(1)} Hz CTCSS sub-audible squelch tone (+${ctcssSnrDb.toFixed(1)} dB) inside ${(bw10.bwHz / 1000).toFixed(1)} kHz narrowband FM carrier. Switch to NFM mode to listen.`;
   } else if (
     bw10.bwHz >= 15_000 &&
     bw10.bwHz <= 26_000 &&
@@ -1155,16 +1398,24 @@ export function analyzeIqSignal(options: {
     confidencePct = 94;
     explanation = `Exact ${dominantSymbolRateHz} sym/s symbol clock with ${Math.round(bw10.bwHz / 1000)} kHz flat-topped RRC spectrum and variable π/4-DQPSK envelope (CV ${envelopeCv}).`;
     recommendedDecoder = 'tetra';
-  } else if (bw6.bwHz <= 350 && carrierCoherence >= 0.72) {
+  } else if (
+    (bw6.bwHz <= 350 && carrierCoherence >= 0.72) ||
+    (isSparseCwCluster && embeddedCwFreqsHz.length >= 1)
+  ) {
     verdictKind = 'rfi';
     if (harmonicMatch) {
       title = `Likely Local RFI — ${harmonicMatch.label}`;
       confidencePct = 93;
-      explanation = `Unmodulated ${bw6.bwHz} Hz CW carrier (coherence ${carrierCoherence}) sitting ${harmonicMatch.errKhz >= 0 ? '+' : ''}${harmonicMatch.errKhz} kHz (${harmonicMatch.ppm} ppm) from ${harmonicMatch.label}.`;
+      explanation = `Unmodulated CW carrier (coherence ${carrierCoherence}) sitting ${harmonicMatch.errKhz >= 0 ? '+' : ''}${harmonicMatch.errKhz} kHz (${harmonicMatch.ppm} ppm) from ${harmonicMatch.label}.`;
     } else if (knownRfi) {
       title = `Likely Local RFI — ${knownRfi.shortLabel}`;
       confidencePct = 90;
-      explanation = `Unmodulated ${bw6.bwHz} Hz CW spur (coherence ${carrierCoherence}) matching ${knownRfi.detail}.`;
+      explanation = `Unmodulated CW spur (coherence ${carrierCoherence}) matching ${knownRfi.detail}.`;
+    } else if (isSparseCwCluster && embeddedCwFreqsHz.length >= 2) {
+      const spanKhz = Math.abs(embeddedCwFreqsHz[0] - embeddedCwFreqsHz[1]) / 1000;
+      title = `Multi-Tone Unmodulated CW / Clock Spurs (RFI)`;
+      confidencePct = 89;
+      explanation = `Detected ${embeddedCwFreqsHz.length} razor-thin unmodulated CW carriers (${spanKhz.toFixed(2)} kHz apart, only ${Math.round(bw10.fillRatio * 100)}% channel fill) with empty noise floor between them — classic crystal/PLL clock harmonics from nearby electronics.`;
     } else {
       title = isPulsed ? 'Local Clock / Pulsed CW Spur (RFI)' : 'Unmodulated CW Carrier / Local Spur (RFI)';
       confidencePct = 82;
@@ -1290,6 +1541,21 @@ export function analyzeIqSignal(options: {
       status: pilot19kHzSnrDb !== null ? 'hit' : 'miss',
     },
     {
+      label: 'CTCSS Squelch Tone',
+      value:
+        ctcssToneHz !== null && ctcssSnrDb !== null
+          ? `${ctcssToneHz.toFixed(1)} Hz (+${ctcssSnrDb.toFixed(1)} dB)`
+          : 'None',
+      status: ctcssToneHz !== null ? 'hit' : 'miss',
+    },
+    {
+      label: 'Video Sync EMI',
+      value: videoEmiMatch
+        ? `${videoEmiMatch.standard} (±${(videoEmiMatch.hSyncHz / 1000).toFixed(1)} kHz)`
+        : 'None',
+      status: videoEmiMatch ? 'warn' : 'miss',
+    },
+    {
       label: 'Symbol Clock (Cyclo)',
       value: dominantSymbolRateHz !== null ? `${dominantSymbolRateHz} sym/s` : 'None',
       status: dominantSymbolRateHz !== null ? 'hit' : 'miss',
@@ -1349,6 +1615,9 @@ export function analyzeIqSignal(options: {
     freqWanderKhz,
     fm1fSlopeDb,
     pilot19kHzSnrDb,
+    ctcssToneHz,
+    ctcssSnrDb,
+    videoEmiMatch,
     switchingRippleHz,
     bpskCarrierSnrDb,
     qpskCarrierSnrDb,

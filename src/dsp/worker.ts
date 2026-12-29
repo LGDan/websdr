@@ -1,7 +1,10 @@
+import { TempestRasterEngine } from '../decoders/tempest/tempestEngine';
 import { DspPipeline } from './pipeline';
 import type { DspWorkerInbound, DspWorkerOutbound } from './protocol';
 
 let pipeline: DspPipeline | null = null;
+const tempestEngine = new TempestRasterEngine();
+let lastTempestPostMs = 0;
 let rnnoiseLoading = false;
 let rnnoiseLoaded = false;
 
@@ -169,8 +172,19 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
       break;
     }
 
+    case 'setTempest': {
+      tempestEngine.configure(msg.partial);
+      break;
+    }
+
+    case 'resetTempest': {
+      tempestEngine.reset();
+      break;
+    }
+
     case 'reset': {
       pipeline?.reset();
+      tempestEngine.reset();
       sampleCounter = 0;
       measuredSps = 0;
       rateWindowStartMs = performance.now();
@@ -191,6 +205,17 @@ workerSelf.onmessage = (event: MessageEvent<DspWorkerInbound>) => {
       }
 
       const result = pipeline.processU8Chunk(u8, measuredSps, now);
+
+      if (tempestEngine.isEnabled) {
+        tempestEngine.processU8Chunk(u8, result.telemetry.sampleRateHz);
+        if (now - lastTempestPostMs >= 66) {
+          const tFrame = tempestEngine.exportFrame();
+          if (tFrame) {
+            lastTempestPostMs = now;
+            postOutbound({ type: 'tempestFrame', frame: tFrame }, [tFrame.pixels.buffer]);
+          }
+        }
+      }
 
       if (result.monitorUpdate) {
         const { evaluation, jumped, parallelActiveChannelIds } = result.monitorUpdate;

@@ -27,6 +27,7 @@ import type {
 import type { MonitorEvaluation } from '../sdr/monitorScanner';
 import type { IqRecordingPayload } from './iqRecorder';
 import type { DspPipelineConfig } from './pipeline';
+import type { TempestConfig, TempestRasterFrame } from '../decoders/tempest/tempestEngine';
 import type { RadiometerConfig, RadiometerSnapshot } from './radiometer';
 
 export interface WorkerMonitorJump {
@@ -54,6 +55,8 @@ export type DspWorkerInbound =
   | { type: 'captureRadiometerRef' }
   | { type: 'clearRadiometerRef' }
   | { type: 'resetRadiometer' }
+  | { type: 'setTempest'; partial: Partial<TempestConfig> }
+  | { type: 'resetTempest' }
   | { type: 'resetNoiseProfile' }
   | { type: 'resetRds' }
   | { type: 'reset' };
@@ -106,6 +109,7 @@ export type DspWorkerOutbound =
   | { type: 'iqRecordingReady'; recording: IqRecordingPayload; purpose: 'download' | 'analyze' }
   | { type: 'telemetry'; telemetry: DspTelemetry }
   | { type: 'radiometer'; snapshot: RadiometerSnapshot }
+  | { type: 'tempestFrame'; frame: TempestRasterFrame }
   | {
       type: 'monitorUpdate';
       evaluation: MonitorEvaluation;

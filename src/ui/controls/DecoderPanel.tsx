@@ -60,6 +60,7 @@ import type {
   Vdl2LiveState,
   Vdl2RegionPresetId,
 } from '../../decoders/types';
+import type { TempestConfig, TempestRasterFrame } from '../../decoders/tempest/tempestEngine';
 import type { DemodulationMode } from '../../types/sdr';
 import { AprsPanel } from './AprsPanel';
 import { ErrorStrip } from './ErrorStrip';
@@ -69,6 +70,7 @@ import { LrptPanel } from './LrptPanel';
 import { LtePanel } from './LtePanel';
 import { Mpt1327Panel } from './Mpt1327Panel';
 import { SstvPanel, type SstvGalleryItem } from './SstvPanel';
+import { TempestPanel } from './TempestPanel';
 import { TetraPanel } from './TetraPanel';
 import { ToggleSwitch } from './ToggleSwitch';
 import { TpmsPanel } from './TpmsPanel';
@@ -96,6 +98,8 @@ interface DecoderPanelProps {
   gsmState: GsmLiveState | null;
   lteConfig: LteDecoderConfig;
   lteState: LteLiveState | null;
+  tempestConfig: TempestConfig;
+  tempestFrame: TempestRasterFrame | null;
   ismConfig: IsmDecoderConfig;
   dabConfig: DabDecoderConfig;
   dabEnsemble: DabEnsembleState | null;
@@ -164,6 +168,8 @@ interface DecoderPanelProps {
   onTuneGsmFreq: (freqHz?: number) => void;
   onClearGsm: () => void;
   onUpdateLteConfig: (partial: Partial<LteDecoderConfig>) => void;
+  onUpdateTempestConfig: (partial: Partial<TempestConfig>) => void;
+  onResetTempest: () => void;
   onTuneLteFreq: (freqHz?: number, mode?: LteDecoderMode) => void;
   onClearLte: () => void;
   onApplyPpm: (ppm: number) => void;
@@ -260,6 +266,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   gsmState,
   lteConfig,
   lteState,
+  tempestConfig,
+  tempestFrame,
   ismConfig,
   dabConfig,
   dabEnsemble,
@@ -328,6 +336,8 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
   onTuneGsmFreq,
   onClearGsm,
   onUpdateLteConfig,
+  onUpdateTempestConfig,
+  onResetTempest,
   onTuneLteFreq,
   onClearLte,
   onApplyPpm,
@@ -586,6 +596,12 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onClick={() => onSelectDecoder('lte')}
         >
           4G LTE {lteConfig.enabled ? '●' : ''}
+        </button>
+        <button
+          className={`mode-btn ${activeDecoder === 'tempest' ? 'active' : ''}`}
+          onClick={() => onSelectDecoder('tempest')}
+        >
+          TEMPEST {tempestConfig.enabled ? '●' : ''}
         </button>
       </div>
 
@@ -2088,6 +2104,15 @@ export const DecoderPanel: React.FC<DecoderPanelProps> = ({
           onApplyPpm={onApplyPpm}
           onClearLte={onClearLte}
           onRunLoopback={(k) => onRunLoopback(k)}
+        />
+      ) : activeDecoder === 'tempest' ? (
+        <TempestPanel
+          config={tempestConfig}
+          frame={tempestFrame}
+          sampleRateHz={sampleRateHz}
+          tunedFreqHz={centerFreqHz + vfoOffsetHz}
+          onUpdateConfig={onUpdateTempestConfig}
+          onReset={onResetTempest}
         />
       ) : (
         <>

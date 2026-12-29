@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { TempestRasterEngine } from '../src/decoders/tempest/tempestEngine';
 import { analyzeIqSignal } from '../src/dsp/signalDetective';
 
 function makeSeededRng(seed: number) {
@@ -151,5 +152,138 @@ describe('Signal Detective - Expanded RF Forensics', () => {
     expect(rep.verdictKind).toBe('rfi');
     expect(rep.harmonicMatch).toBeDefined();
     expect(rep.title).toContain('HDMI');
+  });
+
+  it('flags dual-tone unmodulated CW clock spurs as RFI instead of false-flagging BPSK', () => {
+    const fs = 256_000;
+    const n = 262_144;
+    const rng = makeSeededRng(505);
+    const re = new Float32Array(n);
+    const im = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const p1 = (2 * Math.PI * 1_500 * i) / fs;
+      const p2 = (2 * Math.PI * 5_200 * i) / fs;
+      re[i] = 0.08 * Math.cos(p1) + 0.05 * Math.cos(p2) + (rng() - 0.5) * 0.04;
+      im[i] = 0.08 * Math.sin(p1) + 0.05 * Math.sin(p2) + (rng() - 0.5) * 0.04;
+    }
+
+    const rep = analyzeIqSignal({
+      samplesI16: packIq(re, im),
+      sampleRateHz: fs,
+      tunedFreqHz: 211_000_000,
+      regionId: 'uk',
+    });
+
+    expect(rep.verdictKind).toBe('rfi');
+    expect(rep.bpskCarrierSnrDb).toBeNull();
+    expect(rep.embeddedCwFreqsHz.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('confirms Analog NFM Voice / Repeater via standard CTCSS sub-audible tone (173.8 Hz)', () => {
+    const fs = 256_000;
+    const n = 512_000; // 2.0 s
+    const rng = makeSeededRng(606);
+    const re = new Float32Array(n);
+    const im = new Float32Array(n);
+    let ph = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / fs;
+      // 173.8 Hz CTCSS (±250 Hz dev) + simulated speech-band tone (750 Hz)
+      const modHz = 250 * Math.sin(2 * Math.PI * 173.8 * t) + 1_100 * Math.sin(2 * Math.PI * 750 * t);
+      ph += (2 * Math.PI * modHz) / fs;
+      re[i] = 0.25 * Math.cos(ph) + (rng() - 0.5) * 0.03;
+      im[i] = 0.25 * Math.sin(ph) + (rng() - 0.5) * 0.03;
+    }
+
+    const rep = analyzeIqSignal({
+      samplesI16: packIq(re, im),
+      sampleRateHz: fs,
+      tunedFreqHz: 455_525_000,
+      regionId: 'uk',
+    });
+
+    expect(rep.verdictKind).toBe('confirmed');
+    expect(rep.ctcssToneHz).toBe(173.8);
+    expect(rep.title).toContain('CTCSS 173.8 Hz');
+  });
+
+  it('detects 1080p60 HDMI / Monitor Video EMI from ±67.5 kHz H-sync + 60 Hz V-sync sidebands', () => {
+    const fs = 256_000;
+    const n = 512_000; // 2.0 s
+    const rng = makeSeededRng(707);
+    const re = new Float32Array(n);
+    const im = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i / fs;
+      // AM-modulated carrier with 67.5 kHz H-sync + 60 Hz V-sync
+      const env =
+        0.25 *
+        (1 +
+          0.12 * Math.cos(2 * Math.PI * 67_500 * t) +
+          0.08 * Math.cos(2 * Math.PI * 60 * t) +
+          0.05 * Math.cos(2 * Math.PI * 120 * t));
+      const cPh = 2 * Math.PI * 1_000 * t;
+      re[i] = env * Math.cos(cPh) + (rng() - 0.5) * 0.025;
+      im[i] = env * Math.sin(cPh) + (rng() - 0.5) * 0.025;
+    }
+
+    const rep = analyzeIqSignal({
+      samplesI16: packIq(re, im),
+      sampleRateHz: fs,
+      tunedFreqHz: 650_000_000,
+      regionId: 'uk',
+    });
+
+    expect(rep.verdictKind).toBe('rfi');
+    expect(rep.videoEmiMatch).toBeDefined();
+    expect(rep.videoEmiMatch!.hSyncHz).toBe(67_500);
+    expect(rep.recommendedDecoder).toBe('tempest');
+  });
+
+  it('reconstructs a synthetic 1080p60 half-white/half-black screen in TempestRasterEngine', () => {
+    const fs = 2_048_000;
+    const engine = new TempestRasterEngine();
+    engine.configure(
+      { enabled: true, presetId: '1080p60', integrationFrames: 4, demodMode: 'am', autoLevels: true },
+      fs,
+    );
+
+    // Synthesize 4 full 1080p60 frames (~66.7 ms = 136,533 samples) where left half of each scanline is bright
+    const totalSamples = Math.ceil((fs / 60) * 4.2);
+    const u8 = new Uint8Array(totalSamples * 2);
+    const spLine = fs / 67_500;
+    for (let k = 0; k < totalSamples; k++) {
+      const lineFrac = (k % spLine) / spLine;
+      const amp = lineFrac < 0.5 ? 0.65 : 0.12;
+      const ph = (2 * Math.PI * 250_000 * k) / fs;
+      u8[k * 2] = Math.max(0, Math.min(255, Math.round(127.5 + amp * Math.cos(ph) * 120)));
+      u8[k * 2 + 1] = Math.max(0, Math.min(255, Math.round(127.5 + amp * Math.sin(ph) * 120)));
+    }
+
+    const done = engine.processU8Chunk(u8, fs);
+    expect(done).toBe(true);
+    const frame = engine.exportFrame();
+    expect(frame).toBeDefined();
+    expect(frame!.framesIntegrated).toBeGreaterThanOrEqual(4);
+
+    // Left quarter average pixel brightness should dramatically exceed right quarter
+    let leftSum = 0;
+    let rightSum = 0;
+    let leftCnt = 0;
+    let rightCnt = 0;
+    const w = frame!.width;
+    const h = frame!.height;
+    for (let r = 10; r < h - 10; r++) {
+      for (let c = 2; c < Math.floor(w * 0.4); c++) {
+        leftSum += frame!.pixels[r * w + c];
+        leftCnt++;
+      }
+      for (let c = Math.ceil(w * 0.6); c < w - 2; c++) {
+        rightSum += frame!.pixels[r * w + c];
+        rightCnt++;
+      }
+    }
+    expect(leftSum / leftCnt).toBeGreaterThan(190);
+    expect(rightSum / rightCnt).toBeLessThan(65);
   });
 });

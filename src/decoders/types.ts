@@ -30,7 +30,7 @@ export interface IqBurstCapture {
   iq: Float32Array;
 }
 
-export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'aprs' | 'tpms' | 'geo' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'mpt1327' | 'pager' | 'sstv' | 'lrpt' | 'gsm' | 'lte';
+export type ActiveDecoderId = 'adsb' | 'acars' | 'vdl2' | 'aprs' | 'tpms' | 'geo' | 'ism' | 'lora' | 'dab' | 'dmr' | 'tetra' | 'mpt1327' | 'pager' | 'sstv' | 'lrpt' | 'gsm' | 'lte' | 'tempest';
 
 export interface AprsDecoderConfig {
   enabled: boolean;

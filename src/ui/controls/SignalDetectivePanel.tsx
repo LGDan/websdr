@@ -36,6 +36,7 @@ export const DETECTIVE_DECODER_LABELS: Record<ActiveDecoderId, string> = {
   lora: 'LoRa',
   gsm: '2G GSM',
   lte: '4G LTE / NB-IoT',
+  tempest: 'TEMPEST Video EMI',
 };
 
 export const DETECTIVE_VERDICT_BADGE: Record<SignalDetectiveReport['verdictKind'], string> = {

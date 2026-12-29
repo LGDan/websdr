@@ -85,6 +85,11 @@ import {
 } from './dsp/antennaTuner';
 import { defaultDemodulatorRegistry } from './dsp/demodulators/registry';
 import { encodeIqWav } from './dsp/iqRecorder';
+import {
+  INITIAL_TEMPEST_CONFIG,
+  type TempestConfig,
+  type TempestRasterFrame,
+} from './decoders/tempest/tempestEngine';
 import type { DspWorkerInbound, DspWorkerOutbound } from './dsp/protocol';
 import {
   parseIqWavBuffer,
@@ -973,6 +978,8 @@ export const App: React.FC = () => {
   const [gsmState, setGsmState] = useState<GsmLiveState | null>(null);
   const [lteConfig, setLteConfig] = useState<LteDecoderConfig>({ enabled: false, mode: 'lte' });
   const [lteState, setLteState] = useState<LteLiveState | null>(null);
+  const [tempestConfig, setTempestConfig] = useState<TempestConfig>(INITIAL_TEMPEST_CONFIG);
+  const [tempestFrame, setTempestFrame] = useState<TempestRasterFrame | null>(null);
   const [ismConfig, setIsmConfig] = useState<IsmDecoderConfig>(INITIAL_ISM_CONFIG);
   const [dabConfig, setDabConfig] = useState<DabDecoderConfig>(INITIAL_DAB_CONFIG);
   const [dmrConfig, setDmrConfig] = useState<DmrDecoderConfig>(() => {
@@ -2073,6 +2080,8 @@ export const App: React.FC = () => {
           } satisfies DecoderWorkerInbound,
           transfers,
         );
+      } else if (msg.type === 'tempestFrame') {
+        setTempestFrame(msg.frame);
       } else if (msg.type === 'radiometer') {
         const snap = msg.snapshot;
         setRadiometerSnapshot(snap);
@@ -6706,6 +6715,25 @@ export const App: React.FC = () => {
     [handleStopSweep, iqRecording, postToWorker, sweepIdentifiedReports],
   );
 
+  const handleUpdateTempestConfig = useCallback(
+    (partial: Partial<TempestConfig>) => {
+      setTempestConfig((prev) => {
+        const next = { ...prev, ...partial };
+        postToWorker({ type: 'setTempest', partial: next });
+        return next;
+      });
+      if (partial.enabled === false) {
+        setTempestFrame(null);
+      }
+    },
+    [postToWorker],
+  );
+
+  const handleResetTempest = useCallback(() => {
+    setTempestFrame(null);
+    postToWorker({ type: 'resetTempest' });
+  }, [postToWorker]);
+
   const handleOpenDecoderFromSweepIdentify = useCallback(
     async (dec: ActiveDecoderId, freqHz: number) => {
       if (sweepRunningRef.current) {
@@ -6732,6 +6760,7 @@ export const App: React.FC = () => {
       else if (dec === 'lte') handleUpdateLteConfig({ enabled: true });
       else if (dec === 'adsb') handleUpdateAdsbConfig({ enabled: true });
       else if (dec === 'dab') handleUpdateDabConfig({ enabled: true });
+      else if (dec === 'tempest') handleUpdateTempestConfig({ enabled: true });
     },
     [
       handleSetTunedFrequency,
@@ -6750,6 +6779,7 @@ export const App: React.FC = () => {
       handleUpdateMpt1327Config,
       handleUpdatePagerConfig,
       handleUpdateSstvConfig,
+      handleUpdateTempestConfig,
       handleUpdateTetraConfig,
       handleUpdateTpmsConfig,
       handleUpdateVdl2Config,
@@ -7191,6 +7221,8 @@ export const App: React.FC = () => {
                 gsmState={gsmState}
                 lteConfig={lteConfig}
                 lteState={lteState}
+                tempestConfig={tempestConfig}
+                tempestFrame={tempestFrame}
                 ismConfig={ismConfig}
                 dabConfig={dabConfig}
                 dabEnsemble={dabEnsemble}
@@ -7259,6 +7291,8 @@ export const App: React.FC = () => {
                 onTuneGsmFreq={(f) => void handleTuneGsmFreq(f)}
                 onClearGsm={handleClearGsm}
                 onUpdateLteConfig={handleUpdateLteConfig}
+                onUpdateTempestConfig={handleUpdateTempestConfig}
+                onResetTempest={handleResetTempest}
                 onTuneLteFreq={(f, m) => void handleTuneLteFreq(f, m)}
                 onClearLte={handleClearLte}
                 onApplyPpm={(ppm) => void handleChangePpm(ppm)}
@@ -7367,6 +7401,7 @@ export const App: React.FC = () => {
                       else if (dec === 'lte') void handleTuneLteFreq();
                       else if (dec === 'adsb') handleUpdateAdsbConfig({ enabled: true });
                       else if (dec === 'dab') handleUpdateDabConfig({ enabled: true });
+                      else if (dec === 'tempest') handleUpdateTempestConfig({ enabled: true });
                     }}
                     onClearReport={() => {
                       setDetectiveReport(null);
