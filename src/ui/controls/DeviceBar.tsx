@@ -40,6 +40,9 @@ interface DeviceBarProps {
   appMode?: AppOperatingMode;
   remoteRole?: RemoteRole | null;
   remoteLinkStats?: RemoteLinkStats | null;
+  remoteReaderCount?: number;
+  canShareReadOnly?: boolean;
+  onOpenShareReadOnly?: () => void;
   serverPeerCount?: number;
   onOpenServerDashboard?: () => void;
   onOpenModeSplash?: () => void;
@@ -81,6 +84,9 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   appMode = 'local',
   remoteRole = null,
   remoteLinkStats = null,
+  remoteReaderCount = 0,
+  canShareReadOnly = false,
+  onOpenShareReadOnly,
   serverPeerCount = 0,
   onOpenServerDashboard,
   onOpenModeSplash,
@@ -129,6 +135,19 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
                 {remoteLinkStats.rttMs !== null ? ` · ${remoteLinkStats.rttMs}ms` : ''}
               </span>
             )}
+            {deviceInfo.source === 'webrtc' &&
+              remoteRole === 'control' &&
+              canShareReadOnly &&
+              onOpenShareReadOnly && (
+                <button
+                  type="button"
+                  className="btn-tiny btn-play"
+                  onClick={onOpenShareReadOnly}
+                  title="View Read-Only room key, generate a QR code, or kick readers & rotate the RX key"
+                >
+                  ⊞ Share RX / QR{remoteReaderCount > 0 ? ` (${remoteReaderCount})` : ''}
+                </button>
+              )}
             {appMode === 'server' && onOpenServerDashboard && (
               <button
                 type="button"

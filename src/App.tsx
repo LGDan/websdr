@@ -107,6 +107,7 @@ import {
 import { WebRtcSdrHost, type WebRtcHostStatus } from './remote/webrtcHost';
 import { ClientConnectModal } from './ui/remote/ClientConnectModal';
 import { ModeSplashScreen, type AppOperatingMode } from './ui/remote/ModeSplashScreen';
+import { QrShareModal } from './ui/remote/QrShareModal';
 import { ServerModeView } from './ui/remote/ServerModeView';
 import {
   parseIqWavBuffer,
@@ -628,21 +629,34 @@ export const App: React.FC = () => {
   const [isConnecting, setIsConnecting] = useState(false);
 
   // Local / WebRTC Server / WebRTC Client operating mode & startup splash
-  const initialUrlJoinKey = useMemo(() => {
+  const [pendingUrlJoinKey, setPendingUrlJoinKey] = useState<string>(() => {
     try {
       const q = new URLSearchParams(window.location.search).get('join');
       return q ? q.trim() : '';
     } catch {
       return '';
     }
+  });
+  // Immediately scrub ?join=... from the browser URL bar so screenshots / screen-shares never leak the key
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('join')) {
+        url.searchParams.delete('join');
+        const clean = `${url.pathname}${url.search}${url.hash}`;
+        window.history.replaceState(window.history.state, '', clean || '/');
+      }
+    } catch {
+      // ignore restricted history environments
+    }
   }, []);
   const [appMode, setAppMode] = useState<AppOperatingMode>(() =>
-    initialUrlJoinKey ? 'client' : 'local',
+    pendingUrlJoinKey ? 'client' : 'local',
   );
-  const [showModeSplash, setShowModeSplash] = useState<boolean>(() => !initialUrlJoinKey);
+  const [showModeSplash, setShowModeSplash] = useState<boolean>(() => !pendingUrlJoinKey);
   const [serverDashboardOpen, setServerDashboardOpen] = useState(false);
   const [clientConnectOpen, setClientConnectOpen] = useState<boolean>(() =>
-    Boolean(initialUrlJoinKey),
+    Boolean(pendingUrlJoinKey),
   );
   const [peerServerConfig, setPeerServerConfig] = useState<PeerJsServerConfig>(
     DEFAULT_PEERJS_SERVER,
@@ -651,6 +665,9 @@ export const App: React.FC = () => {
   const [serverLogs, setServerLogs] = useState<string[]>([]);
   const [remoteRole, setRemoteRole] = useState<RemoteRole | null>(null);
   const [remoteRoomId, setRemoteRoomId] = useState<string | null>(null);
+  const [remoteListenKey, setRemoteListenKey] = useState<string | null>(null);
+  const [remoteReaderCount, setRemoteReaderCount] = useState<number>(0);
+  const [remoteShareModalOpen, setRemoteShareModalOpen] = useState(false);
   const [remoteLinkStats, setRemoteLinkStats] = useState<RemoteLinkStats | null>(null);
   const [remoteConnectProgress, setRemoteConnectProgress] = useState<string | null>(null);
   const [remoteConnectError, setRemoteConnectError] = useState<string | null>(null);
@@ -2385,6 +2402,9 @@ export const App: React.FC = () => {
     setDeviceInfo(null);
     setRemoteRole(null);
     setRemoteRoomId(null);
+    setRemoteListenKey(null);
+    setRemoteReaderCount(0);
+    setRemoteShareModalOpen(false);
     setRemoteLinkStats(null);
     setIqRecording(false);
     setIqRecordElapsedSec(0);
@@ -7301,6 +7321,14 @@ export const App: React.FC = () => {
             : 'Host switched your session to Read-Only access.',
         );
       },
+      onListenKeyChange: (nextListenKey: string | null, nextRoomId?: string) => {
+        setRemoteListenKey(nextListenKey);
+        if (nextRoomId) setRemoteRoomId(nextRoomId);
+        if (!nextListenKey) setRemoteShareModalOpen(false);
+      },
+      onReaderCountChange: (count: number) => {
+        setRemoteReaderCount(count);
+      },
       onLinkStats: (st: RemoteLinkStats) => {
         setRemoteLinkStats(st);
       },
@@ -7326,7 +7354,10 @@ export const App: React.FC = () => {
         });
         setRemoteRole(source.role);
         setRemoteRoomId(source.roomId);
+        setRemoteListenKey(source.listenKey);
+        setRemoteReaderCount(source.readerCount);
         await attachAndStartSource(source, hwState);
+        setPendingUrlJoinKey('');
         setClientConnectOpen(false);
         setRemoteConnectProgress(null);
       } catch (err) {
@@ -7359,7 +7390,10 @@ export const App: React.FC = () => {
         );
         setRemoteRole(source.role);
         setRemoteRoomId(source.roomId);
+        setRemoteListenKey(source.listenKey);
+        setRemoteReaderCount(source.readerCount);
         await attachAndStartSource(source, hwState);
+        setPendingUrlJoinKey('');
         setClientConnectOpen(false);
         setRemoteConnectProgress(null);
       } catch (err) {
@@ -7371,6 +7405,14 @@ export const App: React.FC = () => {
     },
     [attachAndStartSource, makeRemoteClientCallbacks],
   );
+
+  const handleKickReadersAndRotate = useCallback(async () => {
+    const src = sourceRef.current;
+    if (!(src instanceof WebRtcIqSource)) {
+      throw new Error('No active remote control session.');
+    }
+    return src.rotateListenKeyAndKickReaders(true);
+  }, []);
 
   const activeMainView =
     viewMode === 'radar' ? (
@@ -8128,7 +8170,21 @@ export const App: React.FC = () => {
           onToggleDcRemoval={handleToggleDcRemoval}
           onToggleBiasTee={(en) => void handleToggleBiasTee(en)}
           onToggleIqRecord={handleToggleIqRecord}
+          canShareReadOnly={remoteRole === 'control' && Boolean(remoteListenKey)}
+          onOpenShareReadOnly={() => setRemoteShareModalOpen(true)}
         />
+
+        {remoteShareModalOpen && remoteListenKey && remoteRoomId && (
+          <QrShareModal
+            open={true}
+            role="readonly"
+            roomId={remoteRoomId}
+            shareKey={remoteListenKey}
+            readerCount={remoteReaderCount}
+            onKickReadersAndRotate={handleKickReadersAndRotate}
+            onClose={() => setRemoteShareModalOpen(false)}
+          />
+        )}
 
         {showModeSplash && (
           <ModeSplashScreen
@@ -8139,7 +8195,7 @@ export const App: React.FC = () => {
 
         {clientConnectOpen && !showModeSplash && (
           <ClientConnectModal
-            initialJoinKey={initialUrlJoinKey}
+            initialJoinKey={pendingUrlJoinKey}
             peerServerConfig={peerServerConfig}
             onChangePeerServerConfig={setPeerServerConfig}
             onConnectPeerJs={handleConnectRemotePeerJs}
@@ -8197,6 +8253,9 @@ export const App: React.FC = () => {
         appMode={appMode}
         remoteRole={remoteRole}
         remoteLinkStats={remoteLinkStats}
+        remoteReaderCount={remoteReaderCount}
+        canShareReadOnly={remoteRole === 'control' && Boolean(remoteListenKey)}
+        onOpenShareReadOnly={() => setRemoteShareModalOpen(true)}
         serverPeerCount={hostStatus?.peers.length ?? 0}
         onOpenServerDashboard={() => setServerDashboardOpen(true)}
         onOpenModeSplash={() => setShowModeSplash(true)}
@@ -8238,6 +8297,9 @@ export const App: React.FC = () => {
           onChangeSampleRate={(rate) => void handleChangeSampleRate(rate)}
           onChangeEncoding={(enc: IqWireEncoding) => webrtcHostRef.current?.setEncoding(enc)}
           onRotateKeys={() => void webrtcHostRef.current?.rotateCredentials()}
+          onRotateListenKeyAndKick={() =>
+            webrtcHostRef.current?.rotateListenKeyOnly(true, 'Host').kickedCount ?? 0
+          }
           onReconnectSignaling={() => void ensureHostRunning(peerServerConfig)}
           onSetPeerRole={(peerId, role) => webrtcHostRef.current?.setPeerRole(peerId, role)}
           onKickPeer={(peerId) => webrtcHostRef.current?.kickPeer(peerId)}
@@ -8409,6 +8471,18 @@ export const App: React.FC = () => {
       )}
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
+      {remoteShareModalOpen && remoteListenKey && remoteRoomId && (
+        <QrShareModal
+          open={true}
+          role="readonly"
+          roomId={remoteRoomId}
+          shareKey={remoteListenKey}
+          readerCount={remoteReaderCount}
+          onKickReadersAndRotate={handleKickReadersAndRotate}
+          onClose={() => setRemoteShareModalOpen(false)}
+        />
+      )}
+
       {showModeSplash && (
         <ModeSplashScreen
           webUsbSupported={webUsbSupported}
@@ -8418,7 +8492,7 @@ export const App: React.FC = () => {
 
       {clientConnectOpen && !showModeSplash && (
         <ClientConnectModal
-          initialJoinKey={initialUrlJoinKey}
+          initialJoinKey={pendingUrlJoinKey}
           peerServerConfig={peerServerConfig}
           onChangePeerServerConfig={setPeerServerConfig}
           onConnectPeerJs={handleConnectRemotePeerJs}

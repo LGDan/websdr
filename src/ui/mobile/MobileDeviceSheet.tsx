@@ -36,6 +36,8 @@ interface MobileDeviceSheetProps {
   onToggleDcRemoval: (enabled: boolean) => void;
   onToggleBiasTee: (enabled: boolean) => void;
   onToggleIqRecord: () => void;
+  canShareReadOnly?: boolean;
+  onOpenShareReadOnly?: () => void;
 }
 
 function formatShortRate(hz: number): string {
@@ -71,6 +73,8 @@ export const MobileDeviceSheet: React.FC<MobileDeviceSheetProps> = ({
   onToggleDcRemoval,
   onToggleBiasTee,
   onToggleIqRecord,
+  canShareReadOnly = false,
+  onOpenShareReadOnly,
 }) => {
   const isStandalone = useIsStandalonePwa();
 
@@ -128,6 +132,18 @@ export const MobileDeviceSheet: React.FC<MobileDeviceSheetProps> = ({
                   <button type="button" className="m-btn danger" onClick={onDisconnect}>
                     Disconnect
                   </button>
+                  {isRemote && canShareReadOnly && onOpenShareReadOnly && (
+                    <button
+                      type="button"
+                      className="m-btn primary"
+                      onClick={() => {
+                        onClose();
+                        onOpenShareReadOnly();
+                      }}
+                    >
+                      ⊞ Share RX / QR
+                    </button>
+                  )}
                   {isLiveUsb ? (
                     <button type="button" className="m-btn secondary" onClick={onConnectSynthetic}>
                       Switch to Simulator

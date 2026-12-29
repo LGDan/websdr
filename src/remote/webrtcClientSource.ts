@@ -28,6 +28,8 @@ export interface RemoteLinkStats {
 export interface WebRtcClientCallbacks {
   onHardwareState?: (hwState: RemoteHardwareState) => void;
   onRoleChange?: (role: RemoteRole) => void;
+  onListenKeyChange?: (listenKey: string | null, roomId?: string) => void;
+  onReaderCountChange?: (count: number) => void;
   onLinkStats?: (stats: RemoteLinkStats) => void;
   onDisconnected?: (reason: string) => void;
 }
@@ -57,8 +59,10 @@ export interface ManualClientOfferHandle {
  */
 export class WebRtcIqSource implements IQSource {
   readonly info: DeviceInfo;
-  readonly roomId: string;
+  private _roomId: string;
   private _role: RemoteRole;
+  private _listenKey: string | null;
+  private _readerCount: number;
   private _isStreaming = false;
   private readonly pc: RTCPeerConnection;
   private readonly ctrlDc: RTCDataChannel;
@@ -82,6 +86,8 @@ export class WebRtcIqSource implements IQSource {
     info: DeviceInfo;
     roomId: string;
     role: RemoteRole;
+    listenKey: string | null;
+    readerCount: number;
     encoding: IqWireEncoding;
     pc: RTCPeerConnection;
     ctrlDc: RTCDataChannel;
@@ -94,8 +100,10 @@ export class WebRtcIqSource implements IQSource {
       source: 'webrtc',
       name: `Remote · ${opts.info.name}`,
     };
-    this.roomId = opts.roomId;
+    this._roomId = opts.roomId;
     this._role = opts.role;
+    this._listenKey = opts.listenKey;
+    this._readerCount = opts.readerCount;
     this.encoding = opts.encoding;
     this.pc = opts.pc;
     this.ctrlDc = opts.ctrlDc;
@@ -106,8 +114,20 @@ export class WebRtcIqSource implements IQSource {
     this.attachRuntimeHandlers();
   }
 
+  get roomId(): string {
+    return this._roomId;
+  }
+
   get role(): RemoteRole {
     return this._role;
+  }
+
+  get listenKey(): string | null {
+    return this._listenKey;
+  }
+
+  get readerCount(): number {
+    return this._readerCount;
   }
 
   get isStreaming(): boolean {
@@ -246,6 +266,8 @@ export class WebRtcIqSource implements IQSource {
         info: welcome.deviceInfo,
         roomId: welcome.roomId,
         role: welcome.role,
+        listenKey: welcome.role === 'control' ? (welcome.listenKey ?? null) : null,
+        readerCount: welcome.role === 'control' ? (welcome.readerCount ?? 0) : 0,
         encoding: welcome.encoding,
         pc,
         ctrlDc,
@@ -309,6 +331,8 @@ export class WebRtcIqSource implements IQSource {
           info: welcome.deviceInfo,
           roomId: welcome.roomId,
           role: welcome.role,
+          listenKey: welcome.role === 'control' ? (welcome.listenKey ?? null) : null,
+          readerCount: welcome.role === 'control' ? (welcome.readerCount ?? 0) : 0,
           encoding: welcome.encoding,
           pc,
           ctrlDc,
@@ -400,7 +424,26 @@ export class WebRtcIqSource implements IQSource {
         this.callbacks.onHardwareState?.(msg.hwState);
       } else if (msg.type === 'roleChanged') {
         this._role = msg.role;
+        this._listenKey = msg.role === 'control' ? (msg.listenKey ?? null) : null;
+        this._readerCount = msg.role === 'control' ? (msg.readerCount ?? 0) : 0;
         this.callbacks.onRoleChange?.(msg.role);
+        this.callbacks.onListenKeyChange?.(this._listenKey, this._roomId);
+        this.callbacks.onReaderCountChange?.(this._readerCount);
+      } else if (msg.type === 'listenKeyUpdated') {
+        if (this._role === 'control') {
+          this._roomId = msg.roomId;
+          this._listenKey = msg.listenKey;
+          this.callbacks.onListenKeyChange?.(this._listenKey, this._roomId);
+          if (typeof msg.readerCount === 'number') {
+            this._readerCount = msg.readerCount;
+            this.callbacks.onReaderCountChange?.(this._readerCount);
+          }
+        }
+      } else if (msg.type === 'readerCount') {
+        if (this._role === 'control') {
+          this._readerCount = msg.count;
+          this.callbacks.onReaderCountChange?.(msg.count);
+        }
       } else if (msg.type === 'encodingChanged') {
         this.encoding = msg.encoding;
       } else if (msg.type === 'pong') {
@@ -528,6 +571,35 @@ export class WebRtcIqSource implements IQSource {
 
   async setBiasTee(enabled: boolean): Promise<void> {
     await this.sendHardwareCommand('setBiasTee', enabled);
+  }
+
+  /**
+   * Asks the host to disconnect all Read-Only listeners and mint a brand-new Read-Only key
+   * while keeping this Control session connected.
+   */
+  async rotateListenKeyAndKickReaders(kickReaders = true): Promise<number> {
+    if (this._role !== 'control') {
+      throw new Error('Only Control clients can kick readers or rotate the Read-Only key.');
+    }
+    if (this.ctrlDc.readyState !== 'open') {
+      throw new Error('Remote WebRTC control channel is not open.');
+    }
+    const id = this.nextCmdId++;
+    const kicked = await new Promise<number | undefined>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        this.pendingRpcs.delete(id);
+        reject(new Error('Rotate Read-Only key request timed out.'));
+      }, 6_000);
+      this.pendingRpcs.set(id, { resolve, reject, timer });
+      this.ctrlDc.send(
+        JSON.stringify({
+          type: 'rotateListenKey',
+          id,
+          kickReaders,
+        } satisfies RemoteCtrlMessage),
+      );
+    });
+    return kicked ?? 0;
   }
 
   async startStreaming(onChunk: IqChunkCallback, onError?: (err: Error) => void): Promise<void> {

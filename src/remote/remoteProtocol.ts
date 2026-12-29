@@ -83,10 +83,17 @@ export type RemoteCtrlMessage =
       deviceInfo: DeviceInfo;
       hwState: RemoteHardwareState;
       encoding: IqWireEncoding;
+      /** Provided to authenticated Control clients so they can share Read-Only access / QR codes. */
+      listenKey?: string;
+      /** Current number of connected Read-Only listeners (provided to Control clients). */
+      readerCount?: number;
     }
   | { type: 'authError'; reason: string }
   | { type: 'hwState'; hwState: RemoteHardwareState }
-  | { type: 'roleChanged'; role: RemoteRole }
+  | { type: 'roleChanged'; role: RemoteRole; listenKey?: string; readerCount?: number }
+  | { type: 'listenKeyUpdated'; listenKey: string; roomId: string; readerCount?: number }
+  | { type: 'readerCount'; count: number }
+  | { type: 'rotateListenKey'; id: number; kickReaders: boolean }
   | { type: 'encodingChanged'; encoding: IqWireEncoding }
   | { type: 'cmd'; id: number; op: RemoteHardwareOp; value: number | boolean }
   | { type: 'cmdResult'; id: number; ok: boolean; value?: number; error?: string }
@@ -132,6 +139,22 @@ export function generateRoomCredentials(): RoomCredentials {
     listenToken,
     controlKey: `${roomId}:ctrl-${controlToken}`,
     listenKey: `${roomId}:rx-${listenToken}`,
+  };
+}
+
+/**
+ * Rotates ONLY the Read-Only token/key while keeping the same Room ID, PeerJS host ID,
+ * and Control key intact so the active controller stays connected uninterrupted.
+ */
+export function rotateListenCredentials(current: RoomCredentials): RoomCredentials {
+  let nextToken = randomToken(10);
+  if (nextToken === current.listenToken) {
+    nextToken = randomToken(10);
+  }
+  return {
+    ...current,
+    listenToken: nextToken,
+    listenKey: `${current.roomId}:rx-${nextToken}`,
   };
 }
 
@@ -194,7 +217,7 @@ export function verifyRoomKey(
 
 export function buildInviteUrl(key: string): string {
   if (typeof window === 'undefined') return `?join=${encodeURIComponent(key)}`;
-  const url = new URL(window.location.href);
+  const url = new URL(window.location.pathname, window.location.origin);
   url.searchParams.set('join', key);
   return url.toString();
 }

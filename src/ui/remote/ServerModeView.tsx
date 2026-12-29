@@ -10,6 +10,7 @@ import {
 } from '../../remote/remoteProtocol';
 import type { WebRtcHostStatus } from '../../remote/webrtcHost';
 import { STANDARD_SAMPLE_RATES, type DeviceInfo } from '../../types/sdr';
+import { QrShareModal } from './QrShareModal';
 
 interface ServerModeViewProps {
   webUsbSupported: boolean;
@@ -26,6 +27,7 @@ interface ServerModeViewProps {
   onChangeSampleRate: (rateHz: number) => void;
   onChangeEncoding: (enc: IqWireEncoding) => void;
   onRotateKeys: () => void;
+  onRotateListenKeyAndKick?: () => number;
   onReconnectSignaling: () => void;
   onSetPeerRole: (peerId: string, role: RemoteRole) => void;
   onKickPeer: (peerId: string) => void;
@@ -49,6 +51,7 @@ export const ServerModeView: React.FC<ServerModeViewProps> = ({
   onChangeSampleRate,
   onChangeEncoding,
   onRotateKeys,
+  onRotateListenKeyAndKick,
   onReconnectSignaling,
   onSetPeerRole,
   onKickPeer,
@@ -57,6 +60,8 @@ export const ServerModeView: React.FC<ServerModeViewProps> = ({
   onSwitchMode,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [maskKeys, setMaskKeys] = useState(false);
+  const [qrModalRole, setQrModalRole] = useState<RemoteRole | null>(null);
   const [showCustomServer, setShowCustomServer] = useState(false);
   const [showZeroServer, setShowZeroServer] = useState(false);
   const [manualOfferIn, setManualOfferIn] = useState('');
@@ -76,6 +81,8 @@ export const ServerModeView: React.FC<ServerModeViewProps> = ({
   const creds = hostStatus?.credentials ?? null;
   const encoding = hostStatus?.encoding ?? 8;
   const estPerClientMbps = estimateIqMbps(hwState.sampleRateHz, encoding);
+  const readerCount =
+    hostStatus?.peers.filter((p) => p.authenticated && p.role === 'readonly').length ?? 0;
 
   const handleGenerateManualAnswer = async () => {
     setManualErr(null);
@@ -239,6 +246,14 @@ export const ServerModeView: React.FC<ServerModeViewProps> = ({
                 <button
                   type="button"
                   className="btn-tiny"
+                  onClick={() => setMaskKeys((v) => !v)}
+                  title="Hide or reveal access keys on screen"
+                >
+                  {maskKeys ? 'Reveal Keys' : 'Hide Keys'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-tiny"
                   onClick={onReconnectSignaling}
                   title="Reconnect signaling WebSocket"
                 >
@@ -264,7 +279,9 @@ export const ServerModeView: React.FC<ServerModeViewProps> = ({
                       Full retune, sample rate, gain, Bias-T &amp; Sweep access
                     </span>
                   </div>
-                  <div className="remote-key-val mono">{creds.controlKey}</div>
+                  <div className="remote-key-val mono">
+                    {maskKeys ? `${creds.roomId}:ctrl-••••••••••` : creds.controlKey}
+                  </div>
                   <div className="remote-key-actions">
                     <button
                       type="button"
@@ -280,6 +297,14 @@ export const ServerModeView: React.FC<ServerModeViewProps> = ({
                     >
                       {copiedId === 'ctrl-url' ? '✓ Copied Link' : 'Copy Invite Link'}
                     </button>
+                    <button
+                      type="button"
+                      className="btn-tiny"
+                      onClick={() => setQrModalRole('control')}
+                      title="Display a scannable QR code for the Control invite link or key"
+                    >
+                      ⊞ QR Code
+                    </button>
                   </div>
                 </div>
 
@@ -290,7 +315,9 @@ export const ServerModeView: React.FC<ServerModeViewProps> = ({
                       Waterfall, independent VFO inside span, audio &amp; local decoders only
                     </span>
                   </div>
-                  <div className="remote-key-val mono">{creds.listenKey}</div>
+                  <div className="remote-key-val mono">
+                    {maskKeys ? `${creds.roomId}:rx-••••••••••` : creds.listenKey}
+                  </div>
                   <div className="remote-key-actions">
                     <button
                       type="button"
@@ -306,6 +333,24 @@ export const ServerModeView: React.FC<ServerModeViewProps> = ({
                     >
                       {copiedId === 'rx-url' ? '✓ Copied Link' : 'Copy Invite Link'}
                     </button>
+                    <button
+                      type="button"
+                      className="btn-tiny"
+                      onClick={() => setQrModalRole('readonly')}
+                      title="Display a scannable QR code for the Read-Only invite link or key"
+                    >
+                      ⊞ QR Code
+                    </button>
+                    {onRotateListenKeyAndKick && (
+                      <button
+                        type="button"
+                        className="btn-tiny btn-warn"
+                        onClick={() => onRotateListenKeyAndKick()}
+                        title="Disconnect all Read-Only listeners and mint a fresh Read-Only key (keeps Control clients connected)"
+                      >
+                        ⟲ Kick Readers &amp; Rotate RX
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -527,6 +572,21 @@ export const ServerModeView: React.FC<ServerModeViewProps> = ({
           </section>
         </div>
       </div>
+      {creds && qrModalRole && (
+        <QrShareModal
+          open={true}
+          role={qrModalRole}
+          roomId={creds.roomId}
+          shareKey={qrModalRole === 'control' ? creds.controlKey : creds.listenKey}
+          readerCount={qrModalRole === 'readonly' ? readerCount : undefined}
+          onKickReadersAndRotate={
+            qrModalRole === 'readonly' && onRotateListenKeyAndKick
+              ? async () => onRotateListenKeyAndKick()
+              : undefined
+          }
+          onClose={() => setQrModalRole(null)}
+        />
+      )}
     </div>
   );
 };

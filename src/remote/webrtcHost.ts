@@ -12,6 +12,7 @@ import {
   encodeManualSignalBlob,
   generateRoomCredentials,
   packIqWireFrame,
+  rotateListenCredentials,
   verifyRoomKey,
   type IqWireEncoding,
   type PeerJsServerConfig,
@@ -151,12 +152,78 @@ export class WebRtcSdrHost {
   async rotateCredentials(): Promise<RoomCredentials> {
     this.credentials = generateRoomCredentials();
     this.callbacks.onLog?.(`Rotated room keys → ${this.credentials.roomId}`);
+    const readerCount = this.getReaderCount();
+    for (const peer of this.peers.values()) {
+      if (peer.authenticated && peer.role === 'control') {
+        this.sendCtrl(peer, {
+          type: 'listenKeyUpdated',
+          listenKey: this.credentials.listenKey,
+          roomId: this.credentials.roomId,
+          readerCount,
+        });
+      }
+    }
     if (this.signaling) {
       await this.startSignaling(this.serverConfig);
     } else {
       this.emitStatus();
     }
     return this.credentials;
+  }
+
+  /**
+   * Rotates only the Read-Only key (preserving Room ID & Control access) and optionally
+   * kicks all currently connected Read-Only listeners.
+   */
+  rotateListenKeyOnly(
+    kickReaders = true,
+    actorName = 'Host',
+  ): { listenKey: string; kickedCount: number } {
+    this.credentials = rotateListenCredentials(this.credentials);
+    let kickedCount = 0;
+    if (kickReaders) {
+      for (const peer of Array.from(this.peers.values())) {
+        if (peer.authenticated && peer.role === 'readonly') {
+          kickedCount++;
+          this.kickPeer(peer.id, 'Read-Only key rotated by controller');
+        }
+      }
+    }
+    const remainingReaders = kickReaders ? 0 : this.getReaderCount();
+    for (const peer of this.peers.values()) {
+      if (peer.authenticated && peer.role === 'control') {
+        this.sendCtrl(peer, {
+          type: 'listenKeyUpdated',
+          listenKey: this.credentials.listenKey,
+          roomId: this.credentials.roomId,
+          readerCount: remainingReaders,
+        });
+      }
+    }
+    this.callbacks.onLog?.(
+      kickReaders
+        ? `${actorName} rotated Read-Only key & kicked ${kickedCount} listener${kickedCount === 1 ? '' : 's'}`
+        : `${actorName} rotated Read-Only key`,
+    );
+    this.emitStatus();
+    return { listenKey: this.credentials.listenKey, kickedCount };
+  }
+
+  private getReaderCount(): number {
+    let count = 0;
+    for (const peer of this.peers.values()) {
+      if (peer.authenticated && peer.role === 'readonly') count++;
+    }
+    return count;
+  }
+
+  private broadcastReaderCount(): void {
+    const count = this.getReaderCount();
+    for (const peer of this.peers.values()) {
+      if (peer.authenticated && peer.role === 'control') {
+        this.sendCtrl(peer, { type: 'readerCount', count });
+      }
+    }
   }
 
   setEncoding(encoding: IqWireEncoding): void {
@@ -182,7 +249,13 @@ export class WebRtcSdrHost {
     const peer = this.peers.get(peerId);
     if (!peer || !peer.authenticated) return;
     peer.role = role;
-    this.sendCtrl(peer, { type: 'roleChanged', role });
+    const readerCount = this.getReaderCount();
+    this.sendCtrl(peer, {
+      type: 'roleChanged',
+      role,
+      ...(role === 'control' ? { listenKey: this.credentials.listenKey, readerCount } : {}),
+    });
+    this.broadcastReaderCount();
     this.callbacks.onLog?.(
       `${peer.name} role changed to ${role === 'control' ? 'CONTROL' : 'READ-ONLY'}`,
     );
@@ -429,7 +502,13 @@ export class WebRtcSdrHost {
         deviceInfo: dev,
         hwState: this.callbacks.getHardwareState(),
         encoding: this.encoding,
+        ...(role === 'control'
+          ? { listenKey: this.credentials.listenKey, readerCount: this.getReaderCount() }
+          : {}),
       });
+      if (role === 'readonly') {
+        this.broadcastReaderCount();
+      }
       this.callbacks.onLog?.(
         `${peer.name} joined (${role === 'control' ? 'CONTROL' : 'READ-ONLY'})`,
       );
@@ -441,6 +520,26 @@ export class WebRtcSdrHost {
 
     if (msg.type === 'ping') {
       this.sendCtrl(peer, { type: 'pong', t: msg.t });
+      return;
+    }
+
+    if (msg.type === 'rotateListenKey') {
+      if (peer.role !== 'control') {
+        this.sendCtrl(peer, {
+          type: 'cmdResult',
+          id: msg.id,
+          ok: false,
+          error: 'Only Control clients can kick readers or rotate the Read-Only key.',
+        });
+        return;
+      }
+      const { kickedCount } = this.rotateListenKeyOnly(msg.kickReaders, peer.name);
+      this.sendCtrl(peer, {
+        type: 'cmdResult',
+        id: msg.id,
+        ok: true,
+        value: kickedCount,
+      });
       return;
     }
 
@@ -491,6 +590,7 @@ export class WebRtcSdrHost {
   private removePeer(peerId: string): void {
     const peer = this.peers.get(peerId);
     if (!peer) return;
+    const wasReader = peer.authenticated && peer.role === 'readonly';
     this.peers.delete(peerId);
     try {
       peer.ctrlDc?.close();
@@ -506,6 +606,9 @@ export class WebRtcSdrHost {
       peer.pc.close();
     } catch {
       // ignore
+    }
+    if (wasReader) {
+      this.broadcastReaderCount();
     }
     this.emitStatus();
   }

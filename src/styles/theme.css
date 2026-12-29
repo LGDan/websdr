@@ -12688,3 +12688,109 @@ input[type='checkbox']:focus-visible {
   font-size: 11.5px;
   color: #bae6fd;
 }
+
+.remote-key-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.remote-key-input-wrap input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* QR Code Share Modal */
+.qr-share-modal {
+  width: min(440px, 94vw);
+  background: rgba(15, 23, 42, 0.97);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.qr-share-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.qr-share-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.qr-share-title-row h3 {
+  margin: 0;
+  font-size: 15px;
+  color: #f8fafc;
+}
+
+.qr-share-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.qr-share-canvas-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(2, 6, 23, 0.65);
+  border: 1px solid rgba(51, 65, 85, 0.7);
+  border-radius: 10px;
+}
+
+.qr-share-svg {
+  width: min(236px, 68vw);
+  height: min(236px, 68vw);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  display: block;
+}
+
+.qr-share-key-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.qr-share-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.qr-share-danger-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(51, 65, 85, 0.75);
+}
+
+.qr-share-danger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qr-share-status {
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #a7f3d0;
+  font-size: 11px;
+}

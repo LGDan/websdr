@@ -39,6 +39,7 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'peerjs' | 'manual'>('peerjs');
   const [joinKey, setJoinKey] = useState(initialJoinKey);
+  const [showKey, setShowKey] = useState(false);
   const [clientName, setClientName] = useState(() => {
     try {
       return localStorage.getItem('websdr.remote.clientName.v1') || 'WebSDR Client';
@@ -163,14 +164,26 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
                   </span>
                 )}
               </div>
-              <input
-                type="text"
-                className="mono"
-                placeholder="e.g. cobalt-dipole-482:ctrl-... or paste Invite URL"
-                value={joinKey}
-                onChange={(e) => setJoinKey(e.target.value)}
-                autoFocus
-              />
+              <div className="remote-key-input-wrap">
+                <input
+                  type={showKey ? 'text' : 'password'}
+                  className="mono"
+                  placeholder="e.g. cobalt-dipole-482:ctrl-... or paste Invite URL"
+                  value={joinKey}
+                  onChange={(e) => setJoinKey(e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="btn-tiny"
+                  onClick={() => setShowKey((v) => !v)}
+                  title={showKey ? 'Hide key' : 'Reveal key'}
+                >
+                  {showKey ? 'Hide' : 'Show'}
+                </button>
+              </div>
             </label>
 
             <label className="remote-opt-field">
@@ -269,13 +282,25 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
           <div className="remote-connect-form">
             <label className="remote-opt-field">
               <span>1. Host&apos;s Control or Read-Only Key</span>
-              <input
-                type="text"
-                className="mono"
-                placeholder="cobalt-dipole-482:ctrl-... or :rx-..."
-                value={joinKey}
-                onChange={(e) => setJoinKey(e.target.value)}
-              />
+              <div className="remote-key-input-wrap">
+                <input
+                  type={showKey ? 'text' : 'password'}
+                  className="mono"
+                  placeholder="cobalt-dipole-482:ctrl-... or :rx-..."
+                  value={joinKey}
+                  onChange={(e) => setJoinKey(e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  className="btn-tiny"
+                  onClick={() => setShowKey((v) => !v)}
+                  title={showKey ? 'Hide key' : 'Reveal key'}
+                >
+                  {showKey ? 'Hide' : 'Show'}
+                </button>
+              </div>
             </label>
 
             <div className="remote-opt-field">
