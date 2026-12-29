@@ -32,7 +32,7 @@ const COLOR_HEX: Record<SourceAliasColor, string> = {
 const TG_PALETTE = ['#22d3ee', '#a78bfa', '#34d399', '#38bdf8', '#fb923c', '#f472b6'];
 const ROW_H_CSS = 28;
 
-type LaneGroupMode = 'channel' | 'talkgroup' | 'site';
+type LaneGroupMode = 'channel' | 'talkgroup' | 'radio' | 'site';
 
 interface TimelineLane {
   id: string;
@@ -84,6 +84,10 @@ function tgLaneId(tx: { dstIsGroup: boolean; dstId: number | null; timeslot: 1 |
 
 function siteLaneId(siteLabel?: string | null): string {
   return siteLabel && siteLabel.trim().length > 0 ? `site:${siteLabel}` : 'site:vfo';
+}
+
+function radioLaneId(srcId: number | null): string {
+  return srcId !== null && srcId > 0 ? `radio:${srcId}` : 'radio:unknown';
 }
 
 export const DmrTimeline: React.FC<DmrTimelineProps> = ({
@@ -298,6 +302,87 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
           isSpeaking: speakingChKey === 'cc',
           isPinned: dmrAudioFocus.mode === 'channel' && dmrAudioFocus.channelKey === 'cc',
           pinFocus: { mode: 'channel', channelKey: 'cc', label: 'Main VFO' },
+        });
+      }
+
+      return Array.from(map.values()).sort(
+        (a, b) => (order.get(a.id) ?? 999) - (order.get(b.id) ?? 999),
+      );
+    }
+
+    if (groupMode === 'radio') {
+      const map = new Map<string, TimelineLane>();
+
+      for (const tr of dmrTier3Traffics) {
+        if (!tr.srcId || tr.srcId <= 0) continue;
+        const id = radioLaneId(tr.srcId);
+        const speakingHere = speakingChKey === tr.channelKey && speakingSlot === tr.timeslot;
+        const existing = map.get(id);
+        if (existing) {
+          if (speakingHere) existing.isSpeaking = true;
+          continue;
+        }
+        ensureRank(id);
+        const label = resolveDmrLabel('radio', tr.srcId, dmrBook) ?? `Radio ${tr.srcId}`;
+        const col =
+          colorMap.get(makeDmrBookKey('radio', tr.srcId)) ??
+          TG_PALETTE[Math.abs(tr.srcId) % TG_PALETTE.length];
+        const isPinned = dmrAudioFocus.mode === 'radio' && dmrAudioFocus.radioId === tr.srcId;
+        map.set(id, {
+          id,
+          label,
+          sub: `ID ${tr.srcId}`,
+          accent: col,
+          isTraffic: true,
+          isSpeaking: speakingHere,
+          isPinned,
+          pinFocus: { mode: 'radio', radioId: tr.srcId, label },
+        });
+      }
+
+      for (const tx of transmissions) {
+        const id = radioLaneId(tx.srcId);
+        const speakingHere =
+          tx.active &&
+          tx.isSpeakingLive &&
+          speakingChKey === tx.channelKey &&
+          speakingSlot === tx.timeslot;
+        const existing = map.get(id);
+        if (existing) {
+          if (speakingHere) existing.isSpeaking = true;
+          continue;
+        }
+        ensureRank(id);
+        const hasId = tx.srcId !== null && tx.srcId > 0;
+        const label = hasId
+          ? (resolveDmrLabel('radio', tx.srcId, dmrBook, tx.talkerAlias) ?? `Radio ${tx.srcId}`)
+          : 'Unknown Radio';
+        const col =
+          (hasId ? colorMap.get(makeDmrBookKey('radio', tx.srcId!)) : undefined) ??
+          TG_PALETTE[Math.abs(tx.srcId ?? tx.timeslot) % TG_PALETTE.length];
+        const isPinned = hasId && dmrAudioFocus.mode === 'radio' && dmrAudioFocus.radioId === tx.srcId;
+        map.set(id, {
+          id,
+          label,
+          sub: hasId ? `ID ${tx.srcId}` : `TS${tx.timeslot}`,
+          accent: col,
+          isTraffic: tx.source === 'traffic',
+          isSpeaking: speakingHere,
+          isPinned,
+          pinFocus: hasId ? { mode: 'radio', radioId: tx.srcId!, label } : null,
+        });
+      }
+
+      if (map.size === 0) {
+        map.set('empty-radio', {
+          id: 'empty-radio',
+          label: 'Waiting…',
+          sub: 'Any Radio',
+          accent: '#64748b',
+          isTraffic: false,
+          isSpeaking: false,
+          isPinned: false,
+          pinFocus: null,
         });
       }
 
@@ -526,7 +611,9 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
                 )
               : mode === 'site'
                 ? siteLaneId(tx.siteLabel)
-                : tgLaneId(tx);
+                : mode === 'radio'
+                  ? radioLaneId(tx.srcId)
+                  : tgLaneId(tx);
           const laneIdx = laneIndexById.get(lid);
           if (laneIdx === undefined) continue;
 
@@ -558,11 +645,20 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
           }
 
           if (barW >= 44 * dpr) {
-            const srcLabel =
-              resolveDmrLabel('radio', tx.srcId, book, tx.talkerAlias) ??
-              (tx.srcId !== null ? String(tx.srcId) : 'Voice');
+            const barPrimaryLabel =
+              mode === 'radio'
+                ? `→ ${
+                    resolveDmrLabel(tx.dstIsGroup ? 'tg' : 'radio', tx.dstId, book) ??
+                    (tx.dstId !== null
+                      ? `${tx.dstIsGroup ? 'TG ' : 'Priv '}${tx.dstId}`
+                      : `TS${tx.timeslot}`)
+                  }`
+                : (resolveDmrLabel('radio', tx.srcId, book, tx.talkerAlias) ??
+                    (tx.srcId !== null ? String(tx.srcId) : 'Voice'));
             const suffix =
-              mode === 'talkgroup' && tx.lpcn !== null && tx.lpcn < 4095 ? ` [L${tx.lpcn}]` : '';
+              (mode === 'talkgroup' || mode === 'radio') && tx.lpcn !== null && tx.lpcn < 4095
+                ? ` [L${tx.lpcn}]`
+                : '';
             bCtx.globalAlpha = 0.95;
             bCtx.fillStyle = '#040812';
             bCtx.font = `700 ${Math.round(8.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
@@ -571,7 +667,7 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
             bCtx.rect(x0 + 3 * dpr, y0, barW - 6 * dpr, barH);
             bCtx.clip();
             bCtx.fillText(
-              `${tx.clipId ? '▶ ' : ''}${srcLabel}${suffix}`,
+              `${tx.clipId ? '▶ ' : ''}${barPrimaryLabel}${suffix}`,
               x0 + 4 * dpr,
               y0 + barH * 0.5 + 3 * dpr,
             );
@@ -677,6 +773,14 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
               title="One swimlane per Talkgroup (merges multi-LCN conversations onto one row)"
             >
               By Talkgroup
+            </button>
+            <button
+              type="button"
+              className={`dmr-seg-btn ${groupMode === 'radio' ? 'active' : ''}`}
+              onClick={() => setGroupMode('radio')}
+              title="One swimlane per Radio ID (shows every talkgroup & private call made by each radio; click lane to pin audio)"
+            >
+              By Radio
             </button>
             <button
               type="button"
@@ -789,7 +893,14 @@ export const DmrTimeline: React.FC<DmrTimelineProps> = ({
         {/* Sticky bottom time axis (never scrolls out of view) */}
         <div className="dmr-timeline-axis-row">
           <div className="dmr-timeline-axis-corner mono">
-            {lanes.length} {groupMode === 'channel' ? 'ch' : groupMode === 'site' ? 'site' : 'tg'}
+            {lanes.length}{' '}
+            {groupMode === 'channel'
+              ? 'ch'
+              : groupMode === 'site'
+                ? 'site'
+                : groupMode === 'radio'
+                  ? 'radio'
+                  : 'tg'}
           </div>
           <div className="dmr-timeline-axis-wrap">
             <canvas ref={axisCanvasRef} className="dmr-timeline-axis-canvas" />

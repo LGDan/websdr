@@ -1,17 +1,25 @@
 import React from 'react';
+import { parseJoinKey } from '../../remote/remoteProtocol';
 import { BuildStampBadge } from '../controls/BuildStampBadge';
 
 export type AppOperatingMode = 'local' | 'server' | 'client';
 
 interface ModeSplashScreenProps {
   webUsbSupported: boolean;
+  savedJoinKey?: string;
   onSelectMode: (mode: AppOperatingMode) => void;
+  onQuickReconnectClient?: () => void;
+  onForgetSavedJoinKey?: () => void;
 }
 
 export const ModeSplashScreen: React.FC<ModeSplashScreenProps> = ({
   webUsbSupported,
+  savedJoinKey = '',
   onSelectMode,
+  onQuickReconnectClient,
+  onForgetSavedJoinKey,
 }) => {
+  const parsedSaved = savedJoinKey ? parseJoinKey(savedJoinKey) : null;
   return (
     <div className="mode-splash-backdrop" role="dialog" aria-modal="true" aria-label="Choose WebSDR operating mode">
       <div className="mode-splash-card">
@@ -102,6 +110,44 @@ export const ModeSplashScreen: React.FC<ModeSplashScreenProps> = ({
             <span className="mode-choice-cta">Connect to Remote SDR →</span>
           </button>
         </div>
+
+        {parsedSaved && onQuickReconnectClient && (
+          <div className="mode-splash-reconnect">
+            <div className="mode-splash-reconnect-info">
+              <span className="device-meta">Last Remote Session:</span>
+              <strong className="mono">{parsedSaved.roomId}</strong>
+              {parsedSaved.hintRole && (
+                <span
+                  className={`sweep-pill ${
+                    parsedSaved.hintRole === 'control' ? 'emerald' : 'cyan'
+                  }`}
+                >
+                  {parsedSaved.hintRole === 'control' ? 'CONTROL' : 'READ-ONLY'}
+                </span>
+              )}
+            </div>
+            <div className="mode-splash-reconnect-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onQuickReconnectClient}
+                title="Reconnect immediately using your saved (masked) room key"
+              >
+                ↻ Reconnect Now
+              </button>
+              {onForgetSavedJoinKey && (
+                <button
+                  type="button"
+                  className="btn-tiny"
+                  onClick={onForgetSavedJoinKey}
+                  title="Remove saved remote room key from this browser"
+                >
+                  Forget
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="mode-splash-foot">
           <span>

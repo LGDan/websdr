@@ -11,6 +11,8 @@ import {
 
 interface ClientConnectModalProps {
   initialJoinKey?: string;
+  savedJoinKey?: string;
+  onForgetSavedJoinKey?: () => void;
   peerServerConfig: PeerJsServerConfig;
   onChangePeerServerConfig: (cfg: PeerJsServerConfig) => void;
   onConnectPeerJs: (joinKey: string, clientName: string) => Promise<void>;
@@ -28,6 +30,8 @@ interface ClientConnectModalProps {
 
 export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
   initialJoinKey = '',
+  savedJoinKey = '',
+  onForgetSavedJoinKey,
   peerServerConfig,
   onChangePeerServerConfig,
   onConnectPeerJs,
@@ -38,7 +42,7 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
   onBackToSplash,
 }) => {
   const [tab, setTab] = useState<'peerjs' | 'manual'>('peerjs');
-  const [joinKey, setJoinKey] = useState(initialJoinKey);
+  const [joinKey, setJoinKey] = useState(() => initialJoinKey || savedJoinKey);
   const [showKey, setShowKey] = useState(false);
   const [clientName, setClientName] = useState(() => {
     try {
@@ -58,8 +62,12 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
   const [copiedOffer, setCopiedOffer] = useState(false);
 
   useEffect(() => {
-    if (initialJoinKey) setJoinKey(initialJoinKey);
-  }, [initialJoinKey]);
+    if (initialJoinKey) {
+      setJoinKey(initialJoinKey);
+    } else if (savedJoinKey) {
+      setJoinKey((cur) => cur || savedJoinKey);
+    }
+  }, [initialJoinKey, savedJoinKey]);
 
   useEffect(() => {
     return () => {
@@ -183,6 +191,19 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
                 >
                   {showKey ? 'Hide' : 'Show'}
                 </button>
+                {savedJoinKey && joinKey === savedJoinKey && onForgetSavedJoinKey && (
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={() => {
+                      onForgetSavedJoinKey();
+                      setJoinKey('');
+                    }}
+                    title="Clear remembered key from this browser"
+                  >
+                    Forget
+                  </button>
+                )}
               </div>
             </label>
 
@@ -300,6 +321,19 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
                 >
                   {showKey ? 'Hide' : 'Show'}
                 </button>
+                {savedJoinKey && joinKey === savedJoinKey && onForgetSavedJoinKey && (
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={() => {
+                      onForgetSavedJoinKey();
+                      setJoinKey('');
+                    }}
+                    title="Clear remembered key from this browser"
+                  >
+                    Forget
+                  </button>
+                )}
               </div>
             </label>
 

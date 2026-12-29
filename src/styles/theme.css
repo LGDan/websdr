@@ -10391,6 +10391,18 @@ input[type='checkbox']:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.dmr-radio-card.is-live {
+  border-color: rgba(52, 211, 153, 0.55);
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.18);
+}
+
+.dmr-radio-live-pill {
+  color: #34d399;
+  font-weight: 700;
+  letter-spacing: 0.03em;
 }
 
 .dmr-radio-card-top,
@@ -12793,4 +12805,30 @@ input[type='checkbox']:focus-visible {
   border: 1px solid rgba(16, 185, 129, 0.45);
   color: #a7f3d0;
   font-size: 11px;
+}
+
+.mode-splash-reconnect {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(14, 165, 233, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.mode-splash-reconnect-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.mode-splash-reconnect-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }

@@ -549,6 +549,7 @@ export type DmrAudioFocus =
   | { mode: 'auto' }
   | { mode: 'channel'; channelKey: string; slot?: 1 | 2; label: string }
   | { mode: 'tg'; tgId: number; label: string }
+  | { mode: 'radio'; radioId: number; label: string }
   | { mode: 'private'; radioIds: number[]; label: string }
   | { mode: 'site'; siteLabel: string; label: string };
 

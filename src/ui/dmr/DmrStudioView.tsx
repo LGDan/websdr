@@ -209,6 +209,8 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
   const [convFilterKey, setConvFilterKey] = useState<string | null>(null);
   const convOrderRef = useRef<Map<string, { rank: number; lastSeenMs: number }>>(new Map());
   const convOrderSeqRef = useRef(0);
+  const radioOrderRef = useRef<Map<number, { rank: number; lastSeenMs: number }>>(new Map());
+  const radioOrderSeqRef = useRef(0);
   const [t3PlanOpen, setT3PlanOpen] = useState(false);
   const [selectedSiteKey, setSelectedSiteKey] = useState<string | null>(null);
   const [newTsccMhz, setNewTsccMhz] = useState('');
@@ -565,9 +567,37 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
     return list;
   }, [dmrTransmissions, contactByKey, dmrBook, convFilterKey]);
 
-  // Filtered & sorted seen radios
+  // Filtered & sorted seen radios with anti-flicker stable ordering:
+  // Concurrent live radios never leapfrog/swap cards on every burst; in 'recent' mode a radio
+  // only promotes back to the top after waking up from >= 20 s of silence.
   const seenRadiosFiltered = useMemo(() => {
     const raw = dmrState?.seenRadios ?? [];
+    if (raw.length === 0) {
+      radioOrderRef.current.clear();
+      return [];
+    }
+
+    const orderMap = radioOrderRef.current;
+    // Assign stable ranks oldest-first so most recently seen starts on top
+    const unseen = raw
+      .filter((r) => !orderMap.has(r.id))
+      .sort((a, b) => a.lastSeenMs - b.lastSeenMs || a.id - b.id);
+    for (const r of unseen) {
+      orderMap.set(r.id, {
+        rank: ++radioOrderSeqRef.current,
+        lastSeenMs: r.lastSeenMs,
+      });
+    }
+    for (const r of raw) {
+      const entry = orderMap.get(r.id)!;
+      if (r.lastSeenMs - entry.lastSeenMs >= 20_000) {
+        entry.rank = ++radioOrderSeqRef.current;
+      }
+      if (r.lastSeenMs > entry.lastSeenMs) {
+        entry.lastSeenMs = r.lastSeenMs;
+      }
+    }
+
     const q = radioQuery.trim().toLowerCase();
     const filtered = q
       ? raw.filter((r) => {
@@ -578,12 +608,22 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
       : [...raw];
 
     filtered.sort((a, b) => {
-      if (radioSort === 'calls') return b.callsCount - a.callsCount || b.lastSeenMs - a.lastSeenMs;
+      if (radioSort === 'calls') return b.callsCount - a.callsCount || a.id - b.id;
       if (radioSort === 'id') return a.id - b.id;
-      return b.lastSeenMs - a.lastSeenMs;
+      return (orderMap.get(b.id)?.rank ?? 0) - (orderMap.get(a.id)?.rank ?? 0) || a.id - b.id;
     });
     return filtered;
   }, [dmrState?.seenRadios, radioQuery, radioSort, contactByKey]);
+
+  const liveRadioIds = useMemo(() => {
+    const live = new Set<number>();
+    for (const tx of dmrTransmissions) {
+      if (tx.active && tx.srcId !== null && tx.srcId > 0) live.add(tx.srcId);
+    }
+    if (dmrState?.slot1?.active && dmrState.slot1.srcId) live.add(dmrState.slot1.srcId);
+    if (dmrState?.slot2?.active && dmrState.slot2.srcId) live.add(dmrState.slot2.srcId);
+    return live;
+  }, [dmrTransmissions, dmrState?.slot1, dmrState?.slot2]);
 
   // Filtered clips
   const filteredClips = useMemo(() => {
@@ -1684,8 +1724,9 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                     r.lastDstId,
                     dmrBook,
                   );
+                  const isLive = liveRadioIds.has(r.id);
                   return (
-                    <article key={r.id} className="dmr-radio-card">
+                    <article key={r.id} className={`dmr-radio-card ${isLive ? 'is-live' : ''}`}>
                       <div className="dmr-radio-card-top">
                         <div
                           className="dmr-avatar lg"
@@ -1717,7 +1758,11 @@ export const DmrStudioView: React.FC<DmrStudioViewProps> = ({
                       <div className="dmr-radio-stats mono">
                         <span>{r.callsCount} calls</span>
                         <span>TS{r.lastTimeslot} · CC{r.lastColorCode}</span>
-                        <span>{formatAge(r.lastSeenMs, nowMs)}</span>
+                        {isLive ? (
+                          <span className="dmr-radio-live-pill">● LIVE</span>
+                        ) : (
+                          <span>{formatAge(r.lastSeenMs, nowMs)}</span>
+                        )}
                       </div>
 
                       {r.lastDstId !== null && (

@@ -221,6 +221,28 @@ function decideDmrPlayLive(opts: {
     return false;
   }
 
+  if (dmrAudioFocus.mode === 'radio') {
+    const matched =
+      opts.srcId === dmrAudioFocus.radioId ||
+      (!opts.dstIsGroup && opts.dstId === dmrAudioFocus.radioId);
+    if (!matched) return false;
+    const ownerExpired =
+      !dmrAudioOwner || opts.now - dmrAudioOwner.lastAudioMs > DMR_AUDIO_OWNER_HOLD_MS;
+    if (
+      ownerExpired ||
+      (dmrAudioOwner!.channelKey === opts.channelKey && dmrAudioOwner!.slot === opts.slot)
+    ) {
+      dmrAudioOwner = {
+        source: opts.source,
+        channelKey: opts.channelKey,
+        slot: opts.slot,
+        lastAudioMs: opts.now,
+      };
+      return true;
+    }
+    return false;
+  }
+
   if (dmrAudioFocus.mode === 'private') {
     if (opts.dstIsGroup) return false;
     const ids = dmrAudioFocus.radioIds;
@@ -330,13 +352,17 @@ function buildMergedDmrState() {
       radiosMerged = true;
       for (const r of tr.seenRadios) {
         const prev = byRadioId.get(r.id);
-        if (!prev || r.lastSeenMs > prev.lastSeenMs) {
+        if (!prev) {
+          byRadioId.set(r.id, r);
+        } else {
+          const newer = r.lastSeenMs >= prev.lastSeenMs ? r : prev;
+          const older = newer === r ? prev : r;
           byRadioId.set(r.id, {
-            ...r,
-            talkerAlias: r.talkerAlias ?? prev?.talkerAlias ?? null,
-            lastGps: r.lastGps ?? prev?.lastGps ?? null,
-            lastText: r.lastText ?? prev?.lastText ?? null,
-            callsCount: (prev?.callsCount ?? 0) + r.callsCount,
+            ...newer,
+            talkerAlias: newer.talkerAlias ?? older.talkerAlias ?? null,
+            lastGps: newer.lastGps ?? older.lastGps ?? null,
+            lastText: newer.lastText ?? older.lastText ?? null,
+            callsCount: prev.callsCount + r.callsCount,
           });
         }
       }

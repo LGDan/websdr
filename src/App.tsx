@@ -629,6 +629,32 @@ export const App: React.FC = () => {
   const [isConnecting, setIsConnecting] = useState(false);
 
   // Local / WebRTC Server / WebRTC Client operating mode & startup splash
+  const REMOTE_LAST_KEY_STORAGE = 'websdr.remote.lastJoinKey.v1';
+  const [savedClientJoinKey, setSavedClientJoinKey] = useState<string>(() => {
+    try {
+      return localStorage.getItem(REMOTE_LAST_KEY_STORAGE)?.trim() ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const persistClientJoinKey = useCallback((key: string) => {
+    const clean = key.trim();
+    if (!clean) return;
+    setSavedClientJoinKey(clean);
+    try {
+      localStorage.setItem(REMOTE_LAST_KEY_STORAGE, clean);
+    } catch {
+      // ignore storage quota
+    }
+  }, []);
+  const handleForgetSavedJoinKey = useCallback(() => {
+    setSavedClientJoinKey('');
+    try {
+      localStorage.removeItem(REMOTE_LAST_KEY_STORAGE);
+    } catch {
+      // ignore
+    }
+  }, []);
   const [pendingUrlJoinKey, setPendingUrlJoinKey] = useState<string>(() => {
     try {
       const q = new URLSearchParams(window.location.search).get('join');
@@ -7359,6 +7385,7 @@ export const App: React.FC = () => {
           onProgress: setRemoteConnectProgress,
         });
         await attachAndStartSource(source, hwState);
+        persistClientJoinKey(joinKey);
         setPendingUrlJoinKey('');
         setClientConnectOpen(false);
         setRemoteConnectProgress(null);
@@ -7369,7 +7396,7 @@ export const App: React.FC = () => {
         setIsConnecting(false);
       }
     },
-    [attachAndStartSource, makeRemoteClientCallbacks, peerServerConfig],
+    [attachAndStartSource, makeRemoteClientCallbacks, peerServerConfig, persistClientJoinKey],
   );
 
   const handleCompleteManualRemote = useCallback(
@@ -7391,6 +7418,7 @@ export const App: React.FC = () => {
           setRemoteConnectProgress,
         );
         await attachAndStartSource(source, hwState);
+        persistClientJoinKey(key);
         setPendingUrlJoinKey('');
         setClientConnectOpen(false);
         setRemoteConnectProgress(null);
@@ -7401,8 +7429,24 @@ export const App: React.FC = () => {
         setIsConnecting(false);
       }
     },
-    [attachAndStartSource, makeRemoteClientCallbacks],
+    [attachAndStartSource, makeRemoteClientCallbacks, persistClientJoinKey],
   );
+
+  const handleQuickReconnectClient = useCallback(() => {
+    if (!savedClientJoinKey) return;
+    stopHostIfRunning();
+    setShowModeSplash(false);
+    setAppMode('client');
+    setServerDashboardOpen(false);
+    setClientConnectOpen(true);
+    let name = 'WebSDR Client';
+    try {
+      name = localStorage.getItem('websdr.remote.clientName.v1') || name;
+    } catch {
+      // ignore
+    }
+    void handleConnectRemotePeerJs(savedClientJoinKey, name);
+  }, [handleConnectRemotePeerJs, savedClientJoinKey, stopHostIfRunning]);
 
   const handleKickReadersAndRotate = useCallback(async () => {
     const src = sourceRef.current;
@@ -8187,13 +8231,18 @@ export const App: React.FC = () => {
         {showModeSplash && (
           <ModeSplashScreen
             webUsbSupported={webUsbSupported}
+            savedJoinKey={savedClientJoinKey}
             onSelectMode={(m) => void handleSelectAppMode(m)}
+            onQuickReconnectClient={handleQuickReconnectClient}
+            onForgetSavedJoinKey={handleForgetSavedJoinKey}
           />
         )}
 
         {clientConnectOpen && !showModeSplash && (
           <ClientConnectModal
             initialJoinKey={pendingUrlJoinKey}
+            savedJoinKey={savedClientJoinKey}
+            onForgetSavedJoinKey={handleForgetSavedJoinKey}
             peerServerConfig={peerServerConfig}
             onChangePeerServerConfig={setPeerServerConfig}
             onConnectPeerJs={handleConnectRemotePeerJs}
@@ -8484,13 +8533,18 @@ export const App: React.FC = () => {
       {showModeSplash && (
         <ModeSplashScreen
           webUsbSupported={webUsbSupported}
+          savedJoinKey={savedClientJoinKey}
           onSelectMode={(m) => void handleSelectAppMode(m)}
+          onQuickReconnectClient={handleQuickReconnectClient}
+          onForgetSavedJoinKey={handleForgetSavedJoinKey}
         />
       )}
 
       {clientConnectOpen && !showModeSplash && (
         <ClientConnectModal
           initialJoinKey={pendingUrlJoinKey}
+          savedJoinKey={savedClientJoinKey}
+          onForgetSavedJoinKey={handleForgetSavedJoinKey}
           peerServerConfig={peerServerConfig}
           onChangePeerServerConfig={setPeerServerConfig}
           onConnectPeerJs={handleConnectRemotePeerJs}
