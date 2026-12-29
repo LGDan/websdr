@@ -611,6 +611,9 @@ export const App: React.FC = () => {
   const [rnnoiseError, setRnnoiseError] = useState<string | null>(null);
   const [iqRecording, setIqRecording] = useState(false);
   const [iqRecordElapsedSec, setIqRecordElapsedSec] = useState(0);
+  const [sweepIqRecPeakId, setSweepIqRecPeakId] = useState<string | null>(null);
+  const [sweepIqRecTuning, setSweepIqRecTuning] = useState(false);
+  const sweepIqRecTokenRef = useRef(0);
 
   // Auto-Monitor / multi-channel scanner state
   const [monitorChannels, setMonitorChannels] = useState<MonitorChannel[]>(initialMonitor.channels);
@@ -2108,6 +2111,10 @@ export const App: React.FC = () => {
         } else {
           setIqRecording(msg.recording);
           setIqRecordElapsedSec(msg.elapsedSec);
+          if (!msg.recording) {
+            setSweepIqRecPeakId(null);
+            setSweepIqRecTuning(false);
+          }
         }
       } else if (msg.type === 'iqRecordingReady') {
         const rec = msg.recording;
@@ -2264,6 +2271,9 @@ export const App: React.FC = () => {
   const disconnectCurrent = useCallback(async () => {
     sweepAbortRef.current = true;
     sweepFftListenerRef.current = null;
+    sweepIqRecTokenRef.current += 1;
+    setSweepIqRecPeakId(null);
+    setSweepIqRecTuning(false);
     const src = sourceRef.current;
     sourceRef.current = null;
     if (src) {
@@ -6268,6 +6278,9 @@ export const App: React.FC = () => {
   const handleStopSweep = useCallback(() => {
     sweepAbortRef.current = true;
     sweepFftListenerRef.current = null;
+    sweepIqRecTokenRef.current += 1;
+    setSweepIqRecPeakId(null);
+    setSweepIqRecTuning(false);
     sweepRunningRef.current = false;
     setSweepStatus((prev) => ({ ...prev, running: false, currentFreqHz: null, etaMs: 0 }));
   }, []);
@@ -6533,6 +6546,75 @@ export const App: React.FC = () => {
     [handleStopSweep, postToWorker],
   );
 
+  const handleRecordSweepPeakIq = useCallback(
+    async (peak: SweepPeak) => {
+      // Clicking the active row's button stops early and downloads immediately
+      if (sweepIqRecPeakId === peak.id) {
+        sweepIqRecTokenRef.current += 1;
+        if (iqRecording) {
+          postToWorker({ type: 'stopIqRecord' });
+        } else {
+          setSweepIqRecTuning(false);
+          setSweepIqRecPeakId(null);
+        }
+        return;
+      }
+
+      const src = sourceRef.current;
+      if (!src) return;
+
+      if (sweepRunningRef.current) {
+        handleStopSweep();
+      }
+      if (iqRecording) {
+        postToWorker({ type: 'stopIqRecord' });
+      }
+
+      const token = ++sweepIqRecTokenRef.current;
+      setDetectiveCapturing(false);
+      setSweepIqRecPeakId(peak.id);
+      setSweepIqRecTuning(true);
+
+      // Offset-tune 200 kHz below target so the RTL-SDR DC spike stays outside the recorded 256 kSPS baseband
+      const fs = radioRef.current.sampleRateHz;
+      const offsetHz = Math.min(200_000, Math.max(80_000, Math.round(fs * 0.2)));
+      const centerFreqHz = Math.max(500_000, Math.round(peak.freqHz - offsetHz));
+      const vfoOffsetHz = Math.round(peak.freqHz - centerFreqHz);
+
+      try {
+        await src.setCenterFrequency(centerFreqHz);
+        if (sweepIqRecTokenRef.current !== token || !sourceRef.current) return;
+        setRadio((prev) => ({
+          ...prev,
+          centerFreqHz,
+          vfoOffsetHz,
+        }));
+        postToWorker({
+          type: 'config',
+          partial: { centerFreqHz, vfoOffsetHz },
+        });
+
+        // Allow PLL & USB transfer buffers to settle before capturing I/Q
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 220);
+        });
+        if (sweepIqRecTokenRef.current !== token || !sourceRef.current) return;
+
+        setSweepIqRecTuning(false);
+        setIqRecording(true);
+        setIqRecordElapsedSec(0);
+        postToWorker({ type: 'startIqRecord', maxDurationSec: 5, purpose: 'download' });
+      } catch (err) {
+        if (sweepIqRecTokenRef.current === token) {
+          setSweepIqRecTuning(false);
+          setSweepIqRecPeakId(null);
+          setErrorMessage(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+    [handleStopSweep, iqRecording, postToWorker, sweepIqRecPeakId],
+  );
+
   const handleAddLabelFromSweepPeak = useCallback(
     (peak: SweepPeak) => {
       handleAddLabel({
@@ -6674,6 +6756,11 @@ export const App: React.FC = () => {
         onRenameSavedSweep={(id, name) => void handleRenameSavedSweep(id, name)}
         onDeleteSavedSweep={(id) => void handleDeleteSavedSweep(id)}
         onTuneToPeak={(f, pk) => void handleTuneToSweepPeak(f, pk)}
+        iqRecording={iqRecording}
+        iqRecordElapsedSec={iqRecordElapsedSec}
+        recordingPeakId={sweepIqRecPeakId}
+        recordingPeakTuning={sweepIqRecTuning}
+        onRecordPeakIq={(pk) => void handleRecordSweepPeakIq(pk)}
         onAddLabelFromPeak={handleAddLabelFromSweepPeak}
         onAddFavouriteFromPeak={handleAddFavouriteFromSweepPeak}
       />

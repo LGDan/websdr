@@ -84,6 +84,11 @@ export interface SweepViewProps {
   onRenameSavedSweep: (id: string, name: string) => void;
   onDeleteSavedSweep: (id: string) => void;
   onTuneToPeak: (freqHz: number, peak?: SweepPeak) => void;
+  iqRecording: boolean;
+  iqRecordElapsedSec: number;
+  recordingPeakId: string | null;
+  recordingPeakTuning: boolean;
+  onRecordPeakIq: (peak: SweepPeak) => void;
   onAddLabelFromPeak: (peak: SweepPeak) => void;
   onAddFavouriteFromPeak: (peak: SweepPeak) => void;
 }
@@ -138,6 +143,11 @@ export const SweepView: React.FC<SweepViewProps> = ({
   onRenameSavedSweep,
   onDeleteSavedSweep,
   onTuneToPeak,
+  iqRecording,
+  iqRecordElapsedSec,
+  recordingPeakId,
+  recordingPeakTuning,
+  onRecordPeakIq,
   onAddLabelFromPeak,
   onAddFavouriteFromPeak,
 }) => {
@@ -1099,6 +1109,28 @@ export const SweepView: React.FC<SweepViewProps> = ({
                             title={`Jump to Spectrum view tuned to ${(pk.freqHz / 1e6).toFixed(4)} MHz (${pk.suggestedMode})`}
                           >
                             Tune ↗
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn-tiny ${recordingPeakId === pk.id ? 'btn-rec-active' : ''}`}
+                            disabled={
+                              !connected ||
+                              (recordingPeakId !== pk.id && (recordingPeakId !== null || iqRecording))
+                            }
+                            onClick={() => onRecordPeakIq(pk)}
+                            title={
+                              !connected
+                                ? 'Connect an RTL-SDR or Demo Simulator to record IQ'
+                                : recordingPeakId === pk.id
+                                  ? 'Click to stop early and download 256 kSPS Stereo I/Q WAV (auto-saves at 5.0s)'
+                                  : `Tune to ${(pk.freqHz / 1e6).toFixed(4)} MHz (with 200 kHz DC-avoidance offset) and record a 5s 256 kSPS Stereo I/Q WAV`
+                            }
+                          >
+                            {recordingPeakId === pk.id
+                              ? recordingPeakTuning
+                                ? 'Tuning…'
+                                : `■ ${iqRecordElapsedSec.toFixed(1)}s`
+                              : '● IQ'}
                           </button>
                           <button
                             type="button"
