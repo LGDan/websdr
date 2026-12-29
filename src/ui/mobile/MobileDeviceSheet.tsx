@@ -5,6 +5,7 @@ import {
   type DeviceInfo,
   type DspTelemetry,
 } from '../../types/sdr';
+import { BuildStampBadge } from '../controls/BuildStampBadge';
 import { useIsStandalonePwa } from './useIsMobileLayout';
 
 interface MobileDeviceSheetProps {
@@ -308,6 +309,10 @@ export const MobileDeviceSheet: React.FC<MobileDeviceSheetProps> = ({
               {!webUsbSupported &&
                 ' Note: This mobile browser does not expose WebUSB — use Chrome on Android for direct RTL-SDR USB-C, or run the built-in RF & Milky Way simulators here.'}
             </p>
+            <div className="m-build-stamp-row">
+              <span className="m-build-stamp-label">Build Version</span>
+              <BuildStampBadge />
+            </div>
           </section>
         </div>
       </div>

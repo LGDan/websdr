@@ -1,6 +1,7 @@
 import React from 'react';
 import { REGION_PROFILES, type RegionId } from '../../data/regionProfiles';
 import { STANDARD_SAMPLE_RATES, type DeviceInfo, type DspTelemetry } from '../../types/sdr';
+import { BuildStampBadge } from './BuildStampBadge';
 import { ErrorStrip } from './ErrorStrip';
 
 export type MainViewMode = 'spectrum' | 'radar' | 'packets' | 'dmr' | 'sweep' | 'astronomy';
@@ -76,7 +77,10 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
       <div className="brand-group">
         <div className={`status-dot ${isConnected ? 'active' : ''}`} />
         <div className="brand-title">
-          <strong>WebSDR</strong>
+          <div className="brand-title-row">
+            <strong>WebSDR</strong>
+            <BuildStampBadge compact />
+          </div>
           <span className="brand-sub">RTL-SDR WebUSB Receiver</span>
         </div>
         {deviceInfo ? (

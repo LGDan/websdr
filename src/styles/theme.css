@@ -85,6 +85,12 @@ body,
   flex-shrink: 0;
 }
 
+.brand-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .brand-title strong {
   font-size: 14px;
   letter-spacing: 0.03em;
@@ -92,6 +98,74 @@ body,
 
 .brand-sub {
   font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.build-stamp-badge {
+  --stamp-hue: 205;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid hsla(var(--stamp-hue), 72%, 62%, 0.34);
+  background: hsla(var(--stamp-hue), 72%, 52%, 0.11);
+  color: hsl(var(--stamp-hue), 78%, 80%);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.build-stamp-badge:hover {
+  background: hsla(var(--stamp-hue), 72%, 52%, 0.22);
+  border-color: hsla(var(--stamp-hue), 78%, 68%, 0.65);
+  color: #f8fafc;
+}
+
+.build-stamp-badge.is-copied {
+  border-color: rgba(52, 211, 153, 0.7);
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.build-stamp-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: hsl(var(--stamp-hue), 85%, 64%);
+  box-shadow: 0 0 6px hsla(var(--stamp-hue), 85%, 64%, 0.7);
+  flex-shrink: 0;
+}
+
+.build-stamp-badge.is-copied .build-stamp-dot {
+  background: #34d399;
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.8);
+}
+
+.build-stamp-hash {
+  color: var(--text-muted);
+  font-weight: 500;
+  padding-left: 4px;
+  border-left: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.m-build-stamp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.m-build-stamp-label {
+  font-size: 11px;
   color: var(--text-muted);
 }
 
