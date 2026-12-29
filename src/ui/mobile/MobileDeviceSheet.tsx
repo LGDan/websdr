@@ -77,6 +77,7 @@ export const MobileDeviceSheet: React.FC<MobileDeviceSheetProps> = ({
   if (!open) return null;
 
   const isLiveUsb = deviceInfo?.source === 'webusb';
+  const isRemote = deviceInfo?.source === 'webrtc';
   const isSim = deviceInfo?.source === 'synthetic';
   const gainIdx = Math.max(
     0,
@@ -115,7 +116,7 @@ export const MobileDeviceSheet: React.FC<MobileDeviceSheetProps> = ({
                 </div>
                 <div className="m-device-sub">
                   {deviceInfo
-                    ? `${isLiveUsb ? 'WebUSB RTL-SDR' : 'Virtual RF Simulator'} · ${deviceInfo.tunerName} · ${telemetry.droppedBuffers} drops`
+                    ? `${isRemote ? 'Remote WebRTC SDR' : isLiveUsb ? 'WebUSB RTL-SDR' : 'Virtual RF Simulator'} · ${deviceInfo.tunerName} · ${telemetry.droppedBuffers} drops`
                     : 'Connect an RTL-SDR via USB-C OTG or launch the built-in RF simulator'}
                 </div>
               </div>

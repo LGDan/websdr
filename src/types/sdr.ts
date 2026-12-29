@@ -14,7 +14,7 @@ export type DirectSamplingMode = 0 | 1 | 2; // 0 = Off, 1 = I-ADC, 2 = Q-ADC (Bl
 
 export type ColormapName = 'classic' | 'viridis' | 'magma' | 'turbo' | 'grayscale';
 
-export type SourceKind = 'webusb' | 'synthetic';
+export type SourceKind = 'webusb' | 'synthetic' | 'webrtc';
 
 export interface DeviceInfo {
   source: SourceKind;

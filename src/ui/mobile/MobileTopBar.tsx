@@ -74,6 +74,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   const [packetMenuOpen, setPacketMenuOpen] = useState(false);
 
   const isLiveUsb = deviceInfo?.source === 'webusb';
+  const isRemote = deviceInfo?.source === 'webrtc';
   const isSim = deviceInfo?.source === 'synthetic';
   const msps =
     deviceInfo && telemetry.samplesPerSecond > 50_000
@@ -90,23 +91,27 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
       <div className="m-topbar-pill">
         <button
           type="button"
-          className={`m-status-chip ${compactStatus ? 'compact' : ''} ${isLiveUsb ? 'usb' : isSim ? 'sim' : 'idle'}`}
+          className={`m-status-chip ${compactStatus ? 'compact' : ''} ${isLiveUsb || isRemote ? 'usb' : isSim ? 'sim' : 'idle'}`}
           onClick={onOpenDeviceSheet}
           aria-label="Open receiver and hardware settings"
         >
-          <span className={`m-status-dot ${isLiveUsb ? 'usb' : isSim ? 'sim' : 'idle'}`} />
+          <span className={`m-status-dot ${isLiveUsb || isRemote ? 'usb' : isSim ? 'sim' : 'idle'}`} />
           <span className="m-status-label">
             {isConnecting
               ? '…'
-              : isLiveUsb
+              : isRemote
                 ? compactStatus
-                  ? 'USB'
-                  : 'USB LIVE'
-                : isSim
-                  ? 'SIM'
-                  : compactStatus
-                    ? 'SDR'
-                    : 'Connect'}
+                  ? 'REM'
+                  : 'REMOTE'
+                : isLiveUsb
+                  ? compactStatus
+                    ? 'USB'
+                    : 'USB LIVE'
+                  : isSim
+                    ? 'SIM'
+                    : compactStatus
+                      ? 'SDR'
+                      : 'Connect'}
           </span>
         </button>
 

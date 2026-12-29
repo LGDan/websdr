@@ -92,6 +92,23 @@ import {
 } from './decoders/tempest/tempestEngine';
 import type { DspWorkerInbound, DspWorkerOutbound } from './dsp/protocol';
 import {
+  DEFAULT_PEERJS_SERVER,
+  type IqWireEncoding,
+  type PeerJsServerConfig,
+  type RemoteHardwareOp,
+  type RemoteHardwareState,
+  type RemoteRole,
+} from './remote/remoteProtocol';
+import {
+  WebRtcIqSource,
+  type ManualClientOfferHandle,
+  type RemoteLinkStats,
+} from './remote/webrtcClientSource';
+import { WebRtcSdrHost, type WebRtcHostStatus } from './remote/webrtcHost';
+import { ClientConnectModal } from './ui/remote/ClientConnectModal';
+import { ModeSplashScreen, type AppOperatingMode } from './ui/remote/ModeSplashScreen';
+import { ServerModeView } from './ui/remote/ServerModeView';
+import {
   parseIqWavBuffer,
   type SignalDetectiveReport,
 } from './dsp/signalDetective';
@@ -609,6 +626,39 @@ export const App: React.FC = () => {
   const [display, setDisplay] = useState<DisplayConfig>(INITIAL_DISPLAY);
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
+
+  // Local / WebRTC Server / WebRTC Client operating mode & startup splash
+  const initialUrlJoinKey = useMemo(() => {
+    try {
+      const q = new URLSearchParams(window.location.search).get('join');
+      return q ? q.trim() : '';
+    } catch {
+      return '';
+    }
+  }, []);
+  const [appMode, setAppMode] = useState<AppOperatingMode>(() =>
+    initialUrlJoinKey ? 'client' : 'local',
+  );
+  const [showModeSplash, setShowModeSplash] = useState<boolean>(() => !initialUrlJoinKey);
+  const [serverDashboardOpen, setServerDashboardOpen] = useState(false);
+  const [clientConnectOpen, setClientConnectOpen] = useState<boolean>(() =>
+    Boolean(initialUrlJoinKey),
+  );
+  const [peerServerConfig, setPeerServerConfig] = useState<PeerJsServerConfig>(
+    DEFAULT_PEERJS_SERVER,
+  );
+  const [hostStatus, setHostStatus] = useState<WebRtcHostStatus | null>(null);
+  const [serverLogs, setServerLogs] = useState<string[]>([]);
+  const [remoteRole, setRemoteRole] = useState<RemoteRole | null>(null);
+  const [remoteRoomId, setRemoteRoomId] = useState<string | null>(null);
+  const [remoteLinkStats, setRemoteLinkStats] = useState<RemoteLinkStats | null>(null);
+  const [remoteConnectProgress, setRemoteConnectProgress] = useState<string | null>(null);
+  const [remoteConnectError, setRemoteConnectError] = useState<string | null>(null);
+  const webrtcHostRef = useRef<WebRtcSdrHost | null>(null);
+  const remoteRoleRef = useRef<RemoteRole | null>(null);
+  remoteRoleRef.current = remoteRole;
+  const deviceInfoRef = useRef<DeviceInfo | null>(null);
+  deviceInfoRef.current = deviceInfo;
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [telemetry, setTelemetry] = useState<DspTelemetry>(INITIAL_TELEMETRY);
   const [clearSignal, setClearSignal] = useState(0);
@@ -2333,6 +2383,9 @@ export const App: React.FC = () => {
     }
     audioRef.current?.clearBuffer();
     setDeviceInfo(null);
+    setRemoteRole(null);
+    setRemoteRoomId(null);
+    setRemoteLinkStats(null);
     setIqRecording(false);
     setIqRecordElapsedSec(0);
     setDetectiveCapturing(false);
@@ -2517,7 +2570,7 @@ export const App: React.FC = () => {
   }, [webUsbSupported, disconnectCurrent]);
 
   const attachAndStartSource = useCallback(
-    async (source: IQSource) => {
+    async (source: IQSource, remoteInitialHw?: RemoteHardwareState) => {
       await disconnectCurrent();
       sourceRef.current = source;
 
@@ -2532,32 +2585,60 @@ export const App: React.FC = () => {
         // Non-fatal
       }
 
-      const r = radioRef.current;
-      const actualRate = await source.setSampleRate(r.sampleRateHz);
-      await source.setPpmCorrection(r.ppmCorrection);
-      await source.setDirectSampling(r.directSampling);
-      await source.setCenterFrequency(r.centerFreqHz);
-      await source.setAutoGain(r.autoGain);
-      if (!r.autoGain) {
-        await source.setGain(r.gainTenthsDb);
+      if (source.info.source === 'webrtc' && remoteInitialHw) {
+        setRadio((prev) => ({
+          ...prev,
+          centerFreqHz: remoteInitialHw.centerFreqHz,
+          vfoOffsetHz: 0,
+          sampleRateHz: remoteInitialHw.sampleRateHz,
+          gainTenthsDb: remoteInitialHw.gainTenthsDb,
+          autoGain: remoteInitialHw.autoGain,
+          ppmCorrection: remoteInitialHw.ppmCorrection,
+          directSampling: remoteInitialHw.directSampling,
+          biasTee: remoteInitialHw.biasTee,
+        }));
+        setDeviceInfo(source.info);
+        setClearSignal((n) => n + 1);
+        postToWorker({
+          type: 'config',
+          partial: {
+            centerFreqHz: remoteInitialHw.centerFreqHz,
+            vfoOffsetHz: 0,
+            sampleRateHz: remoteInitialHw.sampleRateHz,
+            audioSampleRateHz,
+          },
+        });
+      } else {
+        const r = radioRef.current;
+        const actualRate = await source.setSampleRate(r.sampleRateHz);
+        await source.setPpmCorrection(r.ppmCorrection);
+        await source.setDirectSampling(r.directSampling);
+        await source.setCenterFrequency(r.centerFreqHz);
+        await source.setAutoGain(r.autoGain);
+        if (!r.autoGain) {
+          await source.setGain(r.gainTenthsDb);
+        }
+        await source.setBiasTee(r.biasTee);
+
+        setRadio((prev) => ({ ...prev, sampleRateHz: actualRate }));
+        setDeviceInfo(source.info);
+        setClearSignal((n) => n + 1);
+
+        postToWorker({
+          type: 'config',
+          partial: {
+            centerFreqHz: r.centerFreqHz,
+            sampleRateHz: actualRate,
+            audioSampleRateHz,
+          },
+        });
       }
-      await source.setBiasTee(r.biasTee);
-
-      setRadio((prev) => ({ ...prev, sampleRateHz: actualRate }));
-      setDeviceInfo(source.info);
-      setClearSignal((n) => n + 1);
-
-      postToWorker({
-        type: 'config',
-        partial: {
-          centerFreqHz: r.centerFreqHz,
-          sampleRateHz: actualRate,
-          audioSampleRateHz,
-        },
-      });
 
       await source.startStreaming(
         (chunk) => {
+          if (source.info.source !== 'webrtc') {
+            webrtcHostRef.current?.broadcastIq(chunk);
+          }
           const transferable: ArrayBuffer =
             chunk.buffer instanceof ArrayBuffer &&
             chunk.byteOffset === 0 &&
@@ -2794,6 +2875,11 @@ export const App: React.FC = () => {
       if (Math.abs(offsetFromCenter) <= comfortLimit) {
         setRadio((prev) => ({ ...prev, vfoOffsetHz: offsetFromCenter }));
         postToWorker({ type: 'config', partial: { vfoOffsetHz: offsetFromCenter } });
+      } else if (sourceRef.current?.info.source === 'webrtc' && remoteRoleRef.current === 'readonly') {
+        const clamped = Math.max(-comfortLimit, Math.min(comfortLimit, offsetFromCenter));
+        setRadio((prev) => ({ ...prev, vfoOffsetHz: clamped }));
+        postToWorker({ type: 'config', partial: { vfoOffsetHz: clamped } });
+        setErrorMessage('Read-only remote session: VFO clamped inside current host span.');
       } else {
         try {
           if (sourceRef.current) {
@@ -2829,6 +2915,9 @@ export const App: React.FC = () => {
 
   const handlePanCenterFrequency = useCallback(
     (targetCenterHz: number) => {
+      if (sourceRef.current?.info.source === 'webrtc' && remoteRoleRef.current === 'readonly') {
+        return;
+      }
       const clampedCenter = Math.max(500_000, Math.min(1_750_000_000, Math.round(targetCenterHz)));
 
       // Immediately update UI & DSP center frequency, preserving tuned VFO station inside span
@@ -7001,6 +7090,288 @@ export const App: React.FC = () => {
     [],
   );
 
+  // ---------------------------------------------------------------------------
+  // WebRTC Remote Server & Client Mode Lifecycle
+  // ---------------------------------------------------------------------------
+
+  const appendServerLog = useCallback((msg: string) => {
+    const stamp = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    setServerLogs((prev) => [`[${stamp}] ${msg}`, ...prev].slice(0, 60));
+  }, []);
+
+  const getLocalHardwareState = useCallback((): RemoteHardwareState => {
+    const r = radioRef.current;
+    return {
+      centerFreqHz: r.centerFreqHz,
+      sampleRateHz: r.sampleRateHz,
+      gainTenthsDb: r.gainTenthsDb,
+      autoGain: r.autoGain,
+      ppmCorrection: r.ppmCorrection,
+      directSampling: r.directSampling,
+      biasTee: r.biasTee,
+    };
+  }, []);
+
+  // Broadcast hardware state changes from host to all connected remote clients
+  useEffect(() => {
+    if (!webrtcHostRef.current) return;
+    webrtcHostRef.current.broadcastHardwareState({
+      centerFreqHz: radio.centerFreqHz,
+      sampleRateHz: radio.sampleRateHz,
+      gainTenthsDb: radio.gainTenthsDb,
+      autoGain: radio.autoGain,
+      ppmCorrection: radio.ppmCorrection,
+      directSampling: radio.directSampling,
+      biasTee: radio.biasTee,
+    });
+  }, [
+    radio.centerFreqHz,
+    radio.sampleRateHz,
+    radio.gainTenthsDb,
+    radio.autoGain,
+    radio.ppmCorrection,
+    radio.directSampling,
+    radio.biasTee,
+  ]);
+
+  // Clean up WebRTC host on unmount
+  useEffect(() => {
+    return () => {
+      webrtcHostRef.current?.close();
+      webrtcHostRef.current = null;
+    };
+  }, []);
+
+  const executeRemoteHardwareCommand = useCallback(
+    async (op: RemoteHardwareOp, value: number | boolean): Promise<number | void> => {
+      const src = sourceRef.current;
+      if (!src || src.info.source === 'webrtc') {
+        throw new Error('No local SDR hardware connected on host.');
+      }
+      switch (op) {
+        case 'setCenterFreq': {
+          const f = Math.round(Number(value));
+          const actual = await src.setCenterFrequency(f);
+          setRadio((prev) => ({ ...prev, centerFreqHz: actual }));
+          postToWorker({ type: 'config', partial: { centerFreqHz: actual } });
+          appendServerLog(`Remote CTRL tuned → ${(actual / 1e6).toFixed(4)} MHz`);
+          return actual;
+        }
+        case 'setSampleRate': {
+          const sr = Math.round(Number(value));
+          const actual = await src.setSampleRate(sr);
+          setRadio((prev) => ({ ...prev, sampleRateHz: actual }));
+          postToWorker({ type: 'config', partial: { sampleRateHz: actual } });
+          appendServerLog(`Remote CTRL sample rate → ${(actual / 1e6).toFixed(3)} MSPS`);
+          return actual;
+        }
+        case 'setGain': {
+          const g = Math.round(Number(value));
+          const actual = await src.setGain(g);
+          setRadio((prev) => ({ ...prev, gainTenthsDb: actual, autoGain: false }));
+          appendServerLog(`Remote CTRL gain → ${(actual / 10).toFixed(1)} dB`);
+          return actual;
+        }
+        case 'setAutoGain': {
+          const en = Boolean(value);
+          await src.setAutoGain(en);
+          setRadio((prev) => ({ ...prev, autoGain: en }));
+          appendServerLog(`Remote CTRL AGC → ${en ? 'ON' : 'OFF'}`);
+          return;
+        }
+        case 'setPpm': {
+          const ppm = Number(value);
+          await src.setPpmCorrection(ppm);
+          setRadio((prev) => ({ ...prev, ppmCorrection: ppm }));
+          return;
+        }
+        case 'setDirectSampling': {
+          const mode = Number(value) as DirectSamplingMode;
+          await src.setDirectSampling(mode);
+          setRadio((prev) => ({ ...prev, directSampling: mode }));
+          return;
+        }
+        case 'setBiasTee': {
+          const en = Boolean(value);
+          await src.setBiasTee(en);
+          setRadio((prev) => ({ ...prev, biasTee: en }));
+          appendServerLog(`Remote CTRL Bias-T → ${en ? 'ON' : 'OFF'}`);
+          return;
+        }
+      }
+    },
+    [appendServerLog, postToWorker],
+  );
+
+  const ensureHostRunning = useCallback(
+    async (serverCfg: PeerJsServerConfig) => {
+      if (!webrtcHostRef.current) {
+        webrtcHostRef.current = new WebRtcSdrHost({
+          getDeviceInfo: () => deviceInfoRef.current,
+          getHardwareState: getLocalHardwareState,
+          onExecuteCommand: async (op, val) => executeRemoteHardwareCommand(op, val),
+          onStatusChange: setHostStatus,
+          onLog: appendServerLog,
+        });
+      }
+      setHostStatus(webrtcHostRef.current.getStatus());
+      try {
+        await webrtcHostRef.current.startSignaling(serverCfg);
+      } catch (err) {
+        appendServerLog(`PeerJS connect error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [appendServerLog, executeRemoteHardwareCommand, getLocalHardwareState],
+  );
+
+  const stopHostIfRunning = useCallback(() => {
+    if (webrtcHostRef.current) {
+      webrtcHostRef.current.close();
+      webrtcHostRef.current = null;
+      setHostStatus(null);
+    }
+  }, []);
+
+  const handleSelectAppMode = useCallback(
+    async (mode: AppOperatingMode) => {
+      setShowModeSplash(false);
+      setAppMode(mode);
+      setRemoteConnectError(null);
+      setRemoteConnectProgress(null);
+
+      if (mode === 'local') {
+        stopHostIfRunning();
+        setServerDashboardOpen(false);
+        setClientConnectOpen(false);
+        if (sourceRef.current?.info.source === 'webrtc') {
+          await disconnectCurrent();
+        }
+      } else if (mode === 'server') {
+        setClientConnectOpen(false);
+        if (sourceRef.current?.info.source === 'webrtc') {
+          await disconnectCurrent();
+        }
+        setServerDashboardOpen(true);
+        void ensureHostRunning(peerServerConfig);
+      } else {
+        stopHostIfRunning();
+        setServerDashboardOpen(false);
+        setClientConnectOpen(true);
+      }
+    },
+    [disconnectCurrent, ensureHostRunning, peerServerConfig, stopHostIfRunning],
+  );
+
+  const makeRemoteClientCallbacks = useCallback(
+    () => ({
+      onHardwareState: (hw: RemoteHardwareState) => {
+        setRadio((prev) => {
+          const half = hw.sampleRateHz * 0.46;
+          const clampedVfo = Math.max(-half, Math.min(half, prev.vfoOffsetHz));
+          postToWorker({
+            type: 'config',
+            partial: {
+              centerFreqHz: hw.centerFreqHz,
+              sampleRateHz: hw.sampleRateHz,
+              vfoOffsetHz: clampedVfo,
+            },
+          });
+          return {
+            ...prev,
+            centerFreqHz: hw.centerFreqHz,
+            sampleRateHz: hw.sampleRateHz,
+            vfoOffsetHz: clampedVfo,
+            gainTenthsDb: hw.gainTenthsDb,
+            autoGain: hw.autoGain,
+            ppmCorrection: hw.ppmCorrection,
+            directSampling: hw.directSampling,
+            biasTee: hw.biasTee,
+          };
+        });
+      },
+      onRoleChange: (nextRole: RemoteRole) => {
+        setRemoteRole(nextRole);
+        setErrorMessage(
+          nextRole === 'control'
+            ? 'Host granted you Control access — full remote tuning enabled.'
+            : 'Host switched your session to Read-Only access.',
+        );
+      },
+      onLinkStats: (st: RemoteLinkStats) => {
+        setRemoteLinkStats(st);
+      },
+      onDisconnected: (reason: string) => {
+        setErrorMessage(`Remote SDR disconnected: ${reason}`);
+      },
+    }),
+    [postToWorker],
+  );
+
+  const handleConnectRemotePeerJs = useCallback(
+    async (joinKey: string, clientName: string) => {
+      setIsConnecting(true);
+      setRemoteConnectError(null);
+      setRemoteConnectProgress('Initializing WebRTC client…');
+      try {
+        const { source, hwState } = await WebRtcIqSource.connectViaPeerJs({
+          joinKey,
+          clientName,
+          server: peerServerConfig,
+          callbacks: makeRemoteClientCallbacks(),
+          onProgress: setRemoteConnectProgress,
+        });
+        setRemoteRole(source.role);
+        setRemoteRoomId(source.roomId);
+        await attachAndStartSource(source, hwState);
+        setClientConnectOpen(false);
+        setRemoteConnectProgress(null);
+      } catch (err) {
+        setRemoteConnectError(err instanceof Error ? err.message : String(err));
+        setRemoteConnectProgress(null);
+      } finally {
+        setIsConnecting(false);
+      }
+    },
+    [attachAndStartSource, makeRemoteClientCallbacks, peerServerConfig],
+  );
+
+  const handleCompleteManualRemote = useCallback(
+    async (
+      handle: ManualClientOfferHandle,
+      answerBlob: string,
+      key: string,
+      clientName: string,
+    ) => {
+      setIsConnecting(true);
+      setRemoteConnectError(null);
+      setRemoteConnectProgress('Completing direct P2P handshake…');
+      try {
+        const { source, hwState } = await handle.completeWithAnswer(
+          answerBlob,
+          key,
+          clientName,
+          makeRemoteClientCallbacks(),
+          setRemoteConnectProgress,
+        );
+        setRemoteRole(source.role);
+        setRemoteRoomId(source.roomId);
+        await attachAndStartSource(source, hwState);
+        setClientConnectOpen(false);
+        setRemoteConnectProgress(null);
+      } catch (err) {
+        setRemoteConnectError(err instanceof Error ? err.message : String(err));
+        setRemoteConnectProgress(null);
+      } finally {
+        setIsConnecting(false);
+      }
+    },
+    [attachAndStartSource, makeRemoteClientCallbacks],
+  );
+
   const activeMainView =
     viewMode === 'radar' ? (
       <AdsbRadarView
@@ -7758,6 +8129,30 @@ export const App: React.FC = () => {
           onToggleBiasTee={(en) => void handleToggleBiasTee(en)}
           onToggleIqRecord={handleToggleIqRecord}
         />
+
+        {showModeSplash && (
+          <ModeSplashScreen
+            webUsbSupported={webUsbSupported}
+            onSelectMode={(m) => void handleSelectAppMode(m)}
+          />
+        )}
+
+        {clientConnectOpen && !showModeSplash && (
+          <ClientConnectModal
+            initialJoinKey={initialUrlJoinKey}
+            peerServerConfig={peerServerConfig}
+            onChangePeerServerConfig={setPeerServerConfig}
+            onConnectPeerJs={handleConnectRemotePeerJs}
+            onCompleteManualConnect={handleCompleteManualRemote}
+            progressText={remoteConnectProgress}
+            error={remoteConnectError}
+            connecting={isConnecting}
+            onBackToSplash={() => {
+              setClientConnectOpen(false);
+              setShowModeSplash(true);
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -7792,12 +8187,73 @@ export const App: React.FC = () => {
         onDisconnect={() => void disconnectCurrent()}
         onToggleDemodPlay={() => void handleToggleDemodPlay()}
         onToggleIqRecord={handleToggleIqRecord}
-        onChangeViewMode={setViewMode}
+        onChangeViewMode={(m) => {
+          setServerDashboardOpen(false);
+          setViewMode(m);
+        }}
         onChangeSampleRate={(rate) => void handleChangeSampleRate(rate)}
         onChangeRegion={setRegionId}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        appMode={appMode}
+        remoteRole={remoteRole}
+        remoteLinkStats={remoteLinkStats}
+        serverPeerCount={hostStatus?.peers.length ?? 0}
+        onOpenServerDashboard={() => setServerDashboardOpen(true)}
+        onOpenModeSplash={() => setShowModeSplash(true)}
       />
 
+      {deviceInfo?.source === 'webrtc' && remoteRole === 'readonly' && (
+        <div className="remote-ro-banner mono">
+          <span>
+            🔒 READ-ONLY REMOTE · Room <strong>{remoteRoomId}</strong> — VFO tuning inside span,
+            audio &amp; all decoders work locally; center frequency &amp; gain are controlled by the
+            host.
+          </span>
+          <button
+            type="button"
+            className="btn-tiny"
+            onClick={() => {
+              void disconnectCurrent();
+              setClientConnectOpen(true);
+            }}
+          >
+            Change Room / Key
+          </button>
+        </div>
+      )}
+
+      {appMode === 'server' && serverDashboardOpen ? (
+        <ServerModeView
+          webUsbSupported={webUsbSupported}
+          deviceInfo={deviceInfo}
+          isConnectingHardware={isConnecting}
+          hwState={getLocalHardwareState()}
+          hostStatus={hostStatus}
+          serverLogs={serverLogs}
+          peerServerConfig={peerServerConfig}
+          onChangePeerServerConfig={setPeerServerConfig}
+          onConnectWebUsb={() => void handleConnectWebUsb()}
+          onConnectSynthetic={() => void handleConnectSynthetic()}
+          onDisconnectHardware={() => void disconnectCurrent()}
+          onChangeSampleRate={(rate) => void handleChangeSampleRate(rate)}
+          onChangeEncoding={(enc: IqWireEncoding) => webrtcHostRef.current?.setEncoding(enc)}
+          onRotateKeys={() => void webrtcHostRef.current?.rotateCredentials()}
+          onReconnectSignaling={() => void ensureHostRunning(peerServerConfig)}
+          onSetPeerRole={(peerId, role) => webrtcHostRef.current?.setPeerRole(peerId, role)}
+          onKickPeer={(peerId) => webrtcHostRef.current?.kickPeer(peerId)}
+          onAcceptManualOffer={async (blob) => {
+            if (!webrtcHostRef.current) {
+              await ensureHostRunning(peerServerConfig);
+            }
+            return webrtcHostRef.current!.acceptManualOffer(blob);
+          }}
+          onMonitorLocally={() => {
+            setServerDashboardOpen(false);
+            setViewMode('spectrum');
+          }}
+          onSwitchMode={() => setShowModeSplash(true)}
+        />
+      ) : (
       <main className="workspace-grid">
         <section
           className={`visual-column ${showDockedConsole ? 'has-console' : ''} ${viewMode === 'radar' ? 'is-radar-mode' : ''} ${viewMode === 'packets' ? 'is-packets-mode' : ''}`}
@@ -7950,7 +8406,32 @@ export const App: React.FC = () => {
           <div className="sidebar-tab-body">{activeSidebarContent}</div>
         </aside>
       </main>
+      )}
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      {showModeSplash && (
+        <ModeSplashScreen
+          webUsbSupported={webUsbSupported}
+          onSelectMode={(m) => void handleSelectAppMode(m)}
+        />
+      )}
+
+      {clientConnectOpen && !showModeSplash && (
+        <ClientConnectModal
+          initialJoinKey={initialUrlJoinKey}
+          peerServerConfig={peerServerConfig}
+          onChangePeerServerConfig={setPeerServerConfig}
+          onConnectPeerJs={handleConnectRemotePeerJs}
+          onCompleteManualConnect={handleCompleteManualRemote}
+          progressText={remoteConnectProgress}
+          error={remoteConnectError}
+          connecting={isConnecting}
+          onBackToSplash={() => {
+            setClientConnectOpen(false);
+            setShowModeSplash(true);
+          }}
+        />
+      )}
     </div>
   );
 };

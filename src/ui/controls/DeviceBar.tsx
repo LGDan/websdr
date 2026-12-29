@@ -1,6 +1,9 @@
 import React from 'react';
 import { REGION_PROFILES, type RegionId } from '../../data/regionProfiles';
+import type { RemoteRole } from '../../remote/remoteProtocol';
+import type { RemoteLinkStats } from '../../remote/webrtcClientSource';
 import { STANDARD_SAMPLE_RATES, type DeviceInfo, type DspTelemetry } from '../../types/sdr';
+import type { AppOperatingMode } from '../remote/ModeSplashScreen';
 import { BuildStampBadge } from './BuildStampBadge';
 import { ErrorStrip } from './ErrorStrip';
 
@@ -34,6 +37,12 @@ interface DeviceBarProps {
   onChangeSampleRate: (rateHz: number) => void;
   onChangeRegion: (regionId: RegionId) => void;
   onOpenShortcuts?: () => void;
+  appMode?: AppOperatingMode;
+  remoteRole?: RemoteRole | null;
+  remoteLinkStats?: RemoteLinkStats | null;
+  serverPeerCount?: number;
+  onOpenServerDashboard?: () => void;
+  onOpenModeSplash?: () => void;
 }
 
 function formatSampleRate(hz: number): string {
@@ -69,6 +78,12 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   onChangeSampleRate,
   onChangeRegion,
   onOpenShortcuts,
+  appMode = 'local',
+  remoteRole = null,
+  remoteLinkStats = null,
+  serverPeerCount = 0,
+  onOpenServerDashboard,
+  onOpenModeSplash,
 }) => {
   const isConnected = deviceInfo !== null;
 
@@ -86,7 +101,13 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
         {deviceInfo ? (
           <div className="device-status-inline">
             <span className="badge badge-live">
-              {deviceInfo.source === 'webusb' ? 'USB LIVE' : 'SIMULATOR'}
+              {deviceInfo.source === 'webusb'
+                ? 'USB LIVE'
+                : deviceInfo.source === 'webrtc'
+                  ? remoteRole === 'control'
+                    ? 'REMOTE CTRL'
+                    : 'REMOTE RX'
+                  : 'SIMULATOR'}
             </span>
             <span
               className="device-meta device-tuner-name"
@@ -98,6 +119,25 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
               <span className="mono-pill">
                 {(telemetry.samplesPerSecond / 1_000_000).toFixed(2)} MSPS
               </span>
+            )}
+            {deviceInfo.source === 'webrtc' && remoteLinkStats && (
+              <span
+                className="mono-pill"
+                title={`WebRTC ${remoteLinkStats.encoding}-bit IQ · ${remoteLinkStats.droppedPackets} dropped`}
+              >
+                {remoteLinkStats.mbps.toFixed(1)} Mbps
+                {remoteLinkStats.rttMs !== null ? ` · ${remoteLinkStats.rttMs}ms` : ''}
+              </span>
+            )}
+            {appMode === 'server' && onOpenServerDashboard && (
+              <button
+                type="button"
+                className="btn-tiny btn-warn"
+                onClick={onOpenServerDashboard}
+                title="Return to WebSDR Server Dashboard"
+              >
+                📡 Server ({serverPeerCount})
+              </button>
             )}
           </div>
         ) : (
@@ -245,6 +285,17 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
             {astroScanning && <span className="tab-dot live" />}
           </button>
         </div>
+
+        {onOpenModeSplash && (
+          <button
+            type="button"
+            className="btn-tiny"
+            onClick={onOpenModeSplash}
+            title="Switch between Local Mode, Server Mode (WebRTC Host), and Client Mode"
+          >
+            Mode
+          </button>
+        )}
 
         {onOpenShortcuts && (
           <button
