@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RegionId } from '../../data/regionProfiles';
+import type { ActiveDecoderId } from '../../decoders/types';
+import type { SignalDetectiveReport } from '../../dsp/signalDetective';
 import type { FrequencyLabel } from '../../sdr/labelsStore';
 import { R820T_GAINS_TENTHS_DB } from '../../sdr/rtl2832u/r820t';
 import {
@@ -20,6 +22,10 @@ import {
   type SweepSnapshot,
   type SweepSummaryMeta,
 } from '../../sdr/sweepEngine';
+import {
+  DETECTIVE_VERDICT_BADGE,
+  SignalDetectiveReportView,
+} from '../controls/SignalDetectivePanel';
 import { ToggleSwitch } from '../controls/ToggleSwitch';
 import { SweepAtlasCanvas } from './SweepAtlasCanvas';
 import { SweepBandMatrix } from './SweepBandMatrix';
@@ -89,7 +95,18 @@ export interface SweepViewProps {
   recordingPeakId: string | null;
   recordingPeakTuning: boolean;
   onRecordPeakIq: (peak: SweepPeak) => void;
-  onAddLabelFromPeak: (peak: SweepPeak) => void;
+  /** Sweep-integrated Signal Detective state */
+  identifyingPeakId: string | null;
+  identifyingTuning: boolean;
+  identifyingCapturing: boolean;
+  identifyingElapsedSec: number;
+  identifyingAnalyzing: boolean;
+  identifiedReports: Readonly<Record<string, SignalDetectiveReport>>;
+  activeIdentifyModalPeakId: string | null;
+  onIdentifyPeak: (peak: SweepPeak, forceRerun?: boolean) => void;
+  onCloseIdentifyModal: () => void;
+  onOpenDecoderFromIdentify: (decoderId: ActiveDecoderId, freqHz: number) => void;
+  onAddLabelFromPeak: (peak: SweepPeak, customTitle?: string) => void;
   onAddFavouriteFromPeak: (peak: SweepPeak) => void;
 }
 
@@ -148,6 +165,16 @@ export const SweepView: React.FC<SweepViewProps> = ({
   recordingPeakId,
   recordingPeakTuning,
   onRecordPeakIq,
+  identifyingPeakId,
+  identifyingTuning,
+  identifyingCapturing,
+  identifyingElapsedSec,
+  identifyingAnalyzing,
+  identifiedReports,
+  activeIdentifyModalPeakId,
+  onIdentifyPeak,
+  onCloseIdentifyModal,
+  onOpenDecoderFromIdentify,
   onAddLabelFromPeak,
   onAddFavouriteFromPeak,
 }) => {
@@ -1034,10 +1061,16 @@ export const SweepView: React.FC<SweepViewProps> = ({
                   const matchedLabel = labels.find(
                     (l) => Math.abs(l.freqHz - pk.freqHz) <= Math.max(12_500, pk.estBandwidthHz * 0.5),
                   );
+                  const idReport = identifiedReports[pk.id] ?? null;
+                  const isIdentifyingThis = identifyingPeakId === pk.id;
+                  const isBusyElsewhere =
+                    (identifyingPeakId !== null && !isIdentifyingThis) ||
+                    (recordingPeakId !== null && recordingPeakId !== pk.id) ||
+                    (iqRecording && recordingPeakId !== pk.id);
                   return (
                     <tr
                       key={pk.id}
-                      className={`${isSel ? 'is-selected' : ''} ${pk.isSuspectedRfi ? 'is-rfi' : ''}`}
+                      className={`${isSel ? 'is-selected' : ''} ${pk.isSuspectedRfi || idReport?.verdictKind === 'rfi' ? 'is-rfi' : ''}`}
                       onClick={() => handleSelectPeakFromTable(pk)}
                     >
                       <td className="mono sweep-freq-cell">{(pk.freqHz / 1e6).toFixed(4)} MHz</td>
@@ -1057,7 +1090,7 @@ export const SweepView: React.FC<SweepViewProps> = ({
                         <div className="sweep-snr-cell mono">
                           <span className="sweep-snr-bar">
                             <span
-                              className={`sweep-snr-fill ${pk.isSuspectedRfi ? 'rfi' : pk.snrDb >= 25 ? 'hot' : ''}`}
+                              className={`sweep-snr-fill ${pk.isSuspectedRfi || idReport?.verdictKind === 'rfi' ? 'rfi' : pk.snrDb >= 25 ? 'hot' : ''}`}
                               style={{ width: `${snrBarPct}%` }}
                             />
                           </span>
@@ -1083,7 +1116,34 @@ export const SweepView: React.FC<SweepViewProps> = ({
                         {dutyPct}% ({pk.hits}/{pk.passes})
                       </td>
                       <td>
-                        {pk.isSuspectedRfi ? (
+                        {idReport ? (
+                          <button
+                            type="button"
+                            className={`sweep-pill sweep-pill-btn ${
+                              idReport.verdictKind === 'confirmed'
+                                ? 'emerald'
+                                : idReport.verdictKind === 'rfi'
+                                  ? 'rose'
+                                  : idReport.verdictKind === 'likely'
+                                    ? 'cyan'
+                                    : 'slate'
+                            }`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onIdentifyPeak(pk, false);
+                            }}
+                            title={`${DETECTIVE_VERDICT_BADGE[idReport.verdictKind]} (${idReport.confidencePct}%): ${idReport.title} — Click to inspect forensic report`}
+                          >
+                            {idReport.verdictKind === 'rfi'
+                              ? '⚠ RFI'
+                              : idReport.verdictKind === 'confirmed'
+                                ? '✓'
+                                : '◎'}{' '}
+                            {idReport.title.length > 18
+                              ? `${idReport.title.slice(0, 17)}…`
+                              : idReport.title}
+                          </button>
+                        ) : pk.isSuspectedRfi ? (
                           <span
                             className="sweep-pill rose"
                             title={pk.rfiDetail ?? 'Matches saved Baseline within ±3.5 dB'}
@@ -1112,10 +1172,46 @@ export const SweepView: React.FC<SweepViewProps> = ({
                           </button>
                           <button
                             type="button"
+                            className={`btn-tiny ${
+                              isIdentifyingThis
+                                ? 'btn-id-active'
+                                : idReport
+                                  ? idReport.verdictKind === 'rfi'
+                                    ? 'btn-id-rfi'
+                                    : 'btn-id-done'
+                                  : ''
+                            }`}
+                            disabled={(!connected && !idReport) || isBusyElsewhere}
+                            onClick={() => onIdentifyPeak(pk, false)}
+                            title={
+                              isIdentifyingThis
+                                ? 'Capturing & running 10-stage RF forensics + live protocol probes…'
+                                : idReport
+                                  ? `View Signal Detective report (${idReport.title})`
+                                  : connected
+                                    ? `Tune to ${(pk.freqHz / 1e6).toFixed(4)} MHz (DC-offset), capture 2.5s IQ, and run full Signal Detective RF forensics + protocol probes`
+                                    : 'Connect an RTL-SDR or Demo Simulator to identify signals'
+                            }
+                          >
+                            {isIdentifyingThis
+                              ? identifyingTuning
+                                ? 'Tuning…'
+                                : identifyingCapturing
+                                  ? `ID ${identifyingElapsedSec.toFixed(1)}s`
+                                  : identifyingAnalyzing
+                                    ? 'Scan…'
+                                    : 'ID…'
+                              : idReport
+                                ? 'Report'
+                                : 'Identify'}
+                          </button>
+                          <button
+                            type="button"
                             className={`btn-tiny ${recordingPeakId === pk.id ? 'btn-rec-active' : ''}`}
                             disabled={
                               !connected ||
-                              (recordingPeakId !== pk.id && (recordingPeakId !== null || iqRecording))
+                              (recordingPeakId !== pk.id &&
+                                (recordingPeakId !== null || iqRecording || identifyingPeakId !== null))
                             }
                             onClick={() => onRecordPeakIq(pk)}
                             title={
@@ -1135,7 +1231,7 @@ export const SweepView: React.FC<SweepViewProps> = ({
                           <button
                             type="button"
                             className="btn-tiny"
-                            onClick={() => onAddLabelFromPeak(pk)}
+                            onClick={() => onAddLabelFromPeak(pk, idReport?.title)}
                             title="Save as Frequency Label"
                           >
                             +Lbl
@@ -1158,6 +1254,114 @@ export const SweepView: React.FC<SweepViewProps> = ({
           )}
         </div>
       </section>
+
+      {/* Inline Signal Detective Report Modal for Sweep Peaks */}
+      {(() => {
+        if (!activeIdentifyModalPeakId) return null;
+        const modalReport = identifiedReports[activeIdentifyModalPeakId];
+        if (!modalReport) return null;
+        const modalPeak = allPeaks.find((p) => p.id === activeIdentifyModalPeakId) ?? null;
+        const modalBusy =
+          identifyingPeakId !== null || recordingPeakId !== null || iqRecording;
+        return (
+          <div
+            className="modal-backdrop sweep-id-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Signal Detective Forensic Report"
+            onClick={onCloseIdentifyModal}
+          >
+            <div className="sweep-id-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="sweep-id-modal-head">
+                <div>
+                  <h3>
+                    Signal Detective ·{' '}
+                    <span className="mono">
+                      {((modalPeak?.freqHz ?? modalReport.tunedFreqHz) / 1_000_000).toFixed(4)} MHz
+                    </span>
+                  </h3>
+                  <span className="device-meta">
+                    256 kSPS DC-offset IQ capture ({modalReport.durationSec}s) · 10-stage RF
+                    forensics &amp; live protocol sync probes
+                  </span>
+                </div>
+                <div className="header-actions">
+                  {modalPeak && (
+                    <button
+                      type="button"
+                      className="btn-tiny btn-secondary"
+                      disabled={!connected || modalBusy}
+                      onClick={() => onIdentifyPeak(modalPeak, true)}
+                      title="Capture a fresh 2.5s IQ clip and re-run analysis"
+                    >
+                      ↻ Re-run
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={onCloseIdentifyModal}
+                    aria-label="Close report"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+
+              <div className="sweep-id-modal-body">
+                <SignalDetectiveReportView
+                  report={modalReport}
+                  wide
+                  onOpenDecoder={(decId) => {
+                    onCloseIdentifyModal();
+                    onOpenDecoderFromIdentify(decId, modalPeak?.freqHz ?? modalReport.exactPeakFreqHz);
+                  }}
+                />
+              </div>
+
+              {modalPeak && (
+                <div className="sweep-id-modal-foot">
+                  <button
+                    type="button"
+                    className="btn-tiny btn-play"
+                    onClick={() => {
+                      onCloseIdentifyModal();
+                      onTuneToPeak(modalPeak.freqHz, modalPeak);
+                    }}
+                  >
+                    Tune in Spectrum ↗
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    disabled={!connected || modalBusy}
+                    onClick={() => {
+                      onCloseIdentifyModal();
+                      onRecordPeakIq(modalPeak);
+                    }}
+                  >
+                    ● Record 5s IQ WAV
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={() => onAddLabelFromPeak(modalPeak, modalReport.title)}
+                  >
+                    + Save Label ({modalReport.verdictKind === 'rfi' ? 'RFI' : 'Signal'})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={() => onAddFavouriteFromPeak(modalPeak)}
+                  >
+                    ★ Bookmark
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

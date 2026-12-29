@@ -614,6 +614,15 @@ export const App: React.FC = () => {
   const [sweepIqRecPeakId, setSweepIqRecPeakId] = useState<string | null>(null);
   const [sweepIqRecTuning, setSweepIqRecTuning] = useState(false);
   const sweepIqRecTokenRef = useRef(0);
+  const [sweepIdPeakId, setSweepIdPeakId] = useState<string | null>(null);
+  const [sweepIdTuning, setSweepIdTuning] = useState(false);
+  const [sweepIdentifiedReports, setSweepIdentifiedReports] = useState<
+    Record<string, SignalDetectiveReport>
+  >({});
+  const [sweepIdModalPeakId, setSweepIdModalPeakId] = useState<string | null>(null);
+  const sweepIdPeakIdRef = useRef<string | null>(null);
+  sweepIdPeakIdRef.current = sweepIdPeakId;
+  const sweepIdTokenRef = useRef(0);
 
   // Auto-Monitor / multi-channel scanner state
   const [monitorChannels, setMonitorChannels] = useState<MonitorChannel[]>(initialMonitor.channels);
@@ -1820,6 +1829,13 @@ export const App: React.FC = () => {
         setDetectiveReport(msg.report);
         setDetectiveAnalyzing(false);
         setDetectiveError(null);
+        const pendingSweepPeakId = sweepIdPeakIdRef.current;
+        if (pendingSweepPeakId) {
+          setSweepIdentifiedReports((prev) => ({ ...prev, [pendingSweepPeakId]: msg.report }));
+          setSweepIdModalPeakId(pendingSweepPeakId);
+          setSweepIdPeakId(null);
+          setSweepIdTuning(false);
+        }
       } else if (msg.type === 'tetraState') {
         setTetraState(msg.state);
       } else if (msg.type === 'mpt1327State') {
@@ -2274,6 +2290,9 @@ export const App: React.FC = () => {
     sweepIqRecTokenRef.current += 1;
     setSweepIqRecPeakId(null);
     setSweepIqRecTuning(false);
+    sweepIdTokenRef.current += 1;
+    setSweepIdPeakId(null);
+    setSweepIdTuning(false);
     const src = sourceRef.current;
     sourceRef.current = null;
     if (src) {
@@ -6281,6 +6300,9 @@ export const App: React.FC = () => {
     sweepIqRecTokenRef.current += 1;
     setSweepIqRecPeakId(null);
     setSweepIqRecTuning(false);
+    sweepIdTokenRef.current += 1;
+    setSweepIdPeakId(null);
+    setSweepIdTuning(false);
     sweepRunningRef.current = false;
     setSweepStatus((prev) => ({ ...prev, running: false, currentFreqHz: null, etaMs: 0 }));
   }, []);
@@ -6493,6 +6515,8 @@ export const App: React.FC = () => {
         sweepSnapshotRef.current = loaded;
         setSweepSnapshot(loaded);
         setSweepSnapshotRev((v) => v + 1);
+        setSweepIdentifiedReports({});
+        setSweepIdModalPeakId(null);
       }
     },
     [handleStopSweep],
@@ -6615,24 +6639,147 @@ export const App: React.FC = () => {
     [handleStopSweep, iqRecording, postToWorker, sweepIqRecPeakId],
   );
 
+  const handleIdentifySweepPeak = useCallback(
+    async (peak: SweepPeak, forceRerun = false) => {
+      if (!forceRerun && sweepIdentifiedReports[peak.id]) {
+        setSweepIdModalPeakId(peak.id);
+        return;
+      }
+
+      const src = sourceRef.current;
+      if (!src) return;
+
+      if (sweepRunningRef.current) {
+        handleStopSweep();
+      }
+      if (iqRecording) {
+        postToWorker({ type: 'stopIqRecord' });
+      }
+
+      const token = ++sweepIdTokenRef.current;
+      setSweepIdModalPeakId(null);
+      setSweepIdPeakId(peak.id);
+      setSweepIdTuning(true);
+      setDetectiveError(null);
+      setDetectiveAnalyzing(false);
+      setDetectiveCapturing(false);
+      setDetectiveElapsedSec(0);
+
+      // Offset-tune 200 kHz below target so the RTL-SDR DC spike cannot fool Signal Detective
+      const fs = radioRef.current.sampleRateHz;
+      const offsetHz = Math.min(200_000, Math.max(80_000, Math.round(fs * 0.2)));
+      const centerFreqHz = Math.max(500_000, Math.round(peak.freqHz - offsetHz));
+      const vfoOffsetHz = Math.round(peak.freqHz - centerFreqHz);
+
+      try {
+        await src.setCenterFrequency(centerFreqHz);
+        if (sweepIdTokenRef.current !== token || !sourceRef.current) return;
+        setRadio((prev) => ({
+          ...prev,
+          centerFreqHz,
+          vfoOffsetHz,
+        }));
+        postToWorker({
+          type: 'config',
+          partial: { centerFreqHz, vfoOffsetHz },
+        });
+
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 220);
+        });
+        if (sweepIdTokenRef.current !== token || !sourceRef.current) return;
+
+        setSweepIdTuning(false);
+        setDetectiveCapturing(true);
+        setDetectiveElapsedSec(0);
+        setIqRecording(false);
+        postToWorker({ type: 'startIqRecord', maxDurationSec: 2.5, purpose: 'analyze' });
+      } catch (err) {
+        if (sweepIdTokenRef.current === token) {
+          setSweepIdTuning(false);
+          setSweepIdPeakId(null);
+          setDetectiveCapturing(false);
+          setErrorMessage(err instanceof Error ? err.message : String(err));
+        }
+      }
+    },
+    [handleStopSweep, iqRecording, postToWorker, sweepIdentifiedReports],
+  );
+
+  const handleOpenDecoderFromSweepIdentify = useCallback(
+    async (dec: ActiveDecoderId, freqHz: number) => {
+      if (sweepRunningRef.current) {
+        handleStopSweep();
+      }
+      setViewMode(dec === 'dmr' ? 'dmr' : 'spectrum');
+      setActiveTab('decoders');
+      setActiveDecoder(dec);
+      await handleSetTunedFrequency(freqHz);
+      if (dec === 'dmr') handleUpdateDmrConfig({ enabled: true });
+      else if (dec === 'tetra') handleUpdateTetraConfig({ enabled: true });
+      else if (dec === 'mpt1327') handleUpdateMpt1327Config({ enabled: true });
+      else if (dec === 'pager') handleUpdatePagerConfig({ enabled: true });
+      else if (dec === 'ism') handleUpdateIsmConfig({ enabled: true });
+      else if (dec === 'sstv') handleUpdateSstvConfig({ enabled: true });
+      else if (dec === 'lrpt') handleUpdateLrptConfig({ enabled: true });
+      else if (dec === 'lora') handleUpdateLoraConfig({ enabled: true });
+      else if (dec === 'acars') handleUpdateAcarsConfig({ enabled: true });
+      else if (dec === 'vdl2') handleUpdateVdl2Config({ enabled: true });
+      else if (dec === 'aprs') handleUpdateAprsConfig({ enabled: true });
+      else if (dec === 'tpms') handleUpdateTpmsConfig({ enabled: true });
+      else if (dec === 'geo') handleUpdateGeoConfig({ enabled: true });
+      else if (dec === 'gsm') handleUpdateGsmConfig({ enabled: true });
+      else if (dec === 'lte') handleUpdateLteConfig({ enabled: true });
+      else if (dec === 'adsb') handleUpdateAdsbConfig({ enabled: true });
+      else if (dec === 'dab') handleUpdateDabConfig({ enabled: true });
+    },
+    [
+      handleSetTunedFrequency,
+      handleStopSweep,
+      handleUpdateAcarsConfig,
+      handleUpdateAdsbConfig,
+      handleUpdateAprsConfig,
+      handleUpdateDabConfig,
+      handleUpdateDmrConfig,
+      handleUpdateGeoConfig,
+      handleUpdateGsmConfig,
+      handleUpdateIsmConfig,
+      handleUpdateLoraConfig,
+      handleUpdateLrptConfig,
+      handleUpdateLteConfig,
+      handleUpdateMpt1327Config,
+      handleUpdatePagerConfig,
+      handleUpdateSstvConfig,
+      handleUpdateTetraConfig,
+      handleUpdateTpmsConfig,
+      handleUpdateVdl2Config,
+    ],
+  );
+
   const handleAddLabelFromSweepPeak = useCallback(
-    (peak: SweepPeak) => {
+    (peak: SweepPeak, customTitle?: string) => {
+      const idRep = sweepIdentifiedReports[peak.id];
+      const isRfi = peak.isSuspectedRfi || idRep?.verdictKind === 'rfi';
       handleAddLabel({
-        name: `${(peak.freqHz / 1e6).toFixed(4)} MHz (${peak.bandLabel})`,
+        name: customTitle
+          ? `${customTitle} (${(peak.freqHz / 1e6).toFixed(4)} MHz)`
+          : `${(peak.freqHz / 1e6).toFixed(4)} MHz (${peak.bandLabel})`,
         freqHz: peak.freqHz,
         bandwidthHz: Math.min(250_000, Math.max(12_500, peak.estBandwidthHz)),
-        notes: `Sweep peak: ${peak.peakDb.toFixed(1)} dB (+${peak.snrDb.toFixed(1)} dB SNR, BW ${(peak.estBandwidthHz / 1000).toFixed(1)} kHz${peak.rfiLabel ? `, ⚠ ${peak.rfiLabel}` : ''})`,
-        category: peak.isSuspectedRfi
+        notes: idRep
+          ? `Signal Detective (${idRep.confidencePct}%): ${idRep.explanation}`
+          : `Sweep peak: ${peak.peakDb.toFixed(1)} dB (+${peak.snrDb.toFixed(1)} dB SNR, BW ${(peak.estBandwidthHz / 1000).toFixed(1)} kHz${peak.rfiLabel ? `, ⚠ ${peak.rfiLabel}` : ''})`,
+        category: isRfi
           ? 'rfi'
           : peak.bandCategory === 'broadcast'
             ? 'broadcast'
             : peak.profile === 'narrowband'
               ? 'digital'
               : 'utility',
-        color: peak.isSuspectedRfi ? 'rose' : peak.snrDb >= 25 ? 'emerald' : 'cyan',
+        color: isRfi ? 'rose' : peak.snrDb >= 25 ? 'emerald' : 'cyan',
       });
     },
-    [handleAddLabel],
+    [handleAddLabel, sweepIdentifiedReports],
   );
 
   const handleAddFavouriteFromSweepPeak = useCallback(
@@ -6761,6 +6908,16 @@ export const App: React.FC = () => {
         recordingPeakId={sweepIqRecPeakId}
         recordingPeakTuning={sweepIqRecTuning}
         onRecordPeakIq={(pk) => void handleRecordSweepPeakIq(pk)}
+        identifyingPeakId={sweepIdPeakId}
+        identifyingTuning={sweepIdTuning}
+        identifyingCapturing={detectiveCapturing}
+        identifyingElapsedSec={detectiveElapsedSec}
+        identifyingAnalyzing={detectiveAnalyzing}
+        identifiedReports={sweepIdentifiedReports}
+        activeIdentifyModalPeakId={sweepIdModalPeakId}
+        onIdentifyPeak={(pk, force) => void handleIdentifySweepPeak(pk, force)}
+        onCloseIdentifyModal={() => setSweepIdModalPeakId(null)}
+        onOpenDecoderFromIdentify={(dec, f) => void handleOpenDecoderFromSweepIdentify(dec, f)}
         onAddLabelFromPeak={handleAddLabelFromSweepPeak}
         onAddFavouriteFromPeak={handleAddFavouriteFromSweepPeak}
       />

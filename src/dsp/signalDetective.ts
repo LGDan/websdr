@@ -33,6 +33,12 @@ export interface CrystalHarmonicMatch {
   ppm: number;
 }
 
+export interface SignalDiagnosticItem {
+  label: string;
+  value: string;
+  status: 'hit' | 'warn' | 'neutral' | 'miss';
+}
+
 export interface SignalDetectiveReport {
   timestampMs: number;
   durationSec: number;
@@ -43,15 +49,38 @@ export interface SignalDetectiveReport {
   bw6DbHz: number;
   bw10DbHz: number;
   bw20DbHz: number;
+  /** bw20 / bw6 skirt sharpness (<=2.2 sharp digital channel, >=2.6 soft Gaussian/SMPS hump). */
+  skirtRatio: number;
   carrierCoherence: number;
   envelopeMode: 'continuous' | 'pulsed';
   envelopeCv: number;
+  /** Normalized 4th moment E[|x|^4]/E[|x|^2]^2 (1.0=const-env FM/FSK, ~1.4=PSK, ~2.0=Gaussian/OFDM). */
+  kurtosis: number;
+  /** Peak-to-Average Power Ratio in dB. */
+  paprDb: number;
   burstCount: number;
   avgBurstMs: number | null;
   repeatPeriodMs: number | null;
   dominantSymbolRateHz: number | null;
   fmStdHz: number;
   fmPeakCount: number;
+  /** Peak-to-peak spectral centroid wander across capture windows (kHz). */
+  freqWanderKhz: number;
+  /** FM discriminator 1/f slope: (20–150 Hz dB) minus (300–3000 Hz dB). High (>=7 dB) indicates unstabilised oscillator/SMPS wander. */
+  fm1fSlopeDb: number;
+  /** SNR (dB) of 19.000 kHz FM stereo pilot tone in discriminator output, if detected. */
+  pilot19kHzSnrDb: number | null;
+  /** Detected high-frequency switching ripple tone in 10–55 kHz discriminator output (Hz), if any. */
+  switchingRippleHz: number | null;
+  /** Higher-order carrier recovery SNR (dB) from x² FFT (BPSK/OQPSK). */
+  bpskCarrierSnrDb: number | null;
+  /** Higher-order carrier recovery SNR (dB) from x⁴ FFT (QPSK). */
+  qpskCarrierSnrDb: number | null;
+  /** Strongest complex autocorrelation lag in 0.12–4.0 ms (OFDM cyclic prefix / repeating sync). */
+  ofdmCpMs: number | null;
+  ofdmCpCorr: number;
+  /** Narrow unmodulated CW/clock lines detected inside the captured passband. */
+  embeddedCwFreqsHz: number[];
   harmonicMatch: CrystalHarmonicMatch | null;
   knownRfiDetail: string | null;
   bandContext: string | null;
@@ -61,6 +90,8 @@ export interface SignalDetectiveReport {
   explanation: string;
   recommendedDecoder: ActiveDecoderId | null;
   probeHighlights: string[];
+  /** Per-technique forensic summary checklist for UI display. */
+  diagnostics: SignalDiagnosticItem[];
   /** 64 normalized (0..1) bins across ±32 kHz around peak. */
   spectrumProfile: number[];
   /** 80 normalized (0..1) envelope power bins across capture duration. */
@@ -299,13 +330,13 @@ export function analyzeIqSignal(options: {
     db[k] = 10 * Math.log10(psd[k] / numSlices + 1e-12);
   }
   const binHz = fsHz / N;
-  // Estimate flat passband noise floor inside ±64 kHz (avoids baseband CIC rolloff at outer edges)
-  const floorHalf = Math.min((N >>> 1) - 4, Math.round(Math.min(64_000, fsHz * 0.3) / binHz));
+  // Estimate flat passband noise floor inside ±85 kHz (avoids baseband CIC rolloff at outer edges)
+  const floorHalf = Math.min((N >>> 1) - 4, Math.round(Math.min(85_000, fsHz * 0.36) / binHz));
   const passbandDb = db.slice((N >>> 1) - floorHalf, (N >>> 1) + floorHalf + 1).sort();
   const floorDb = passbandDb[Math.floor(passbandDb.length * 0.25)];
 
-  // Find dominant peak inside ±45 kHz of VFO center
-  const searchHalf = Math.min((N >>> 1) - 4, Math.round(45_000 / binHz));
+  // Find dominant peak inside ±65 kHz of VFO center
+  const searchHalf = Math.min((N >>> 1) - 4, Math.round(Math.min(65_000, fsHz * 0.3) / binHz));
   let peakBin = N >>> 1;
   let peakDb = -999;
   for (let k = (N >>> 1) - searchHalf; k <= (N >>> 1) + searchHalf; k++) {
@@ -318,24 +349,59 @@ export function analyzeIqSignal(options: {
   const peakSnrDb = Number(Math.max(0, peakDb - floorDb).toFixed(1));
   const exactPeakFreqHz = Math.round(tunedFreqHz + peakOffHz);
 
-  // Measure contiguous bandwidth at -6, -10, -20 dB below peak
+  // Build a 25-bin median-filtered PSD (~1.56 kHz window) so thin embedded CW spurs (and their
+  // Hann mainlobe/sidelobes) don't distort broadband signal bandwidth measurement.
+  const smoothDb = new Float64Array(N);
+  const smHalf = 12;
+  const medScratch = new Float64Array(smHalf * 2 + 1);
+  for (let k = 0; k < N; k++) {
+    const loK = Math.max(0, k - smHalf);
+    const hiK = Math.min(N - 1, k + smHalf);
+    const len = hiK - loK + 1;
+    for (let j = 0; j < len; j++) medScratch[j] = db[loK + j];
+    medScratch.subarray(0, len).sort();
+    smoothDb[k] = medScratch[len >>> 1];
+  }
+  const smoothFloorArr = smoothDb
+    .slice((N >>> 1) - floorHalf, (N >>> 1) + floorHalf + 1)
+    .sort();
+  const smoothFloorDb = smoothFloorArr[Math.floor(smoothFloorArr.length * 0.1)];
+
+  let smoothPeakBin = N >>> 1;
+  let smoothPeakDb = -999;
+  for (let k = (N >>> 1) - searchHalf; k <= (N >>> 1) + searchHalf; k++) {
+    if (smoothDb[k] > smoothPeakDb) {
+      smoothPeakDb = smoothDb[k];
+      smoothPeakBin = k;
+    }
+  }
+  const smoothSnrDb = smoothPeakDb - smoothFloorDb;
+
+  // If a broadband signal (> 3.5 dB SNR in median-filtered PSD) exists underneath a sharp CW spike,
+  // measure its true envelope on smoothDb; otherwise measure on raw db.
+  const useSmoothedBw = smoothSnrDb >= 3.5 && peakDb - smoothPeakDb >= 2.0;
+  const bwCurve = useSmoothedBw ? smoothDb : db;
+  const bwPeakBin = useSmoothedBw ? smoothPeakBin : peakBin;
+  const bwPeakDb = useSmoothedBw ? smoothPeakDb : peakDb;
+  const bwFloorDb = useSmoothedBw ? smoothFloorDb : floorDb;
+
   const measureBw = (dropDb: number) => {
-    const th = Math.max(floorDb + 4, peakDb - dropDb);
-    let lo = peakBin;
-    let hi = peakBin;
-    // Bridge bimodal 2-FSK tones (up to ±4.5 kHz = 9 kHz apart) for -6/-10 dB while keeping -20 dB tight
-    const maxGap = Math.max(2, Math.round((dropDb >= 18 ? 1_800 : 9_500) / binHz));
-    const maxReach = Math.round(55_000 / binHz);
+    const th = Math.max(bwFloorDb + 2.5, bwPeakDb - dropDb);
+    let lo = bwPeakBin;
+    let hi = bwPeakBin;
+    // Bridge bimodal 2-FSK tones (up to ±4.5 kHz = 9 kHz apart)
+    const maxGap = Math.max(2, Math.round(9_500 / binHz));
+    const maxReach = Math.round(Math.min(90_000, fsHz * 0.39) / binHz);
     let gap = 0;
-    for (let k = peakBin; k >= Math.max(0, peakBin - maxReach); k--) {
-      if (db[k] >= th) {
+    for (let k = bwPeakBin; k >= Math.max(0, bwPeakBin - maxReach); k--) {
+      if (bwCurve[k] >= th) {
         lo = k;
         gap = 0;
       } else if (++gap > maxGap) break;
     }
     gap = 0;
-    for (let k = peakBin; k <= Math.min(N - 1, peakBin + maxReach); k++) {
-      if (db[k] >= th) {
+    for (let k = bwPeakBin; k <= Math.min(N - 1, bwPeakBin + maxReach); k++) {
+      if (bwCurve[k] >= th) {
         hi = k;
         gap = 0;
       } else if (++gap > maxGap) break;
@@ -347,7 +413,12 @@ export function analyzeIqSignal(options: {
   };
   const bw6 = measureBw(6);
   const bw10 = measureBw(10);
-  const bw20 = measureBw(20);
+  const bw20Raw = measureBw(20);
+  const bw20 = {
+    bwHz: Math.max(bw10.bwHz, bw20Raw.bwHz),
+    centerOffHz: bw20Raw.centerOffHz,
+  };
+  const skirtRatio = Number((bw20.bwHz / Math.max(1, bw6.bwHz)).toFixed(2));
 
   // Build 64-bin zoomed spectrum thumbnail (±32 kHz around bw10.centerOffHz)
   const spectrumProfile: number[] = [];
@@ -365,8 +436,13 @@ export function analyzeIqSignal(options: {
     spectrumProfile.push(Number(norm.toFixed(3)));
   }
 
-  // 2. Channelized baseband for envelope, coherence, FM histogram, & cyclostationary baud rate
-  const chFactor = bw10.bwHz > 16_000 ? Math.max(1, Math.round(fsHz / 64_000)) : Math.max(1, Math.round(fsHz / 32_000));
+  // 2. Channelized baseband for envelope, kurtosis, wander, FM forensics, & higher-order carrier recovery
+  const chFactor =
+    bw10.bwHz > 36_000
+      ? Math.max(1, Math.round(fsHz / 128_000))
+      : bw10.bwHz > 16_000
+        ? Math.max(1, Math.round(fsHz / 64_000))
+        : Math.max(1, Math.round(fsHz / 32_000));
   const ch = decimateShift(iq, nComplex, chFactor, bw10.centerOffHz, fsHz);
   const chFs = ch.fsHz;
 
@@ -435,24 +511,63 @@ export function analyzeIqSignal(options: {
     envelopeTimeline.push(Number(Math.max(0, Math.min(1, (peak - p10) / tlRange)).toFixed(3)));
   }
 
-  // Active envelope CV (constant-envelope FM/FSK vs variable-envelope AM/PSK/OFDM)
+  // Active envelope CV, Kurtosis E[|x|^4]/E[|x|^2]^2, and PAPR
   let magSum = 0;
   let mag2Sum = 0;
+  let mag4Sum = 0;
+  let maxMag2 = 0;
   let activeCnt = 0;
   for (let m = 0; m < nWin; m++) {
     if (!isPulsed || envDb[m] > onThresh + 2) {
       for (let k = 0; k < win2ms; k++) {
         const idx = (m * win2ms + k) * 2;
-        const a = Math.hypot(ch.iq[idx], ch.iq[idx + 1]);
+        const p2 = ch.iq[idx] * ch.iq[idx] + ch.iq[idx + 1] * ch.iq[idx + 1];
+        const a = Math.sqrt(p2);
         magSum += a;
-        mag2Sum += a * a;
+        mag2Sum += p2;
+        mag4Sum += p2 * p2;
+        if (p2 > maxMag2) maxMag2 = p2;
         activeCnt++;
       }
     }
   }
   const meanMag = magSum / Math.max(1, activeCnt);
-  const stdMag = Math.sqrt(Math.max(0, mag2Sum / Math.max(1, activeCnt) - meanMag * meanMag));
+  const meanPwr = mag2Sum / Math.max(1, activeCnt);
+  const stdMag = Math.sqrt(Math.max(0, meanPwr - meanMag * meanMag));
   const envelopeCv = Number((stdMag / Math.max(1e-9, meanMag)).toFixed(3));
+  const kurtosis = Number(((mag4Sum / Math.max(1, activeCnt)) / Math.max(1e-18, meanPwr * meanPwr)).toFixed(2));
+  const paprDb = Number((10 * Math.log10(maxMag2 / Math.max(1e-18, meanPwr))).toFixed(1));
+
+  // 2b. Short-time spectral centroid wander across 10 equal blocks (~250 ms each)
+  let freqWanderKhz = 0;
+  {
+    const blocks = 10;
+    const blockLen = Math.floor(ch.n / blocks);
+    if (blockLen >= 256) {
+      const centroids: number[] = [];
+      for (let b = 0; b < blocks; b++) {
+        const bStart = b * blockLen;
+        const winIdx = Math.min(nWin - 1, Math.floor((bStart + blockLen * 0.5) / win2ms));
+        if (isPulsed && envDb[winIdx] <= onThresh) continue;
+        let rAcc = 0;
+        let iAcc = 0;
+        for (let k = bStart + 1; k < bStart + blockLen; k++) {
+          const i0 = ch.iq[(k - 1) * 2];
+          const q0 = ch.iq[(k - 1) * 2 + 1];
+          const i1 = ch.iq[k * 2];
+          const q1 = ch.iq[k * 2 + 1];
+          rAcc += i1 * i0 + q1 * q0;
+          iAcc += q1 * i0 - i1 * q0;
+        }
+        centroids.push((Math.atan2(iAcc, rAcc) * chFs) / (2 * Math.PI) / 1000);
+      }
+      if (centroids.length >= 4) {
+        const cMin = Math.min(...centroids);
+        const cMax = Math.max(...centroids);
+        freqWanderKhz = Number((cMax - cMin).toFixed(1));
+      }
+    }
+  }
 
   // 3. Narrowband carrier coherence (4 kHz channel centered on exact peak)
   const narFactor = Math.max(1, Math.round(fsHz / 4_000));
@@ -534,27 +649,45 @@ export function analyzeIqSignal(options: {
     }
   }
 
-  // Cyclostationary symbol-rate search on Envelope^2 (finds PSK/QAM/TETRA/OOK) and FM^2 (finds FSK)
+  // Cyclostationary symbol-rate search on Envelope^2 (finds PSK/QAM/TETRA/OOK) and FM^2 (finds FSK).
+  // Compares each bin against its local shoulder (±20 bins) so smooth 1/f low-frequency slopes
+  // don't produce false symbol-rate peaks near minHz.
   const findBestCycloPeak = (arr: Float64Array, minHz: number, maxHz: number) => {
     const cIm = new Float64Array(arr.length);
     fftRadix2(arr, cIm);
     const cBin = chFs / arr.length;
-    const kMin = Math.max(4, Math.round(minHz / cBin));
-    const kMax = Math.min((arr.length >>> 1) - 4, Math.round(maxHz / cBin));
-    const mags: number[] = [];
+    const kMin = Math.max(8, Math.round(minHz / cBin));
+    const kMax = Math.min((arr.length >>> 1) - 24, Math.round(maxHz / cBin));
+    const nBins = arr.length >>> 1;
+    const mags = new Float64Array(nBins);
+    for (let k = 0; k < nBins; k++) {
+      mags[k] = Math.hypot(arr[k], cIm[k]);
+    }
     let bestK = 0;
-    let bestM = 0;
+    let bestRatio = 0;
     for (let k = kMin; k <= kMax; k++) {
-      const m = Math.hypot(arr[k], cIm[k]);
-      mags.push(m);
-      if (m > bestM) {
-        bestM = m;
+      const m = mags[k];
+      if (m < mags[k - 1] || m < mags[k + 1]) continue;
+      let sumLocal = 0;
+      let cntLocal = 0;
+      for (let d = 5; d <= 22; d++) {
+        if (k - d >= 2) {
+          sumLocal += mags[k - d];
+          cntLocal++;
+        }
+        if (k + d < nBins) {
+          sumLocal += mags[k + d];
+          cntLocal++;
+        }
+      }
+      const localAvg = sumLocal / Math.max(1, cntLocal) || 1e-12;
+      const ratio = m / localAvg;
+      if (ratio > bestRatio) {
+        bestRatio = ratio;
         bestK = k;
       }
     }
-    mags.sort((a, b) => a - b);
-    const med = mags[Math.floor(mags.length * 0.5)] || 1e-12;
-    return { hz: Math.round(bestK * cBin), ratio: bestM / med };
+    return { hz: Math.round(bestK * cBin), ratio: bestRatio };
   };
 
   const envArr = new Float64Array(M);
@@ -582,6 +715,235 @@ export function analyzeIqSignal(options: {
     dominantSymbolRateHz = fmCyclo.hz;
   }
 
+  // 4b. Welch-averaged FM Discriminator PSD: 1/f slope (SMPS detector), 19 kHz FM stereo pilot, & switching ripple
+  let fm1fSlopeDb = 0;
+  let pilot19kHzSnrDb: number | null = null;
+  let switchingRippleHz: number | null = null;
+  {
+    // Compute full discriminator over up to 262k samples of ch.iq and Welch-average 4096-pt slices
+    const maxDiscN = Math.min(ch.n - 1, 262_144);
+    const fullFm = new Float32Array(maxDiscN);
+    let fullMean = 0;
+    for (let k = 0; k < maxDiscN; k++) {
+      const i0 = ch.iq[k * 2];
+      const q0 = ch.iq[k * 2 + 1];
+      const i1 = ch.iq[(k + 1) * 2];
+      const q1 = ch.iq[(k + 1) * 2 + 1];
+      const v = Math.atan2(q1 * i0 - i1 * q0, i1 * i0 + q1 * q0) * fmGain;
+      fullFm[k] = v;
+      fullMean += v;
+    }
+    fullMean /= Math.max(1, maxDiscN);
+
+    const W = Math.min(4096, 1 << Math.floor(Math.log2(Math.max(512, maxDiscN))));
+    const wRe = new Float64Array(W);
+    const wIm = new Float64Array(W);
+    const wAcc = new Float64Array(W >>> 1);
+    const wWin = new Float32Array(W);
+    for (let k = 0; k < W; k++) wWin[k] = 0.5 - 0.5 * Math.cos((2 * Math.PI * k) / (W - 1));
+    const stepW = Math.max(W >>> 1, Math.floor((maxDiscN - W) / 24));
+    let wCnt = 0;
+    for (let off = 0; off + W <= maxDiscN; off += stepW) {
+      for (let k = 0; k < W; k++) {
+        wRe[k] = (fullFm[off + k] - fullMean) * wWin[k];
+        wIm[k] = 0;
+      }
+      fftRadix2(wRe, wIm);
+      for (let k = 0; k < W >>> 1; k++) {
+        wAcc[k] += wRe[k] * wRe[k] + wIm[k] * wIm[k];
+      }
+      wCnt++;
+    }
+    const fBin = chFs / W;
+    const bandAvgDb = (f0: number, f1: number): number => {
+      const k0 = Math.max(1, Math.round(f0 / fBin));
+      const k1 = Math.min((W >>> 1) - 2, Math.round(f1 / fBin));
+      if (k1 <= k0 || wCnt === 0) return -120;
+      let sum = 0;
+      for (let k = k0; k <= k1; k++) sum += wAcc[k] / wCnt;
+      return 10 * Math.log10(sum / (k1 - k0 + 1) + 1e-18);
+    };
+    const lowDb = bandAvgDb(25, 160);
+    const midDb = bandAvgDb(300, 3000);
+    fm1fSlopeDb = Number((lowDb - midDb).toFixed(1));
+
+    // Check 19.000 kHz FM Stereo Pilot tone (requires chFs >= 48 kHz and Welch-averaged SNR >= 9.5 dB)
+    if (chFs >= 48_000 && wCnt >= 2) {
+      const pLo = Math.max(4, Math.round(18_950 / fBin));
+      const pHi = Math.min((W >>> 1) - 4, Math.round(19_050 / fBin));
+      const sLo = Math.max(4, Math.round(17_500 / fBin));
+      const sHi = Math.min((W >>> 1) - 4, Math.round(20_500 / fBin));
+      let pilotPk = 0;
+      for (let k = pLo; k <= pHi; k++) {
+        const p = wAcc[k] / wCnt;
+        if (p > pilotPk) pilotPk = p;
+      }
+      const refP: number[] = [];
+      for (let k = sLo; k <= sHi; k++) {
+        if (k >= pLo - 3 && k <= pHi + 3) continue;
+        refP.push(wAcc[k] / wCnt);
+      }
+      if (refP.length > 10 && pilotPk > 0) {
+        refP.sort((a, b) => a - b);
+        const med = refP[Math.floor(refP.length * 0.5)] || 1e-18;
+        const snr = 10 * Math.log10(pilotPk / med);
+        if (snr >= 9.5) {
+          pilot19kHzSnrDb = Number(snr.toFixed(1));
+        }
+      }
+
+      // Check switching regulator / inverter ripple tones in 10..55 kHz (Welch-averaged >= 7.5 dB above local shoulder)
+      const rLo = Math.max(4, Math.round(10_000 / fBin));
+      const rHi = Math.min((W >>> 1) - 16, Math.round(Math.min(55_000, chFs * 0.44) / fBin));
+      let bestRK = 0;
+      let bestRSnr = 0;
+      for (let k = rLo; k <= rHi; k++) {
+        const fHz = k * fBin;
+        if (Math.abs(fHz - 19_000) < 350 || Math.abs(fHz - 38_000) < 500) continue;
+        const p = wAcc[k] / wCnt;
+        const shoulder =
+          (wAcc[k - 10] + wAcc[k + 10] + wAcc[k - 6] + wAcc[k + 6]) / (4 * wCnt) + 1e-18;
+        const snr = 10 * Math.log10(p / shoulder);
+        if (snr > bestRSnr && p >= wAcc[k - 1] / wCnt && p >= wAcc[k + 1] / wCnt) {
+          bestRSnr = snr;
+          bestRK = k;
+        }
+      }
+      if (bestRSnr >= 7.5 && bestRK > 0) {
+        switchingRippleHz = Math.round(bestRK * fBin);
+      }
+    }
+  }
+
+  // 4c. Higher-order carrier recovery: x² (BPSK/OQPSK) and x⁴ (QPSK)
+  let bpskCarrierSnrDb: number | null = null;
+  let qpskCarrierSnrDb: number | null = null;
+  if (carrierCoherence < 0.72 && bw6.bwHz >= 400) {
+    const checkPowerCarrier = (power: 2 | 4): number | null => {
+      const pRe = new Float64Array(M);
+      const pIm = new Float64Array(M);
+      for (let k = 0; k < M; k++) {
+        const idx = (bestChStart + k) * 2;
+        const a = ch.iq[idx];
+        const b = ch.iq[idx + 1];
+        const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * k) / (M - 1));
+        const r2 = a * a - b * b;
+        const i2 = 2 * a * b;
+        if (power === 2) {
+          pRe[k] = r2 * w;
+          pIm[k] = i2 * w;
+        } else {
+          pRe[k] = (r2 * r2 - i2 * i2) * w;
+          pIm[k] = 2 * r2 * i2 * w;
+        }
+      }
+      fftRadix2(pRe, pIm);
+      const halfSpan = Math.round(M * 0.35);
+      const vals: number[] = [];
+      let bestP = 0;
+      for (let d = -halfSpan; d <= halfSpan; d++) {
+        const k = (d + M) & (M - 1);
+        const p = pRe[k] * pRe[k] + pIm[k] * pIm[k];
+        vals.push(p);
+        if (p > bestP) bestP = p;
+      }
+      vals.sort((a, b) => a - b);
+      const med = vals[Math.floor(vals.length * 0.5)] || 1e-18;
+      const snr = 10 * Math.log10(bestP / med);
+      return snr >= 13.5 ? Number(snr.toFixed(1)) : null;
+    };
+    bpskCarrierSnrDb = checkPowerCarrier(2);
+    qpskCarrierSnrDb = checkPowerCarrier(4);
+  }
+
+  // 4d. Complex autocorrelation for OFDM cyclic prefix / repeating frame sync (0.15 ms .. 4.0 ms)
+  let ofdmCpMs: number | null = null;
+  let ofdmCpCorr = 0;
+  if (bw6.bwHz >= 12_000 && carrierCoherence < 0.65) {
+    const lagMin = Math.max(12, Math.round(chFs * 0.00015));
+    const lagMax = Math.min(Math.round(chFs * 0.004), Math.min(512, ch.n - 2048));
+    const acLen = Math.min(16384, ch.n - lagMax - 1);
+    if (acLen >= 2048 && lagMax > lagMin) {
+      let norm0 = 0;
+      for (let i = 0; i < acLen; i += 4) {
+        const o = (bestChStart + i) * 2;
+        if (o + 1 < ch.iq.length) {
+          norm0 += ch.iq[o] * ch.iq[o] + ch.iq[o + 1] * ch.iq[o + 1];
+        }
+      }
+      let bestLag = 0;
+      let bestCorr = 0;
+      for (let lag = lagMin; lag <= lagMax; lag++) {
+        let rRe = 0;
+        let rIm = 0;
+        for (let i = 0; i < acLen; i += 4) {
+          const o0 = (bestChStart + i) * 2;
+          const o1 = (bestChStart + i + lag) * 2;
+          if (o1 + 1 >= ch.iq.length) break;
+          rRe += ch.iq[o0] * ch.iq[o1] + ch.iq[o0 + 1] * ch.iq[o1 + 1];
+          rIm += ch.iq[o0 + 1] * ch.iq[o1] - ch.iq[o0] * ch.iq[o1 + 1];
+        }
+        const corr = Math.hypot(rRe, rIm) / Math.max(1e-12, norm0);
+        if (corr > bestCorr) {
+          bestCorr = corr;
+          bestLag = lag;
+        }
+      }
+      ofdmCpCorr = Number(bestCorr.toFixed(3));
+      if (bestCorr >= 0.14 && bestLag > 0) {
+        ofdmCpMs = Number(((bestLag / chFs) * 1000).toFixed(3));
+      }
+    }
+  }
+
+  // 4e. High-resolution (16384-pt) embedded narrow CW / crystal spur hunter inside ±90 kHz
+  const embeddedCwFreqsHz: number[] = [];
+  if (nComplex >= 16384) {
+    const H = 16384;
+    const hPsd = new Float64Array(H);
+    const hRe = new Float64Array(H);
+    const hIm = new Float64Array(H);
+    const hSlices = Math.max(1, Math.min(12, Math.floor(nComplex / H)));
+    for (let s = 0; s < hSlices; s++) {
+      const start =
+        hSlices === 1 ? 0 : Math.floor((s * (nComplex - H)) / Math.max(1, hSlices - 1));
+      for (let k = 0; k < H; k++) {
+        const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * k) / (H - 1));
+        hRe[k] = iq[(start + k) * 2] * w;
+        hIm[k] = iq[(start + k) * 2 + 1] * w;
+      }
+      fftRadix2(hRe, hIm);
+      for (let k = 0; k < H; k++) {
+        const sh = (k + (H >>> 1)) & (H - 1);
+        hPsd[sh] += hRe[k] * hRe[k] + hIm[k] * hIm[k];
+      }
+    }
+    const hDb = new Float32Array(H);
+    for (let k = 0; k < H; k++) {
+      hDb[k] = 10 * Math.log10(hPsd[k] / hSlices + 1e-12);
+    }
+    const hBinHz = fsHz / H;
+    const hSpan = Math.min((H >>> 1) - 100, Math.round(Math.min(90_000, fsHz * 0.36) / hBinHz));
+    const found: { fHz: number; prom: number }[] = [];
+    for (let k = (H >>> 1) - hSpan; k <= (H >>> 1) + hSpan; k++) {
+      const ref = (hDb[k - 48] + hDb[k + 48] + hDb[k - 24] + hDb[k + 24]) * 0.25;
+      const prom = hDb[k] - ref;
+      if (prom >= 10 && hDb[k] >= hDb[k - 1] && hDb[k] >= hDb[k + 1]) {
+        // Confirm it is razor-narrow (drops >= 5 dB within ±5 bins ≈ ±78 Hz)
+        const skirt = Math.max(hDb[k - 5], hDb[k + 5]);
+        if (hDb[k] - skirt >= 5) {
+          const fHz = Math.round(tunedFreqHz + (k - (H >>> 1)) * hBinHz);
+          // Merge peaks within 250 Hz
+          if (!found.some((x) => Math.abs(x.fHz - fHz) < 250)) {
+            found.push({ fHz, prom });
+          }
+        }
+      }
+    }
+    found.sort((a, b) => b.prom - a.prom);
+    for (const f of found.slice(0, 6)) embeddedCwFreqsHz.push(f.fHz);
+  }
+
   // 5. Crystal Harmonic & Known RFI / Band Plan lookup
   const harmonicMatch = tunedFreqHz > 0 ? findCrystalHarmonic(exactPeakFreqHz) : null;
   const knownRfi = tunedFreqHz > 0 ? findNearestRfiMarker(exactPeakFreqHz, 15_000) : null;
@@ -597,6 +959,9 @@ export function analyzeIqSignal(options: {
   // 6a. DMR probe (only when bandwidth is plausible for 12.5 kHz 4-FSK and SNR > 6 dB)
   let dmrHits = 0;
   let isCapPlus = false;
+  let isTier3 = false;
+  let isCapMaxRas = false;
+  let tier3SiteSummary = '';
   if (peakSnrDb >= 6 && bw6.bwHz >= 1_500 && bw10.bwHz <= 18_000) {
     const f64 = Math.max(1, Math.round(fsHz / 64_000));
     const ch64 = decimateShift(iq, nComplex, f64, bw10.centerOffHz, fsHz);
@@ -612,6 +977,12 @@ export function analyzeIqSignal(options: {
           probeHighlights.push(p.summary);
         }
       }
+    }
+    const dmrLive = dmrTracker.getLiveState();
+    if (dmrLive.tier3?.detected) {
+      isTier3 = true;
+      isCapMaxRas = Boolean(dmrLive.tier3.rasDetected);
+      tier3SiteSummary = dmrLive.tier3.siteLabel ?? dmrLive.tier3.sysCodeHex ?? 'TSCC';
     }
   }
 
@@ -711,6 +1082,21 @@ export function analyzeIqSignal(options: {
     'Modulated signal detected, but it did not match a built-in sync word or known crystal harmonic.';
   let recommendedDecoder: ActiveDecoderId | null = null;
 
+  // Detect SMPS / switching power supply / inverter radiated RFI hump:
+  // Broad hump (>=18 kHz -6 dB BW or >=28 kHz -10 dB BW), 1/f random-walk FM wander,
+  // erratic centroid drift (>=3.5 kHz), no 19 kHz FM stereo pilot, no symbol clock, no BPSK/QPSK/OFDM lock.
+  const isSmpsRfi =
+    peakSnrDb >= 6 &&
+    (bw6.bwHz >= 18_000 || bw10.bwHz >= 28_000) &&
+    pilot19kHzSnrDb === null &&
+    dominantSymbolRateHz === null &&
+    bpskCarrierSnrDb === null &&
+    qpskCarrierSnrDb === null &&
+    ofdmCpMs === null &&
+    ((fm1fSlopeDb >= 6.5 && freqWanderKhz >= 3.5) ||
+      (fm1fSlopeDb >= 8.0 && switchingRippleHz !== null) ||
+      (freqWanderKhz >= 8.0 && fmStdHz >= 10_000 && fmPeakCount <= 1));
+
   if (peakSnrDb < 5.5) {
     verdictKind = 'noise';
     title = 'Noise Floor Only (No Signal)';
@@ -718,7 +1104,13 @@ export function analyzeIqSignal(options: {
     explanation = `Peak SNR is only +${peakSnrDb.toFixed(1)} dB. Center the VFO directly on an active signal trace and try again.`;
   } else if (dmrHits >= 1) {
     verdictKind = 'confirmed';
-    title = isCapPlus ? 'Motorola Capacity Plus (DMR)' : 'DMR Tier II Digital Radio';
+    title = isCapMaxRas
+      ? 'Motorola Capacity Max (DMR Tier III + RAS)'
+      : isTier3
+        ? `DMR Tier III Trunked (${tier3SiteSummary})`
+        : isCapPlus
+          ? 'Motorola Capacity Plus (DMR)'
+          : 'DMR Tier II Digital Radio';
     confidencePct = 99;
     explanation = `Confirmed 4800 sym/s 4-FSK DMR sync (${dmrHits} bursts decoded${repeatPeriodMs ? `, ${repeatPeriodMs} ms repeat` : ''}).`;
     recommendedDecoder = 'dmr';
@@ -746,6 +1138,11 @@ export function analyzeIqSignal(options: {
     confidencePct = 95;
     explanation = `Confirmed OOK pulse-coded ISM device (${ismHits} packet${ismHits > 1 ? 's' : ''} decoded).`;
     recommendedDecoder = 'ism';
+  } else if (pilot19kHzSnrDb !== null && bw10.bwHz >= 35_000) {
+    verdictKind = 'confirmed';
+    title = 'Wideband FM Stereo Broadcast';
+    confidencePct = 97;
+    explanation = `Detected 19.000 kHz stereo pilot (+${pilot19kHzSnrDb.toFixed(1)} dB) inside ${(bw10.bwHz / 1000).toFixed(0)} kHz FM carrier. Tune in WFM mode for audio & RDS.`;
   } else if (
     bw10.bwHz >= 15_000 &&
     bw10.bwHz <= 26_000 &&
@@ -772,6 +1169,49 @@ export function analyzeIqSignal(options: {
       title = isPulsed ? 'Local Clock / Pulsed CW Spur (RFI)' : 'Unmodulated CW Carrier / Local Spur (RFI)';
       confidencePct = 82;
       explanation = `Ultra-narrow (${bw6.bwHz} Hz) coherent carrier (coherence ${carrierCoherence}) with no voice or digital data modulation${isPulsed && avgBurstMs ? `, pulsing in ~${avgBurstMs} ms bursts` : ''}.`;
+    }
+  } else if (isSmpsRfi) {
+    verdictKind = 'rfi';
+    const hasRipple = switchingRippleHz !== null;
+    title = hasRipple
+      ? `Likely SMPS / Switching Regulator RFI (${(switchingRippleHz! / 1000).toFixed(1)} kHz ripple)`
+      : 'Likely Radiated SMPS / Electronics RFI';
+    confidencePct = Math.min(
+      94,
+      78 +
+        (hasRipple ? 8 : 0) +
+        (freqWanderKhz >= 8 ? 5 : 0) +
+        (fm1fSlopeDb >= 9 ? 4 : 0) +
+        (embeddedCwFreqsHz.length > 0 ? 3 : 0),
+    );
+    explanation = `Broad bell-shaped hump (${(bw6.bwHz / 1000).toFixed(1)} kHz -6 dB BW, skirt ${skirtRatio}×) with ${fm1fSlopeDb >= 6 ? `1/f random-walk FM (+${fm1fSlopeDb.toFixed(1)} dB low-freq tilt)` : 'noisy FM'}, ±${(freqWanderKhz / 2).toFixed(1)} kHz centroid wander${hasRipple ? `, and ${(switchingRippleHz! / 1000).toFixed(1)} kHz switching ripple` : ''}. No symbol clock, pilot tone, or digital carrier recovery found — typical of a nearby PSU, USB-C charger, monitor backlight, or LED driver.`;
+  } else if (ofdmCpMs !== null && ofdmCpCorr >= 0.14) {
+    verdictKind = 'likely';
+    title =
+      exactPeakFreqHz >= 174_000_000 && exactPeakFreqHz <= 240_000_000
+        ? 'DAB / DAB+ OFDM Multiplex'
+        : exactPeakFreqHz >= 700_000_000
+          ? '4G LTE / Broadband OFDM Carrier'
+          : 'Broadband OFDM Digital Signal';
+    confidencePct = 84;
+    explanation = `Complex autocorrelation locked a repeating cyclic-prefix / symbol period at ${ofdmCpMs} ms (|R|=${ofdmCpCorr}) with Gaussian-like envelope (kurtosis ${kurtosis}, PAPR ${paprDb} dB).`;
+    if (exactPeakFreqHz >= 174_000_000 && exactPeakFreqHz <= 240_000_000) {
+      recommendedDecoder = 'dab';
+    } else if (exactPeakFreqHz >= 700_000_000) {
+      recommendedDecoder = 'lte';
+    }
+  } else if (bpskCarrierSnrDb !== null || qpskCarrierSnrDb !== null) {
+    verdictKind = 'likely';
+    const isBpsk = (bpskCarrierSnrDb ?? 0) >= (qpskCarrierSnrDb ?? 0);
+    title = isBpsk
+      ? `BPSK / OQPSK Digital Carrier${dominantSymbolRateHz ? ` (~${dominantSymbolRateHz} sym/s)` : ''}`
+      : `QPSK Digital Carrier${dominantSymbolRateHz ? ` (~${dominantSymbolRateHz} sym/s)` : ''}`;
+    confidencePct = 82;
+    explanation = isBpsk
+      ? `Strong x² carrier recovery line (+${bpskCarrierSnrDb!.toFixed(1)} dB) across ${(bw10.bwHz / 1000).toFixed(1)} kHz — typical of BPSK/OQPSK satellite telemetry, beacons, or data links.`
+      : `Strong x⁴ carrier recovery line (+${qpskCarrierSnrDb!.toFixed(1)} dB) across ${(bw10.bwHz / 1000).toFixed(1)} kHz — typical of QPSK satellite downlinks (e.g. LRPT/Satcom) or trunked digital radio.`;
+    if (exactPeakFreqHz >= 137_000_000 && exactPeakFreqHz <= 138_000_000) {
+      recommendedDecoder = 'lrpt';
     }
   } else if (
     exactPeakFreqHz >= 117_975_000 &&
@@ -822,6 +1262,68 @@ export function analyzeIqSignal(options: {
     }
   }
 
+  // Build transparent forensic test checklist for UI display
+  const diagnostics: SignalDiagnosticItem[] = [
+    {
+      label: 'Spectral Shape',
+      value: `${(bw6.bwHz / 1000).toFixed(1)} kHz · skirt ${skirtRatio}×`,
+      status: skirtRatio >= 2.0 && (bw6.bwHz >= 18_000 || bw10.bwHz >= 28_000) ? 'warn' : 'neutral',
+    },
+    {
+      label: 'Envelope & Kurtosis',
+      value: `CV ${envelopeCv} · κ=${kurtosis} · PAPR ${paprDb} dB`,
+      status: kurtosis < 1.25 ? 'hit' : 'neutral',
+    },
+    {
+      label: 'Centroid Drift',
+      value: `±${(freqWanderKhz / 2).toFixed(1)} kHz p-p`,
+      status: freqWanderKhz >= 4.0 ? 'warn' : 'neutral',
+    },
+    {
+      label: 'FM 1/f Wander Slope',
+      value: `${fm1fSlopeDb >= 0 ? '+' : ''}${fm1fSlopeDb.toFixed(1)} dB`,
+      status: fm1fSlopeDb >= 6.5 && (bw6.bwHz >= 18_000 || bw10.bwHz >= 28_000) ? 'warn' : 'neutral',
+    },
+    {
+      label: '19 kHz FM Pilot',
+      value: pilot19kHzSnrDb !== null ? `+${pilot19kHzSnrDb.toFixed(1)} dB` : 'None',
+      status: pilot19kHzSnrDb !== null ? 'hit' : 'miss',
+    },
+    {
+      label: 'Symbol Clock (Cyclo)',
+      value: dominantSymbolRateHz !== null ? `${dominantSymbolRateHz} sym/s` : 'None',
+      status: dominantSymbolRateHz !== null ? 'hit' : 'miss',
+    },
+    {
+      label: 'BPSK / QPSK (x²/x⁴)',
+      value:
+        bpskCarrierSnrDb !== null
+          ? `x² +${bpskCarrierSnrDb.toFixed(1)} dB`
+          : qpskCarrierSnrDb !== null
+            ? `x⁴ +${qpskCarrierSnrDb.toFixed(1)} dB`
+            : 'None',
+      status: bpskCarrierSnrDb !== null || qpskCarrierSnrDb !== null ? 'hit' : 'miss',
+    },
+    {
+      label: 'OFDM / Sync Autocorr',
+      value: ofdmCpMs !== null ? `${ofdmCpMs} ms (|R|=${ofdmCpCorr})` : 'None',
+      status: ofdmCpMs !== null ? 'hit' : 'miss',
+    },
+    {
+      label: 'Switching Ripple',
+      value: switchingRippleHz !== null ? `${(switchingRippleHz / 1000).toFixed(2)} kHz` : 'None',
+      status: switchingRippleHz !== null ? 'warn' : 'miss',
+    },
+    {
+      label: 'Embedded CW Spurs',
+      value:
+        embeddedCwFreqsHz.length > 0
+          ? `${embeddedCwFreqsHz.length} (${(embeddedCwFreqsHz[0] / 1e6).toFixed(4)} MHz)`
+          : 'None',
+      status: embeddedCwFreqsHz.length > 0 ? 'warn' : 'miss',
+    },
+  ];
+
   return {
     timestampMs: Date.now(),
     durationSec,
@@ -832,15 +1334,27 @@ export function analyzeIqSignal(options: {
     bw6DbHz: bw6.bwHz,
     bw10DbHz: bw10.bwHz,
     bw20DbHz: bw20.bwHz,
+    skirtRatio,
     carrierCoherence,
     envelopeMode: isPulsed ? 'pulsed' : 'continuous',
     envelopeCv,
+    kurtosis,
+    paprDb,
     burstCount: bursts.length,
     avgBurstMs,
     repeatPeriodMs,
     dominantSymbolRateHz,
     fmStdHz,
     fmPeakCount,
+    freqWanderKhz,
+    fm1fSlopeDb,
+    pilot19kHzSnrDb,
+    switchingRippleHz,
+    bpskCarrierSnrDb,
+    qpskCarrierSnrDb,
+    ofdmCpMs,
+    ofdmCpCorr,
+    embeddedCwFreqsHz,
     harmonicMatch,
     knownRfiDetail: knownRfi?.detail ?? null,
     bandContext,
@@ -850,6 +1364,7 @@ export function analyzeIqSignal(options: {
     explanation,
     recommendedDecoder,
     probeHighlights,
+    diagnostics,
     spectrumProfile,
     envelopeTimeline,
     fmHistogram,
