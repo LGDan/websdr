@@ -103,7 +103,16 @@ export interface SweepViewProps {
   identifyingAnalyzing: boolean;
   identifiedReports: Readonly<Record<string, SignalDetectiveReport>>;
   activeIdentifyModalPeakId: string | null;
+  bulkIdStatus: {
+    running: boolean;
+    completed: number;
+    total: number;
+    currentFreqHz: number | null;
+    etaMs: number;
+  };
   onIdentifyPeak: (peak: SweepPeak, forceRerun?: boolean) => void;
+  onStartBulkIdentify: (peaks: readonly SweepPeak[]) => void;
+  onStopBulkIdentify: () => void;
   onCloseIdentifyModal: () => void;
   onOpenDecoderFromIdentify: (decoderId: ActiveDecoderId, freqHz: number) => void;
   onAddLabelFromPeak: (peak: SweepPeak, customTitle?: string) => void;
@@ -172,7 +181,10 @@ export const SweepView: React.FC<SweepViewProps> = ({
   identifyingAnalyzing,
   identifiedReports,
   activeIdentifyModalPeakId,
+  bulkIdStatus,
   onIdentifyPeak,
+  onStartBulkIdentify,
+  onStopBulkIdentify,
   onCloseIdentifyModal,
   onOpenDecoderFromIdentify,
   onAddLabelFromPeak,
@@ -298,7 +310,12 @@ export const SweepView: React.FC<SweepViewProps> = ({
     return extractSweepPeaks(snapshot, { minSnrDb, baseline, maxPeaks: 800 });
   }, [snapshot, snapshotRevision, minSnrDb, baseline]);
 
-  const rfiCount = useMemo(() => allPeaks.filter((p) => p.isSuspectedRfi).length, [allPeaks]);
+  const rfiCount = useMemo(
+    () =>
+      allPeaks.filter((p) => p.isSuspectedRfi || identifiedReports[p.id]?.verdictKind === 'rfi')
+        .length,
+    [allPeaks, identifiedReports],
+  );
   const rfCount = allPeaks.length - rfiCount;
 
   const bandSummaries = useMemo(() => {
@@ -310,14 +327,16 @@ export const SweepView: React.FC<SweepViewProps> = ({
   const filteredPeaks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = allPeaks.filter((p) => {
-      if (hideRfi && p.isSuspectedRfi) return false;
+      const idRep = identifiedReports[p.id];
+      const isRfi = p.isSuspectedRfi || idRep?.verdictKind === 'rfi';
+      if (hideRfi && isRfi) return false;
       if (filterMode === 'bursty' && p.burstinessDb < 6) return false;
       if (filterMode === 'new' && p.baselineStatus !== 'new' && p.baselineStatus !== 'stronger') {
         return false;
       }
       if (q) {
         const freqStr = (p.freqHz / 1e6).toFixed(4);
-        const hay = `${freqStr} ${p.bandLabel} ${profileLabel(p.profile)} ${p.rfiLabel ?? ''}`.toLowerCase();
+        const hay = `${freqStr} ${p.bandLabel} ${profileLabel(p.profile)} ${p.rfiLabel ?? ''} ${idRep?.title ?? ''} ${idRep?.verdictKind ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -346,7 +365,12 @@ export const SweepView: React.FC<SweepViewProps> = ({
       }
     });
     return list;
-  }, [allPeaks, hideRfi, filterMode, searchQuery, sortKey, sortDir]);
+  }, [allPeaks, hideRfi, filterMode, searchQuery, sortKey, sortDir, identifiedReports]);
+
+  const unIdentifiedFilteredCount = useMemo(
+    () => filteredPeaks.filter((p) => !identifiedReports[p.id]).length,
+    [filteredPeaks, identifiedReports],
+  );
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -981,6 +1005,43 @@ export const SweepView: React.FC<SweepViewProps> = ({
           </div>
 
           <div className="sweep-table-bar-right">
+            {!bulkIdStatus.running ? (
+              <button
+                type="button"
+                className="btn-tiny btn-bulk-id"
+                disabled={
+                  !connected ||
+                  filteredPeaks.length === 0 ||
+                  recordingPeakId !== null ||
+                  iqRecording ||
+                  identifyingPeakId !== null
+                }
+                onClick={() => onStartBulkIdentify(filteredPeaks.slice(0, 400))}
+                title={
+                  !connected
+                    ? 'Connect an RTL-SDR or Demo Simulator to run Bulk Identify'
+                    : filteredPeaks.length === 0
+                      ? 'No visible signals to identify'
+                      : unIdentifiedFilteredCount > 0
+                        ? `Run Signal Detective sequentially on ${unIdentifiedFilteredCount} un-identified visible signal${unIdentifiedFilteredCount === 1 ? '' : 's'} (~${formatDurationShort(unIdentifiedFilteredCount * 2_950)} est.)`
+                        : `Re-run Signal Detective on all ${filteredPeaks.length} visible signals (~${formatDurationShort(filteredPeaks.length * 2_950)} est.)`
+                }
+              >
+                {unIdentifiedFilteredCount > 0
+                  ? `Bulk Identify (${unIdentifiedFilteredCount})`
+                  : `Re-Identify All (${filteredPeaks.length})`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn-tiny btn-id-active"
+                onClick={onStopBulkIdentify}
+                title="Stop Bulk Identify queue (already-identified rows keep their results)"
+              >
+                ■ Stop Bulk ID ({bulkIdStatus.completed}/{bulkIdStatus.total} ·{' '}
+                {formatDurationShort(bulkIdStatus.etaMs)})
+              </button>
+            )}
             <label className="sweep-snr-slider" title="Minimum SNR above local noise floor">
               <span>Min SNR</span>
               <input
@@ -1013,6 +1074,34 @@ export const SweepView: React.FC<SweepViewProps> = ({
             </button>
           </div>
         </div>
+
+        {bulkIdStatus.running && (
+          <div className="sweep-bulk-progress">
+            <div className="sweep-bulk-progress-meta mono">
+              <span className="sweep-bulk-dot" aria-hidden="true" />
+              <strong>
+                BULK IDENTIFY {bulkIdStatus.completed} / {bulkIdStatus.total}
+              </strong>
+              {bulkIdStatus.currentFreqHz !== null && (
+                <span>· {(bulkIdStatus.currentFreqHz / 1e6).toFixed(4)} MHz</span>
+              )}
+              <span className="sweep-eta-badge">
+                ETA {formatDurationShort(bulkIdStatus.etaMs)}
+              </span>
+              <span className="device-meta">
+                (results populate each row live — click any pill to inspect full report)
+              </span>
+            </div>
+            <div className="sweep-progress-track">
+              <div
+                className="sweep-progress-fill is-cyan"
+                style={{
+                  width: `${Math.min(100, Math.round((bulkIdStatus.completed / Math.max(1, bulkIdStatus.total)) * 100))}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         <div className="sweep-table-scroll">
           {filteredPeaks.length === 0 ? (

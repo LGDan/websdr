@@ -625,8 +625,20 @@ export const App: React.FC = () => {
     Record<string, SignalDetectiveReport>
   >({});
   const [sweepIdModalPeakId, setSweepIdModalPeakId] = useState<string | null>(null);
+  const [sweepBulkIdStatus, setSweepBulkIdStatus] = useState<{
+    running: boolean;
+    completed: number;
+    total: number;
+    currentFreqHz: number | null;
+    etaMs: number;
+  }>({ running: false, completed: 0, total: 0, currentFreqHz: null, etaMs: 0 });
   const sweepIdPeakIdRef = useRef<string | null>(null);
   sweepIdPeakIdRef.current = sweepIdPeakId;
+  const sweepIdOpenModalRef = useRef<boolean>(true);
+  const sweepIdReportResolverRef = useRef<((report: SignalDetectiveReport | null) => void) | null>(
+    null,
+  );
+  const sweepBulkIdRunningRef = useRef(false);
   const sweepIdTokenRef = useRef(0);
 
   // Auto-Monitor / multi-channel scanner state
@@ -1839,9 +1851,14 @@ export const App: React.FC = () => {
         const pendingSweepPeakId = sweepIdPeakIdRef.current;
         if (pendingSweepPeakId) {
           setSweepIdentifiedReports((prev) => ({ ...prev, [pendingSweepPeakId]: msg.report }));
-          setSweepIdModalPeakId(pendingSweepPeakId);
+          if (sweepIdOpenModalRef.current) {
+            setSweepIdModalPeakId(pendingSweepPeakId);
+          }
           setSweepIdPeakId(null);
           setSweepIdTuning(false);
+          const resolver = sweepIdReportResolverRef.current;
+          sweepIdReportResolverRef.current = null;
+          resolver?.(msg.report);
         }
       } else if (msg.type === 'tetraState') {
         setTetraState(msg.state);
@@ -2299,7 +2316,14 @@ export const App: React.FC = () => {
     sweepIqRecTokenRef.current += 1;
     setSweepIqRecPeakId(null);
     setSweepIqRecTuning(false);
+    sweepBulkIdRunningRef.current = false;
     sweepIdTokenRef.current += 1;
+    if (sweepIdReportResolverRef.current) {
+      const r = sweepIdReportResolverRef.current;
+      sweepIdReportResolverRef.current = null;
+      r(null);
+    }
+    setSweepBulkIdStatus({ running: false, completed: 0, total: 0, currentFreqHz: null, etaMs: 0 });
     setSweepIdPeakId(null);
     setSweepIdTuning(false);
     const src = sourceRef.current;
@@ -6309,7 +6333,14 @@ export const App: React.FC = () => {
     sweepIqRecTokenRef.current += 1;
     setSweepIqRecPeakId(null);
     setSweepIqRecTuning(false);
+    sweepBulkIdRunningRef.current = false;
     sweepIdTokenRef.current += 1;
+    if (sweepIdReportResolverRef.current) {
+      const r = sweepIdReportResolverRef.current;
+      sweepIdReportResolverRef.current = null;
+      r(null);
+    }
+    setSweepBulkIdStatus({ running: false, completed: 0, total: 0, currentFreqHz: null, etaMs: 0 });
     setSweepIdPeakId(null);
     setSweepIdTuning(false);
     sweepRunningRef.current = false;
@@ -6332,6 +6363,22 @@ export const App: React.FC = () => {
     async (overrideRange?: { startFreqHz: number; endFreqHz: number }) => {
       const src = sourceRef.current;
       if (!src || sweepRunningRef.current) return;
+
+      // Cancel any active Bulk Identify / single Identify before starting a fresh sweep
+      if (sweepBulkIdRunningRef.current || sweepIdPeakIdRef.current) {
+        sweepBulkIdRunningRef.current = false;
+        sweepIdTokenRef.current += 1;
+        if (sweepIdReportResolverRef.current) {
+          const r = sweepIdReportResolverRef.current;
+          sweepIdReportResolverRef.current = null;
+          r(null);
+        }
+        setSweepBulkIdStatus({ running: false, completed: 0, total: 0, currentFreqHz: null, etaMs: 0 });
+        setSweepIdPeakId(null);
+        setSweepIdTuning(false);
+      }
+      setSweepIdentifiedReports({});
+      setSweepIdModalPeakId(null);
 
       const sHz = overrideRange?.startFreqHz ?? sweepStartHz;
       const eHz = overrideRange?.endFreqHz ?? sweepEndHz;
@@ -6521,6 +6568,16 @@ export const App: React.FC = () => {
       if (sweepRunningRef.current) handleStopSweep();
       const loaded = await loadSavedSweep(id);
       if (loaded) {
+        sweepBulkIdRunningRef.current = false;
+        sweepIdTokenRef.current += 1;
+        if (sweepIdReportResolverRef.current) {
+          const r = sweepIdReportResolverRef.current;
+          sweepIdReportResolverRef.current = null;
+          r(null);
+        }
+        setSweepBulkIdStatus({ running: false, completed: 0, total: 0, currentFreqHz: null, etaMs: 0 });
+        setSweepIdPeakId(null);
+        setSweepIdTuning(false);
         sweepSnapshotRef.current = loaded;
         setSweepSnapshot(loaded);
         setSweepSnapshotRev((v) => v + 1);
@@ -6648,15 +6705,28 @@ export const App: React.FC = () => {
     [handleStopSweep, iqRecording, postToWorker, sweepIqRecPeakId],
   );
 
-  const handleIdentifySweepPeak = useCallback(
-    async (peak: SweepPeak, forceRerun = false) => {
-      if (!forceRerun && sweepIdentifiedReports[peak.id]) {
-        setSweepIdModalPeakId(peak.id);
-        return;
-      }
+  const handleStopBulkIdentify = useCallback(() => {
+    sweepBulkIdRunningRef.current = false;
+    sweepIdTokenRef.current += 1;
+    if (sweepIdReportResolverRef.current) {
+      const r = sweepIdReportResolverRef.current;
+      sweepIdReportResolverRef.current = null;
+      r(null);
+    }
+    if (detectiveCapturingRef.current) {
+      postToWorker({ type: 'stopIqRecord' });
+    }
+    setDetectiveCapturing(false);
+    setDetectiveAnalyzing(false);
+    setSweepIdTuning(false);
+    setSweepIdPeakId(null);
+    setSweepBulkIdStatus({ running: false, completed: 0, total: 0, currentFreqHz: null, etaMs: 0 });
+  }, [postToWorker]);
 
+  const runSingleSweepIdentify = useCallback(
+    async (peak: SweepPeak, openModalOnDone: boolean): Promise<SignalDetectiveReport | null> => {
       const src = sourceRef.current;
-      if (!src) return;
+      if (!src) return null;
 
       if (sweepRunningRef.current) {
         handleStopSweep();
@@ -6666,7 +6736,10 @@ export const App: React.FC = () => {
       }
 
       const token = ++sweepIdTokenRef.current;
-      setSweepIdModalPeakId(null);
+      sweepIdOpenModalRef.current = openModalOnDone;
+      if (openModalOnDone) {
+        setSweepIdModalPeakId(null);
+      }
       setSweepIdPeakId(peak.id);
       setSweepIdTuning(true);
       setDetectiveError(null);
@@ -6682,7 +6755,7 @@ export const App: React.FC = () => {
 
       try {
         await src.setCenterFrequency(centerFreqHz);
-        if (sweepIdTokenRef.current !== token || !sourceRef.current) return;
+        if (sweepIdTokenRef.current !== token || !sourceRef.current) return null;
         setRadio((prev) => ({
           ...prev,
           centerFreqHz,
@@ -6696,13 +6769,32 @@ export const App: React.FC = () => {
         await new Promise<void>((resolve) => {
           window.setTimeout(resolve, 220);
         });
-        if (sweepIdTokenRef.current !== token || !sourceRef.current) return;
+        if (sweepIdTokenRef.current !== token || !sourceRef.current) return null;
 
         setSweepIdTuning(false);
         setDetectiveCapturing(true);
         setDetectiveElapsedSec(0);
         setIqRecording(false);
+
+        const reportPromise = new Promise<SignalDetectiveReport | null>((resolve) => {
+          const timeoutId = window.setTimeout(() => {
+            if (sweepIdReportResolverRef.current === finish) {
+              sweepIdReportResolverRef.current = null;
+              setSweepIdPeakId(null);
+              setDetectiveCapturing(false);
+              setDetectiveAnalyzing(false);
+              resolve(null);
+            }
+          }, 9_000);
+          const finish = (rep: SignalDetectiveReport | null) => {
+            window.clearTimeout(timeoutId);
+            resolve(rep);
+          };
+          sweepIdReportResolverRef.current = finish;
+        });
+
         postToWorker({ type: 'startIqRecord', maxDurationSec: 2.5, purpose: 'analyze' });
+        return await reportPromise;
       } catch (err) {
         if (sweepIdTokenRef.current === token) {
           setSweepIdTuning(false);
@@ -6710,9 +6802,86 @@ export const App: React.FC = () => {
           setDetectiveCapturing(false);
           setErrorMessage(err instanceof Error ? err.message : String(err));
         }
+        return null;
       }
     },
-    [handleStopSweep, iqRecording, postToWorker, sweepIdentifiedReports],
+    [handleStopSweep, iqRecording, postToWorker],
+  );
+
+  const handleIdentifySweepPeak = useCallback(
+    async (peak: SweepPeak, forceRerun = false) => {
+      if (!forceRerun && sweepIdentifiedReports[peak.id]) {
+        setSweepIdModalPeakId(peak.id);
+        return;
+      }
+      if (sweepBulkIdRunningRef.current) {
+        handleStopBulkIdentify();
+      }
+      await runSingleSweepIdentify(peak, true);
+    },
+    [handleStopBulkIdentify, runSingleSweepIdentify, sweepIdentifiedReports],
+  );
+
+  const handleStartBulkIdentify = useCallback(
+    async (peaks: readonly SweepPeak[]) => {
+      if (!sourceRef.current || peaks.length === 0) return;
+      if (sweepRunningRef.current) {
+        handleStopSweep();
+      }
+
+      // Prefer un-identified peaks first; if every visible peak already has a report, re-run all of them
+      const unIdentified = peaks.filter((p) => !sweepIdentifiedReports[p.id]);
+      const queue = unIdentified.length > 0 ? unIdentified : [...peaks];
+      if (queue.length === 0) return;
+
+      sweepBulkIdRunningRef.current = true;
+      let avgMsPerPeak = 2_950;
+      setSweepBulkIdStatus({
+        running: true,
+        completed: 0,
+        total: queue.length,
+        currentFreqHz: queue[0].freqHz,
+        etaMs: queue.length * avgMsPerPeak,
+      });
+
+      try {
+        for (let i = 0; i < queue.length; i++) {
+          if (!sweepBulkIdRunningRef.current || !sourceRef.current) break;
+          const pk = queue[i];
+          setSweepBulkIdStatus({
+            running: true,
+            completed: i,
+            total: queue.length,
+            currentFreqHz: pk.freqHz,
+            etaMs: Math.max(0, (queue.length - i) * avgMsPerPeak),
+          });
+          const t0 = performance.now();
+          const rep = await runSingleSweepIdentify(pk, false);
+          if (!sweepBulkIdRunningRef.current || !sourceRef.current) break;
+          const elapsed = performance.now() - t0;
+          if (rep && elapsed > 500 && elapsed < 10_000) {
+            avgMsPerPeak = avgMsPerPeak * 0.65 + elapsed * 0.35;
+          }
+          setSweepBulkIdStatus({
+            running: true,
+            completed: i + 1,
+            total: queue.length,
+            currentFreqHz: i + 1 < queue.length ? queue[i + 1].freqHz : null,
+            etaMs: Math.max(0, (queue.length - (i + 1)) * avgMsPerPeak),
+          });
+        }
+      } finally {
+        sweepBulkIdRunningRef.current = false;
+        setSweepBulkIdStatus({
+          running: false,
+          completed: 0,
+          total: 0,
+          currentFreqHz: null,
+          etaMs: 0,
+        });
+      }
+    },
+    [handleStopSweep, runSingleSweepIdentify, sweepIdentifiedReports],
   );
 
   const handleUpdateTempestConfig = useCallback(
@@ -6945,7 +7114,10 @@ export const App: React.FC = () => {
         identifyingAnalyzing={detectiveAnalyzing}
         identifiedReports={sweepIdentifiedReports}
         activeIdentifyModalPeakId={sweepIdModalPeakId}
+        bulkIdStatus={sweepBulkIdStatus}
         onIdentifyPeak={(pk, force) => void handleIdentifySweepPeak(pk, force)}
+        onStartBulkIdentify={(pks) => void handleStartBulkIdentify(pks)}
+        onStopBulkIdentify={handleStopBulkIdentify}
         onCloseIdentifyModal={() => setSweepIdModalPeakId(null)}
         onOpenDecoderFromIdentify={(dec, f) => void handleOpenDecoderFromSweepIdentify(dec, f)}
         onAddLabelFromPeak={handleAddLabelFromSweepPeak}

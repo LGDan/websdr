@@ -12068,3 +12068,49 @@ input[type='checkbox']:focus-visible {
   font-size: 10.5px;
   line-height: 1.45;
 }
+
+
+/* Bulk Identify button & live progress bar */
+.btn-bulk-id {
+  border-color: rgba(56, 189, 248, 0.5) !important;
+  background: rgba(14, 165, 233, 0.14) !important;
+  color: #bae6fd !important;
+  font-weight: 600;
+}
+
+.btn-bulk-id:hover:not(:disabled) {
+  background: rgba(14, 165, 233, 0.25) !important;
+  border-color: rgba(56, 189, 248, 0.8) !important;
+  color: #f0f9ff !important;
+}
+
+.sweep-bulk-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 12px;
+  background: rgba(14, 165, 233, 0.08);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.25);
+}
+
+.sweep-bulk-progress-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #e0f2fe;
+}
+
+.sweep-bulk-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+  animation: rec-pulse 1.1s ease-in-out infinite;
+}
+
+.sweep-progress-fill.is-cyan {
+  background: linear-gradient(90deg, #0284c7, #38bdf8);
+}
