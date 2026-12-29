@@ -39,14 +39,44 @@ interface SimulatedStation {
  * so you can develop, tune, zoom, and test the waterfall & demodulator pipeline without hardware.
  */
 const SIMULATED_STATIONS: readonly SimulatedStation[] = [
+  // FM Broadcast (88–108 MHz)
+  { label: 'WFM 92.5', freqHz: 92_500_000, kind: 'wfm', amplitude: 0.34, modFreqHz: 520, deviationHz: 75_000 },
+  { label: 'WFM 98.8', freqHz: 98_800_000, kind: 'wfm', amplitude: 0.42, modFreqHz: 390, deviationHz: 75_000 },
   { label: 'WFM 99.5', freqHz: 99_500_000, kind: 'wfm', amplitude: 0.28, modFreqHz: 440, deviationHz: 75_000 },
   { label: 'WFM 100.1', freqHz: 100_100_000, kind: 'wfm', amplitude: 0.36, modFreqHz: 660, deviationHz: 75_000 },
   { label: 'AM 100.45', freqHz: 100_450_000, kind: 'am', amplitude: 0.22, modFreqHz: 1_000, deviationHz: 0 },
   { label: 'NFM 100.625', freqHz: 100_625_000, kind: 'nfm', amplitude: 0.20, modFreqHz: 800, deviationHz: 5_000 },
   { label: 'USB 99.85', freqHz: 99_850_000, kind: 'ssb', amplitude: 0.16, modFreqHz: 1_200, deviationHz: 0 },
   { label: 'CW Beacon', freqHz: 100_820_000, kind: 'cw', amplitude: 0.24, modFreqHz: 2, deviationHz: 0 },
-  { label: '2m Repeater', freqHz: 146_520_000, kind: 'nfm', amplitude: 0.30, modFreqHz: 1_000, deviationHz: 5_000 },
+  { label: 'WFM 104.9', freqHz: 104_900_000, kind: 'wfm', amplitude: 0.32, modFreqHz: 600, deviationHz: 75_000 },
+  // Airband AM (108–137 MHz)
+  { label: 'Airband ATIS', freqHz: 118_600_000, kind: 'am', amplitude: 0.22, modFreqHz: 850, deviationHz: 0 },
   { label: 'Airband AM', freqHz: 121_500_000, kind: 'am', amplitude: 0.25, modFreqHz: 700, deviationHz: 0 },
+  { label: 'Airband Control', freqHz: 132_800_000, kind: 'am', amplitude: 0.19, modFreqHz: 920, deviationHz: 0 },
+  // 2m Amateur, VHF Business, Paging & Marine (138–174 MHz)
+  { label: 'VHF Trunk CC', freqHz: 140_100_000, kind: 'nfm', amplitude: 0.31, modFreqHz: 1_400, deviationHz: 3_500 },
+  { label: 'VHF Trunk TCH', freqHz: 140_325_000, kind: 'nfm', amplitude: 0.24, modFreqHz: 1_100, deviationHz: 3_500 },
+  { label: '2m Repeater', freqHz: 146_520_000, kind: 'nfm', amplitude: 0.30, modFreqHz: 1_000, deviationHz: 5_000 },
+  { label: 'VHF Pager', freqHz: 153_350_000, kind: 'nfm', amplitude: 0.27, modFreqHz: 600, deviationHz: 4_500 },
+  { label: 'Marine Ch16', freqHz: 156_800_000, kind: 'nfm', amplitude: 0.23, modFreqHz: 900, deviationHz: 5_000 },
+  { label: 'HDMI 162 RFI', freqHz: 162_000_000, kind: 'cw', amplitude: 0.14, modFreqHz: 0.5, deviationHz: 0 },
+  { label: 'Marine AIS', freqHz: 162_025_000, kind: 'nfm', amplitude: 0.21, modFreqHz: 1_800, deviationHz: 4_800 },
+  // DAB Band III (174–230 MHz) + USB RFI
+  { label: 'DAB 11D', freqHz: 222_064_000, kind: 'wfm', amplitude: 0.26, modFreqHz: 900, deviationHz: 140_000 },
+  { label: 'DAB 12B', freqHz: 225_648_000, kind: 'wfm', amplitude: 0.30, modFreqHz: 1_100, deviationHz: 140_000 },
+  { label: 'USB 240 RFI', freqHz: 240_000_000, kind: 'cw', amplitude: 0.16, modFreqHz: 1, deviationHz: 0 },
+  // UHF / 70cm / ISM 433 / PMR446 (400–470 MHz)
+  { label: 'ISM 433.92', freqHz: 433_920_000, kind: 'am', amplitude: 0.26, modFreqHz: 1_500, deviationHz: 0 },
+  { label: '70cm Repeater', freqHz: 439_500_000, kind: 'nfm', amplitude: 0.25, modFreqHz: 800, deviationHz: 4_500 },
+  { label: 'PMR446 Ch1', freqHz: 446_006_250, kind: 'nfm', amplitude: 0.22, modFreqHz: 650, deviationHz: 2_500 },
+  { label: 'UHF Biz DMR', freqHz: 453_150_000, kind: 'nfm', amplitude: 0.29, modFreqHz: 1_200, deviationHz: 3_500 },
+  // Cellular & ISM 868 / 900 (790–960 MHz)
+  { label: 'LTE-800', freqHz: 806_000_000, kind: 'wfm', amplitude: 0.32, modFreqHz: 1_400, deviationHz: 180_000 },
+  { label: 'LoRa 868.1', freqHz: 868_100_000, kind: 'wfm', amplitude: 0.22, modFreqHz: 750, deviationHz: 62_500 },
+  { label: 'GSM-900 BCCH', freqHz: 942_400_000, kind: 'wfm', amplitude: 0.35, modFreqHz: 1_250, deviationHz: 95_000 },
+  // Aviation ADS-B (1090 MHz) & L-Band
+  { label: 'ADS-B 1090', freqHz: 1_090_000_000, kind: 'wfm', amplitude: 0.30, modFreqHz: 2_000, deviationHz: 160_000 },
+  { label: 'L-Band Inmarsat', freqHz: 1_545_000_000, kind: 'nfm', amplitude: 0.18, modFreqHz: 1_000, deviationHz: 10_000 },
 ];
 
 /**

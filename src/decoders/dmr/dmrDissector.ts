@@ -1387,10 +1387,11 @@ export class DmrSessionTracker {
       // 0 residual row+column BPTC(196,96) errors (< 1e-15 false positive rate) enables automatic
       // Motorola RAS (Restricted Access to System) handling where CSBK CRC is keyed with a secret RAS key.
       const bptcZeroError = bptc.uncorrectedErrors === 0;
-      if (isCapMaxAloha && bptcZeroError) {
+      const highQualityRas = bptcZeroError && burst.corr >= 0.96;
+      if (isCapMaxAloha && highQualityRas) {
         this.tier3CapacityMax = true;
       }
-      if (!crcOk && bptcZeroError && (fid === 0x00 || isCapMaxAloha)) {
+      if (!crcOk && highQualityRas && (fid === 0x00 || isCapMaxAloha)) {
         if (opcode === 0x19 || opcode === 0x28 || TIER3_GRANT_OPCODES.has(opcode)) {
           this.tier3RasHits++;
           if (this.tier3RasHits >= 2) this.tier3RasDetected = true;
@@ -1398,7 +1399,7 @@ export class DmrSessionTracker {
       }
       const acceptRas =
         !crcOk &&
-        bptcZeroError &&
+        highQualityRas &&
         (this.tier3RasDetected || opcode === 0x19 || opcode === 0x28);
 
       if (fid === 0x00 || isCapMaxAloha) {
@@ -1417,6 +1418,12 @@ export class DmrSessionTracker {
         if (t3Res !== undefined) {
           return { packet: logControlPackets ? t3Res : null, audioPcm: null, timeslot: slot };
         }
+      }
+
+      // Drop noise-corrupted generic CSBKs (bad CRC + residual BPTC FEC errors) so fringe signals
+      // don't spam CRC-FAIL packets or pollute Seen Radios with bogus IDs.
+      if (!crcOk && bptc.uncorrectedErrors > 0) {
+        return { packet: null, audioPcm: null, timeslot: slot };
       }
 
       const opName =

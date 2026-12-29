@@ -3,7 +3,7 @@ import { REGION_PROFILES, type RegionId } from '../../data/regionProfiles';
 import { STANDARD_SAMPLE_RATES, type DeviceInfo, type DspTelemetry } from '../../types/sdr';
 import { ErrorStrip } from './ErrorStrip';
 
-export type MainViewMode = 'spectrum' | 'radar' | 'packets' | 'dmr' | 'astronomy';
+export type MainViewMode = 'spectrum' | 'radar' | 'packets' | 'dmr' | 'sweep' | 'astronomy';
 
 interface DeviceBarProps {
   webUsbSupported: boolean;
@@ -15,6 +15,7 @@ interface DeviceBarProps {
   packetCount: number;
   dmrActive?: boolean;
   dmrSpeaking?: boolean;
+  sweepRunning?: boolean;
   astroScanning?: boolean;
   sampleRateHz: number;
   regionId: RegionId;
@@ -49,6 +50,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   packetCount,
   dmrActive = false,
   dmrSpeaking = false,
+  sweepRunning = false,
   astroScanning = false,
   sampleRateHz,
   regionId,
@@ -218,6 +220,16 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
           >
             DMR
             {(dmrSpeaking || dmrActive) && <span className="tab-dot live" />}
+          </button>
+          <button
+            role="tab"
+            aria-selected={viewMode === 'sweep'}
+            className={`view-mode-btn ${viewMode === 'sweep' ? 'active' : ''}`}
+            onClick={() => onChangeViewMode('sweep')}
+            title="Full-spectrum RTL-SDR Band Sweeper & RF Atlas (24–1766 MHz peak discovery & Baseline RFI diff)"
+          >
+            Sweep
+            {sweepRunning && <span className="tab-dot live" />}
           </button>
           <button
             role="tab"

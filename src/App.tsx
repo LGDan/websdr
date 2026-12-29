@@ -183,6 +183,26 @@ import {
 import type { RadiometerConfig, RadiometerSnapshot } from './dsp/radiometer';
 import type { AstroSimConfig } from './sdr/sources/syntheticSource';
 import { SpectrumWaterfall } from './ui/waterfall/SpectrumWaterfall';
+import { SweepView, type SweepRunStatus } from './ui/sweep/SweepView';
+import {
+  DEFAULT_HOP_OVERHEAD_MS,
+  RTL_MAX_FREQ_HZ,
+  RTL_MIN_FREQ_HZ,
+  createSweepSnapshot,
+  extractSweepPeaks,
+  planSweepHops,
+  stitchHopIntoSnapshot,
+  type SweepPeak,
+  type SweepSnapshot,
+  type SweepSummaryMeta,
+} from './sdr/sweepEngine';
+import {
+  deleteSavedSweep,
+  listSavedSweeps,
+  loadSavedSweep,
+  renameSavedSweep,
+  saveSweepToDb,
+} from './sdr/sweepStore';
 import { DmrStudioView } from './ui/dmr/DmrStudioView';
 import {
   createDmrLiveWaveBuffer,
@@ -1034,6 +1054,58 @@ export const App: React.FC = () => {
   const savedBurstsRef = useRef<Map<string, IqBurstCapture>>(new Map());
   const latestSpectrumRef = useRef<Float32Array | null>(null);
   const spectrumVersionRef = useRef<number>(0);
+
+  // Full-Spectrum Sweep & RF Atlas state
+  const [sweepStartHz, setSweepStartHz] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('websdr.sweep.startHz.v1'));
+      if (Number.isFinite(v) && v >= 500_000 && v < RTL_MAX_FREQ_HZ) return v;
+    } catch {
+      // ignore
+    }
+    return RTL_MIN_FREQ_HZ;
+  });
+  const [sweepEndHz, setSweepEndHz] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('websdr.sweep.endHz.v1'));
+      if (Number.isFinite(v) && v > RTL_MIN_FREQ_HZ && v <= RTL_MAX_FREQ_HZ) return v;
+    } catch {
+      // ignore
+    }
+    return RTL_MAX_FREQ_HZ;
+  });
+  const [sweepDwellMs, setSweepDwellMs] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('websdr.sweep.dwellMs.v1'));
+      if (Number.isFinite(v) && v >= 20 && v <= 30_000) return v;
+    } catch {
+      // ignore
+    }
+    return 150;
+  });
+  const sweepDwellMsRef = useRef(sweepDwellMs);
+  sweepDwellMsRef.current = sweepDwellMs;
+  const [sweepContinuous, setSweepContinuous] = useState<boolean>(false);
+  const sweepContinuousRef = useRef(sweepContinuous);
+  sweepContinuousRef.current = sweepContinuous;
+  const [sweepSnapshot, setSweepSnapshot] = useState<SweepSnapshot | null>(null);
+  const sweepSnapshotRef = useRef<SweepSnapshot | null>(null);
+  sweepSnapshotRef.current = sweepSnapshot;
+  const [sweepSnapshotRev, setSweepSnapshotRev] = useState(0);
+  const [sweepBaseline, setSweepBaseline] = useState<SweepSnapshot | null>(null);
+  const [savedSweeps, setSavedSweeps] = useState<SweepSummaryMeta[]>([]);
+  const [sweepStatus, setSweepStatus] = useState<SweepRunStatus>({
+    running: false,
+    currentFreqHz: null,
+    hopIndex: 0,
+    totalHops: 0,
+    passNumber: 1,
+    measuredMsPerHop: 150 + DEFAULT_HOP_OVERHEAD_MS,
+    etaMs: 0,
+  });
+  const sweepAbortRef = useRef(false);
+  const sweepRunningRef = useRef(false);
+  const sweepFftListenerRef = useRef<((bins: Float32Array) => void) | null>(null);
   const panTuneBusyRef = useRef(false);
   const pendingPanCenterRef = useRef<number | null>(null);
 
@@ -1786,6 +1858,9 @@ export const App: React.FC = () => {
       if (msg.type === 'spectrum') {
         latestSpectrumRef.current = msg.bins;
         spectrumVersionRef.current++;
+        if (sweepFftListenerRef.current) {
+          sweepFftListenerRef.current(msg.bins);
+        }
       } else if (msg.type === 'monitorUpdate') {
         const { evaluation, jumped, parallelActiveChannelIds } = msg;
         if (jumped) {
@@ -2187,6 +2262,8 @@ export const App: React.FC = () => {
   }, [monitorChannels, monitorConfig, display.zoom, display.panNormalized, postToWorker]);
 
   const disconnectCurrent = useCallback(async () => {
+    sweepAbortRef.current = true;
+    sweepFftListenerRef.current = null;
     const src = sourceRef.current;
     sourceRef.current = null;
     if (src) {
@@ -6147,6 +6224,355 @@ export const App: React.FC = () => {
     return dmrTier3Traffics.map((t) => `dmr-grant-${Math.round(t.freqHz / 1_000)}`);
   }, [dmrConfig.enabled, dmrTier3Traffics]);
 
+  // Hydrate saved sweeps from IndexedDB on startup & restore most recent sweep
+  useEffect(() => {
+    let alive = true;
+    void listSavedSweeps().then(async (list) => {
+      if (!alive) return;
+      setSavedSweeps(list);
+      if (list.length > 0 && !sweepSnapshotRef.current) {
+        const latest = await loadSavedSweep(list[0].id);
+        if (alive && latest) {
+          sweepSnapshotRef.current = latest;
+          setSweepSnapshot(latest);
+          setSweepSnapshotRev((r) => r + 1);
+        }
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleChangeSweepRange = useCallback((startHz: number, endHz: number) => {
+    setSweepStartHz(startHz);
+    setSweepEndHz(endHz);
+    try {
+      localStorage.setItem('websdr.sweep.startHz.v1', String(startHz));
+      localStorage.setItem('websdr.sweep.endHz.v1', String(endHz));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleChangeSweepDwellMs = useCallback((ms: number) => {
+    const clamped = Math.max(20, Math.min(30_000, Math.round(ms)));
+    setSweepDwellMs(clamped);
+    try {
+      localStorage.setItem('websdr.sweep.dwellMs.v1', String(clamped));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleStopSweep = useCallback(() => {
+    sweepAbortRef.current = true;
+    sweepFftListenerRef.current = null;
+    sweepRunningRef.current = false;
+    setSweepStatus((prev) => ({ ...prev, running: false, currentFreqHz: null, etaMs: 0 }));
+  }, []);
+
+  const handleSaveSweepSnapshot = useCallback(async (customName?: string) => {
+    const snap = sweepSnapshotRef.current;
+    if (!snap) return;
+    if (customName && customName.trim()) {
+      snap.name = customName.trim();
+    }
+    const peakCount = extractSweepPeaks(snap, { minSnrDb: 8 }).length;
+    await saveSweepToDb(snap, peakCount);
+    const list = await listSavedSweeps();
+    setSavedSweeps(list);
+  }, []);
+
+  const handleStartSweep = useCallback(
+    async (overrideRange?: { startFreqHz: number; endFreqHz: number }) => {
+      const src = sourceRef.current;
+      if (!src || sweepRunningRef.current) return;
+
+      const sHz = overrideRange?.startFreqHz ?? sweepStartHz;
+      const eHz = overrideRange?.endFreqHz ?? sweepEndHz;
+      const r = radioRef.current;
+      const fs = r.sampleRateHz;
+      const hops = planSweepHops(sHz, eHz, fs);
+      if (hops.length === 0) return;
+
+      // Pause live audio so hopping across bands does not emit demod static
+      if (r.demodPlaying) {
+        setRadio((prev) => ({ ...prev, demodPlaying: false }));
+        postToWorker({ type: 'config', partial: { demodPlaying: false } });
+        audioRef.current?.clearBuffer();
+      }
+
+      const snap = createSweepSnapshot({
+        startFreqHz: sHz,
+        endFreqHz: eHz,
+        sampleRateHz: fs,
+        dwellMs: sweepDwellMsRef.current,
+        gainTenthsDb: r.gainTenthsDb,
+        autoGain: r.autoGain,
+        regionId,
+      });
+      sweepSnapshotRef.current = snap;
+      setSweepSnapshot(snap);
+      setSweepSnapshotRev((v) => v + 1);
+
+      sweepAbortRef.current = false;
+      sweepRunningRef.current = true;
+
+      let measuredMsPerHop = sweepDwellMsRef.current + DEFAULT_HOP_OVERHEAD_MS;
+      let passNum = 1;
+      setSweepStatus({
+        running: true,
+        currentFreqHz: hops[0].centerFreqHz,
+        hopIndex: 0,
+        totalHops: hops.length,
+        passNumber: 1,
+        measuredMsPerHop,
+        etaMs: hops.length * measuredMsPerHop,
+      });
+
+      const waitForHopFrames = (
+        settleFrames: number,
+        dwellMs: number,
+      ): Promise<{ avg: Float32Array; max: Float32Array; count: number } | null> => {
+        return new Promise((resolve) => {
+          let seen = 0;
+          let accumCount = 0;
+          let sumBuf: Float32Array | null = null;
+          let maxBuf: Float32Array | null = null;
+          let dwellStartMs = 0;
+          let done = false;
+
+          const finish = () => {
+            if (done) return;
+            done = true;
+            sweepFftListenerRef.current = null;
+            window.clearTimeout(fallbackTimer);
+            if (accumCount > 0 && sumBuf && maxBuf) {
+              const avg = new Float32Array(sumBuf.length);
+              for (let i = 0; i < sumBuf.length; i++) avg[i] = sumBuf[i] / accumCount;
+              resolve({ avg, max: maxBuf, count: accumCount });
+            } else {
+              resolve(null);
+            }
+          };
+
+          const fallbackTimer = window.setTimeout(finish, Math.max(900, dwellMs + 1_400));
+
+          sweepFftListenerRef.current = (bins: Float32Array) => {
+            if (sweepAbortRef.current) {
+              finish();
+              return;
+            }
+            seen++;
+            if (seen <= settleFrames) return;
+            const now = performance.now();
+            if (accumCount === 0) {
+              dwellStartMs = now;
+              sumBuf = new Float32Array(bins.length);
+              maxBuf = new Float32Array(bins.length);
+              maxBuf.fill(-Infinity);
+            }
+            if (sumBuf && maxBuf && bins.length === sumBuf.length) {
+              for (let i = 0; i < bins.length; i++) {
+                const v = bins[i];
+                sumBuf[i] += v;
+                if (v > maxBuf[i]) maxBuf[i] = v;
+              }
+              accumCount++;
+            }
+            if (now - dwellStartMs >= dwellMs && accumCount >= 1) {
+              finish();
+            }
+          };
+        });
+      };
+
+      try {
+        let lastUiBumpMs = 0;
+        while (!sweepAbortRef.current && sourceRef.current === src) {
+          for (let hIdx = 0; hIdx < hops.length; hIdx++) {
+            if (sweepAbortRef.current || sourceRef.current !== src) break;
+            const hop = hops[hIdx];
+            const hopStartPerf = performance.now();
+            const currentDwell = sweepDwellMsRef.current;
+
+            const actualFreq = await src.setCenterFrequency(hop.centerFreqHz);
+            if (sweepAbortRef.current || sourceRef.current !== src) break;
+            postToWorker({ type: 'config', partial: { centerFreqHz: actualFreq } });
+
+            const result = await waitForHopFrames(2, currentDwell);
+            if (sweepAbortRef.current || sourceRef.current !== src) break;
+
+            if (result) {
+              stitchHopIntoSnapshot(
+                snap,
+                { ...hop, centerFreqHz: actualFreq },
+                result.avg,
+                result.max,
+                result.count,
+                fs,
+              );
+              snap.hopsCompleted = Math.max(snap.hopsCompleted, hIdx + 1);
+              snap.dwellMs = currentDwell;
+              snap.gainTenthsDb = radioRef.current.gainTenthsDb;
+              snap.autoGain = radioRef.current.autoGain;
+            }
+
+            const elapsedHopMs = Math.max(20, performance.now() - hopStartPerf);
+            measuredMsPerHop =
+              hIdx === 0 && passNum === 1
+                ? elapsedHopMs
+                : measuredMsPerHop * 0.8 + elapsedHopMs * 0.2;
+            const remaining = Math.max(0, hops.length - (hIdx + 1));
+
+            setSweepStatus({
+              running: true,
+              currentFreqHz: actualFreq,
+              hopIndex: hIdx + 1,
+              totalHops: hops.length,
+              passNumber: passNum,
+              measuredMsPerHop,
+              etaMs: remaining * measuredMsPerHop,
+            });
+
+            const nowWall = performance.now();
+            if (nowWall - lastUiBumpMs >= 140 || hIdx === hops.length - 1) {
+              lastUiBumpMs = nowWall;
+              setSweepSnapshotRev((v) => v + 1);
+            }
+          }
+
+          if (sweepAbortRef.current || sourceRef.current !== src) break;
+
+          snap.passesCompleted = passNum;
+          setSweepSnapshotRev((v) => v + 1);
+          const peakCount = extractSweepPeaks(snap, { minSnrDb: 8 }).length;
+          await saveSweepToDb(snap, peakCount);
+          const updatedList = await listSavedSweeps();
+          setSavedSweeps(updatedList);
+
+          if (!sweepContinuousRef.current) break;
+          passNum++;
+        }
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Spectrum sweep failed');
+      } finally {
+        sweepFftListenerRef.current = null;
+        sweepRunningRef.current = false;
+        setSweepStatus((prev) => ({ ...prev, running: false, currentFreqHz: null, etaMs: 0 }));
+        if (sweepSnapshotRef.current && sweepSnapshotRef.current.hopsCompleted > 0) {
+          const pkCount = extractSweepPeaks(sweepSnapshotRef.current, { minSnrDb: 8 }).length;
+          void saveSweepToDb(sweepSnapshotRef.current, pkCount).then(() =>
+            listSavedSweeps().then(setSavedSweeps),
+          );
+        }
+      }
+    },
+    [sweepStartHz, sweepEndHz, regionId, postToWorker],
+  );
+
+  const handleLoadSavedSweep = useCallback(
+    async (id: string) => {
+      if (sweepRunningRef.current) handleStopSweep();
+      const loaded = await loadSavedSweep(id);
+      if (loaded) {
+        sweepSnapshotRef.current = loaded;
+        setSweepSnapshot(loaded);
+        setSweepSnapshotRev((v) => v + 1);
+      }
+    },
+    [handleStopSweep],
+  );
+
+  const handleSelectSweepBaseline = useCallback(async (id: string | null) => {
+    if (!id) {
+      setSweepBaseline(null);
+      return;
+    }
+    const loaded = await loadSavedSweep(id);
+    setSweepBaseline(loaded);
+  }, []);
+
+  const handleRenameSavedSweep = useCallback(async (id: string, name: string) => {
+    await renameSavedSweep(id, name);
+    if (sweepSnapshotRef.current?.id === id) {
+      sweepSnapshotRef.current.name = name.trim();
+      setSweepSnapshot({ ...sweepSnapshotRef.current });
+    }
+    const list = await listSavedSweeps();
+    setSavedSweeps(list);
+  }, []);
+
+  const handleDeleteSavedSweep = useCallback(async (id: string) => {
+    await deleteSavedSweep(id);
+    setSweepBaseline((prev) => (prev?.id === id ? null : prev));
+    const list = await listSavedSweeps();
+    setSavedSweeps(list);
+  }, []);
+
+  const handleTuneToSweepPeak = useCallback(
+    async (freqHz: number, peak?: SweepPeak) => {
+      if (sweepRunningRef.current) {
+        handleStopSweep();
+      }
+      setViewMode('spectrum');
+      if (peak) {
+        setRadio((prev) => ({
+          ...prev,
+          mode: peak.suggestedMode,
+          bandwidthHz: peak.suggestedBandwidthHz,
+        }));
+        postToWorker({
+          type: 'config',
+          partial: { mode: peak.suggestedMode, bandwidthHz: peak.suggestedBandwidthHz },
+        });
+      }
+      await handleSetTunedFrequency(freqHz);
+    },
+    [handleStopSweep, postToWorker],
+  );
+
+  const handleAddLabelFromSweepPeak = useCallback(
+    (peak: SweepPeak) => {
+      handleAddLabel({
+        name: `${(peak.freqHz / 1e6).toFixed(4)} MHz (${peak.bandLabel})`,
+        freqHz: peak.freqHz,
+        bandwidthHz: Math.min(250_000, Math.max(12_500, peak.estBandwidthHz)),
+        notes: `Sweep peak: ${peak.peakDb.toFixed(1)} dB (+${peak.snrDb.toFixed(1)} dB SNR, BW ${(peak.estBandwidthHz / 1000).toFixed(1)} kHz${peak.rfiLabel ? `, ⚠ ${peak.rfiLabel}` : ''})`,
+        category: peak.isSuspectedRfi
+          ? 'rfi'
+          : peak.bandCategory === 'broadcast'
+            ? 'broadcast'
+            : peak.profile === 'narrowband'
+              ? 'digital'
+              : 'utility',
+        color: peak.isSuspectedRfi ? 'rose' : peak.snrDb >= 25 ? 'emerald' : 'cyan',
+      });
+    },
+    [handleAddLabel],
+  );
+
+  const handleAddFavouriteFromSweepPeak = useCallback(
+    (peak: SweepPeak) => {
+      const preset = buildFavouriteFromState({
+        name: `${(peak.freqHz / 1e6).toFixed(4)} MHz · ${peak.bandLabel}`,
+        radio: {
+          ...radioRef.current,
+          centerFreqHz: peak.freqHz,
+          vfoOffsetHz: 0,
+          mode: peak.suggestedMode,
+          bandwidthHz: peak.suggestedBandwidthHz,
+        },
+        monitorChannels: monitorChannelsRef.current,
+        monitorConfig: monitorConfigRef.current,
+        includeMonitor: false,
+      });
+      setFavourites((prev) => [preset, ...prev]);
+    },
+    [],
+  );
+
   const activeMainView =
     viewMode === 'radar' ? (
       <AdsbRadarView
@@ -6216,6 +6642,40 @@ export const App: React.FC = () => {
         onDeleteDmrContact={handleDeleteDmrContact}
         onImportDmrContacts={handleImportDmrContacts}
         onOpenRadar={() => setViewMode('radar')}
+      />
+    ) : viewMode === 'sweep' ? (
+      <SweepView
+        connected={deviceInfo !== null}
+        sampleRateHz={radio.sampleRateHz}
+        regionId={regionId}
+        gainTenthsDb={radio.gainTenthsDb}
+        autoGain={radio.autoGain}
+        gainsTenthsDb={deviceInfo?.gainsTenthsDb}
+        onChangeGain={(g) => void handleChangeGain(g)}
+        onChangeAutoGain={(en) => void handleToggleAutoGain(en)}
+        startFreqHz={sweepStartHz}
+        endFreqHz={sweepEndHz}
+        dwellMs={sweepDwellMs}
+        continuous={sweepContinuous}
+        onChangeRange={handleChangeSweepRange}
+        onChangeDwellMs={handleChangeSweepDwellMs}
+        onChangeContinuous={setSweepContinuous}
+        status={sweepStatus}
+        snapshot={sweepSnapshot}
+        snapshotRevision={sweepSnapshotRev}
+        baseline={sweepBaseline}
+        savedSweeps={savedSweeps}
+        labels={frequencyLabels}
+        onStartSweep={(ov) => void handleStartSweep(ov)}
+        onStopSweep={handleStopSweep}
+        onSaveSnapshot={(name) => void handleSaveSweepSnapshot(name)}
+        onLoadSavedSweep={(id) => void handleLoadSavedSweep(id)}
+        onSelectBaseline={(id) => void handleSelectSweepBaseline(id)}
+        onRenameSavedSweep={(id, name) => void handleRenameSavedSweep(id, name)}
+        onDeleteSavedSweep={(id) => void handleDeleteSavedSweep(id)}
+        onTuneToPeak={(f, pk) => void handleTuneToSweepPeak(f, pk)}
+        onAddLabelFromPeak={handleAddLabelFromSweepPeak}
+        onAddFavouriteFromPeak={handleAddFavouriteFromSweepPeak}
       />
     ) : viewMode === 'astronomy' ? (
       <AstronomyView
@@ -6867,6 +7327,7 @@ export const App: React.FC = () => {
         packetCount={decodedPackets.length}
         dmrActive={dmrConfig.enabled && Boolean(dmrState?.active)}
         dmrSpeaking={Boolean(dmrState?.voiceAudioActive)}
+        sweepRunning={sweepStatus.running}
         astroScanning={astroScanRecording}
         sampleRateHz={radio.sampleRateHz}
         regionId={regionId}
@@ -6897,7 +7358,7 @@ export const App: React.FC = () => {
         >
           <div
             ref={radarWrapRef}
-            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${viewMode === 'packets' ? 'is-packets' : ''} ${viewMode === 'dmr' ? 'is-dmr' : ''} ${viewMode === 'astronomy' ? 'is-astronomy' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
+            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${viewMode === 'packets' ? 'is-packets' : ''} ${viewMode === 'dmr' ? 'is-dmr' : ''} ${viewMode === 'sweep' ? 'is-sweep' : ''} ${viewMode === 'astronomy' ? 'is-astronomy' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
           >
             {activeMainView}
           </div>
