@@ -2606,6 +2606,12 @@ export const App: React.FC = () => {
       }
 
       if (source.info.source === 'webrtc' && remoteInitialHw) {
+        if (source instanceof WebRtcIqSource) {
+          setRemoteRole(source.role);
+          setRemoteRoomId(source.roomId);
+          setRemoteListenKey(source.listenKey);
+          setRemoteReaderCount(source.readerCount);
+        }
         setRadio((prev) => ({
           ...prev,
           centerFreqHz: remoteInitialHw.centerFreqHz,
@@ -7352,10 +7358,6 @@ export const App: React.FC = () => {
           callbacks: makeRemoteClientCallbacks(),
           onProgress: setRemoteConnectProgress,
         });
-        setRemoteRole(source.role);
-        setRemoteRoomId(source.roomId);
-        setRemoteListenKey(source.listenKey);
-        setRemoteReaderCount(source.readerCount);
         await attachAndStartSource(source, hwState);
         setPendingUrlJoinKey('');
         setClientConnectOpen(false);
@@ -7388,10 +7390,6 @@ export const App: React.FC = () => {
           makeRemoteClientCallbacks(),
           setRemoteConnectProgress,
         );
-        setRemoteRole(source.role);
-        setRemoteRoomId(source.roomId);
-        setRemoteListenKey(source.listenKey);
-        setRemoteReaderCount(source.readerCount);
         await attachAndStartSource(source, hwState);
         setPendingUrlJoinKey('');
         setClientConnectOpen(false);
