@@ -7,7 +7,7 @@ import type { AppOperatingMode } from '../remote/ModeSplashScreen';
 import { BuildStampBadge } from './BuildStampBadge';
 import { ErrorStrip } from './ErrorStrip';
 
-export type MainViewMode = 'spectrum' | 'radar' | 'packets' | 'dmr' | 'sweep' | 'astronomy';
+export type MainViewMode = 'spectrum' | 'radar' | 'packets' | 'dmr' | 'sweep' | 'dj' | 'astronomy';
 
 interface DeviceBarProps {
   webUsbSupported: boolean;
@@ -20,6 +20,7 @@ interface DeviceBarProps {
   dmrActive?: boolean;
   dmrSpeaking?: boolean;
   sweepRunning?: boolean;
+  djActive?: boolean;
   astroScanning?: boolean;
   sampleRateHz: number;
   regionId: RegionId;
@@ -64,6 +65,7 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
   dmrActive = false,
   dmrSpeaking = false,
   sweepRunning = false,
+  djActive = false,
   astroScanning = false,
   sampleRateHz,
   regionId,
@@ -293,6 +295,16 @@ export const DeviceBar: React.FC<DeviceBarProps> = ({
           >
             Sweep
             {sweepRunning && <span className="tab-dot live" />}
+          </button>
+          <button
+            role="tab"
+            aria-selected={viewMode === 'dj'}
+            className={`view-mode-btn ${viewMode === 'dj' ? 'active' : ''}`}
+            onClick={() => onChangeViewMode('dj')}
+            title="Radio DJ Live Sampler — 60s ring buffer with 20s lookahead beat detection, trim/crop, quantise & 4 synced loop decks"
+          >
+            Radio DJ
+            {djActive && <span className="tab-dot live" />}
           </button>
           <button
             role="tab"

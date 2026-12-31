@@ -12832,3 +12832,863 @@ input[type='checkbox']:focus-visible {
   align-items: center;
   gap: 8px;
 }
+
+/* ==========================================================================
+   Radio DJ Mode — 60s Delayed Tape, Multi-Deck Loop Mixer & Sample Editor
+   ========================================================================== */
+
+.waterfall-flex-wrap.is-dj {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dj-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 10px;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  background: radial-gradient(circle at 20% 0%, rgba(167, 139, 250, 0.08), transparent 42%),
+    #060b14;
+}
+
+.dj-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  background: #0c1526;
+  border: 1px solid #1e2d4a;
+  border-radius: 9px;
+}
+
+.dj-topbar-left,
+.dj-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dj-badge {
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(167, 139, 250, 0.16);
+  border: 1px solid rgba(167, 139, 250, 0.55);
+  color: #ddd6fe;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.dj-clock-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  background: #070e1c;
+  border: 1px solid #223454;
+  border-radius: 7px;
+}
+
+.dj-bpm-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dj-bpm-readout {
+  font-size: 13px;
+  font-weight: 700;
+  color: #34d399;
+  min-width: 74px;
+  text-align: center;
+}
+
+.dj-bpm-readout small {
+  font-size: 9px;
+  color: #64748b;
+}
+
+.dj-beat-leds {
+  display: flex;
+  gap: 3px;
+}
+
+.dj-beat-led {
+  width: 19px;
+  height: 19px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  background: #111d33;
+  border: 1px solid #243757;
+  color: #64748b;
+}
+
+.dj-beat-led.downbeat {
+  background: #34d399;
+  border-color: #6ee7b7;
+  color: #03140e;
+}
+
+.dj-beat-led.active {
+  background: #22d3ee;
+  border-color: #67e8f9;
+  color: #04131c;
+}
+
+.dj-quant-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dj-mini-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #64748b;
+  letter-spacing: 0.05em;
+}
+
+.dj-buf-pill {
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: #081224;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  color: #bae6fd;
+  font-size: 10.5px;
+}
+
+.dj-master-vu {
+  width: 68px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 5px;
+  border-radius: 5px;
+  background: #060b14;
+  border: 1px solid #1e2d4a;
+}
+
+.dj-master-vu-track {
+  height: 4px;
+  border-radius: 2px;
+  background: #111d33;
+  overflow: hidden;
+}
+
+.dj-master-vu-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #10b981, #22d3ee 75%, #fbbf24 92%, #fb7185);
+  transition: width 60ms linear;
+}
+
+.dj-master-vu-fill.r {
+  background: linear-gradient(90deg, #22d3ee, #34d399 75%, #fbbf24 92%, #fb7185);
+}
+
+/* 60s Tape Card */
+.dj-tape-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  background: #0c1526;
+  border: 1px solid #1e2d4a;
+  border-radius: 9px;
+}
+
+.dj-tape-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dj-tape-title-row,
+.dj-tape-ctrl-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.dj-zone-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.dj-zone-pill.past {
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(251, 113, 133, 0.4);
+  color: #fda4af;
+}
+
+.dj-zone-pill.future {
+  background: rgba(34, 211, 238, 0.14);
+  border: 1px solid rgba(34, 211, 238, 0.45);
+  color: #67e8f9;
+}
+
+.dj-view-zoom {
+  display: flex;
+  gap: 3px;
+}
+
+.dj-tape-stage {
+  position: relative;
+  height: 176px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid #1c2c4a;
+  background: #050912;
+}
+
+.dj-tape-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.dj-warmup-banner {
+  position: absolute;
+  left: 10px;
+  bottom: 24px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(8, 16, 31, 0.92);
+  border: 1px solid rgba(34, 211, 238, 0.45);
+  font-size: 11px;
+  color: #bae6fd;
+}
+
+.dj-warmup-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+}
+
+.dj-warmup-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22d3ee;
+  flex-shrink: 0;
+}
+
+.dj-warmup-bar {
+  flex: 1 1 120px;
+  max-width: 240px;
+  height: 6px;
+  border-radius: 3px;
+  background: #132038;
+  overflow: hidden;
+}
+
+.dj-warmup-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #22d3ee, #34d399);
+}
+
+.dj-selection-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid #a78bfa;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  white-space: nowrap;
+}
+
+.dj-sel-meta {
+  font-size: 11px;
+  color: #ede9fe;
+}
+
+.dj-sel-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dj-tape-hover-readout {
+  position: absolute;
+  right: 8px;
+  bottom: 24px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(5, 9, 18, 0.85);
+  color: #94a3b8;
+  font-size: 9.5px;
+  pointer-events: none;
+}
+
+.dj-grab-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dj-grab-btns,
+.dj-target-seg {
+  display: flex;
+  gap: 4px;
+}
+
+.dj-shortcuts-hint {
+  margin-left: auto;
+  font-size: 10px;
+  color: #64748b;
+}
+
+/* Lower Split Stage */
+.dj-lower-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(270px, 1fr);
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 330px;
+}
+
+@media (max-width: 1180px) {
+  .dj-lower-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dj-mixer-card,
+.dj-pads-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  background: #0c1526;
+  border: 1px solid #1e2d4a;
+  border-radius: 9px;
+  min-height: 0;
+}
+
+.dj-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dj-section-head h3 {
+  margin: 0;
+  font-size: 12px;
+  color: #f1f5f9;
+}
+
+.dj-channels-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.dj-channel-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px;
+  border-radius: 8px;
+  background: #08101f;
+  border: 1px solid #1c2c4a;
+  min-width: 0;
+}
+
+.dj-channel-strip.is-radio {
+  border-color: rgba(34, 211, 238, 0.45);
+  background: linear-gradient(180deg, rgba(14, 165, 233, 0.08), #08101f 38%);
+}
+
+.dj-channel-strip.is-playing {
+  border-color: rgba(52, 211, 153, 0.65);
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.16);
+}
+
+.dj-channel-strip.is-armed {
+  border-color: rgba(251, 191, 36, 0.65);
+}
+
+.dj-channel-strip.is-target {
+  background: #0b162a;
+}
+
+.dj-ch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.dj-ch-tag {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid #2b426a;
+  color: #cbd5e1;
+}
+
+.dj-ch-tag.radio {
+  border-color: rgba(34, 211, 238, 0.6);
+  color: #67e8f9;
+}
+
+.dj-armed-pill {
+  font-size: 9px;
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.dj-ch-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dj-ch-sub {
+  font-size: 9.5px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dj-mini-wave {
+  height: 36px;
+  border-radius: 5px;
+  background: #050912;
+  border: 1px solid #1b2c47;
+  overflow: hidden;
+}
+
+.dj-mini-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.dj-radio-meter-box {
+  height: 36px;
+  padding: 6px;
+  border-radius: 5px;
+  background: #050912;
+  border: 1px solid #1b2c47;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
+.dj-radio-vu-horiz {
+  height: 6px;
+  border-radius: 3px;
+  background: #111d33;
+  overflow: hidden;
+}
+
+.dj-radio-vu-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #22d3ee, #34d399 80%, #fbbf24);
+  transition: width 60ms linear;
+}
+
+.dj-ch-btn-row {
+  display: flex;
+  gap: 3px;
+}
+
+.dj-ch-btn-row .btn-tiny {
+  flex: 1 1 0;
+  padding: 3px 4px;
+  font-size: 10px;
+}
+
+.dj-filter-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 9px;
+  color: #94a3b8;
+}
+
+.dj-filter-box input[type='range'] {
+  width: 100%;
+  margin: 0;
+}
+
+.dj-fader-wrap {
+  flex: 1 1 92px;
+  min-height: 82px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.dj-fader-slider {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  height: 86px;
+  width: 22px;
+  margin: 0;
+  cursor: ns-resize;
+}
+
+.dj-vu-bar {
+  width: 9px;
+  height: 86px;
+  border-radius: 3px;
+  background: #050912;
+  border: 1px solid #1c2c4a;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.dj-vu-fill {
+  width: 100%;
+  background: linear-gradient(0deg, #10b981, #22d3ee 72%, #fbbf24 88%, #fb7185);
+  transition: height 60ms linear;
+}
+
+.dj-fader-db {
+  text-align: center;
+  font-size: 9.5px;
+  color: #94a3b8;
+}
+
+.dj-empty-deck {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 4px;
+  padding: 10px 6px;
+  border-radius: 6px;
+  border: 1px dashed #243554;
+  color: #64748b;
+  font-size: 11px;
+}
+
+.dj-empty-deck small {
+  font-size: 9.5px;
+  line-height: 1.35;
+}
+
+/* Pad Bank + Crossfader + Momentary FX */
+.dj-pads-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  flex: 1 1 auto;
+}
+
+.dj-pad {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 6px 7px;
+  min-height: 62px;
+  border-radius: 7px;
+  background: #08101f;
+  border: 1px solid #1c2c4a;
+  cursor: pointer;
+  user-select: none;
+  transition: transform 80ms ease, background 100ms ease;
+}
+
+.dj-pad.empty {
+  border-style: dashed;
+  cursor: default;
+  opacity: 0.65;
+}
+
+.dj-pad.filled:hover {
+  background: #101e36;
+}
+
+.dj-pad.playing {
+  background: rgba(52, 211, 153, 0.16);
+  transform: scale(0.98);
+}
+
+.dj-pad.armed {
+  background: rgba(251, 191, 36, 0.16);
+}
+
+.dj-pad-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.dj-pad-mini-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.dj-pad-icon {
+  background: none;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.dj-pad-icon:hover {
+  color: #f8fafc;
+}
+
+.dj-pad-name {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dj-pad-sub {
+  font-size: 9px;
+  color: #94a3b8;
+}
+
+.dj-pad-empty-txt {
+  text-align: center;
+  font-size: 9.5px;
+  color: #475569;
+  margin: auto 0;
+}
+
+.dj-perf-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #070e1c;
+  border: 1px solid #1e2f4f;
+  font-size: 10px;
+}
+
+.dj-crossfader {
+  width: 100%;
+  margin: 2px 0 4px;
+}
+
+.dj-fx-label {
+  font-size: 9px;
+  font-weight: 700;
+  color: #64748b;
+  letter-spacing: 0.05em;
+}
+
+.dj-fx-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.dj-fx-btn {
+  padding: 6px 4px;
+  font-size: 10px;
+  user-select: none;
+}
+
+/* Sample Editor Modal */
+.dj-editor-modal {
+  width: min(1060px, 95vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  background: rgba(13, 22, 39, 0.98);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 12px;
+  padding: 16px 18px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dj-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dj-editor-title-block,
+.dj-editor-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dj-editor-name-input {
+  background: #070e1c;
+  border: 1px solid #273c61;
+  border-radius: 6px;
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 4px 8px;
+  min-width: 190px;
+}
+
+.dj-editor-wave-wrap {
+  border-radius: 8px;
+  border: 1px solid #223557;
+  overflow: hidden;
+  background: #050912;
+}
+
+.dj-editor-canvas {
+  width: 100%;
+  height: 190px;
+  display: block;
+  cursor: ew-resize;
+}
+
+.dj-editor-wave-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  background: #091120;
+  border-top: 1px solid #1b2c47;
+  font-size: 10.5px;
+}
+
+.dj-editor-zoom-row,
+.dj-check-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dj-editor-cols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 860px) {
+  .dj-editor-cols {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dj-editor-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  background: #08101f;
+  border: 1px solid #1e2f4f;
+}
+
+.dj-editor-col h4 {
+  margin: 0;
+  font-size: 12px;
+  color: #f1f5f9;
+}
+
+.dj-slider-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.dj-sub-label {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.dj-btn-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.dj-btn-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.dj-btn-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.dj-bpm-compare {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  padding: 8px;
+  border-radius: 6px;
+  background: #0d1b30;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+}
+
+.dj-bpm-compare > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.dj-bpm-compare strong {
+  font-size: 15px;
+}

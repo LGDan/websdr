@@ -109,6 +109,8 @@ import { ClientConnectModal } from './ui/remote/ClientConnectModal';
 import { ModeSplashScreen, type AppOperatingMode } from './ui/remote/ModeSplashScreen';
 import { QrShareModal } from './ui/remote/QrShareModal';
 import { ServerModeView } from './ui/remote/ServerModeView';
+import { RadioDjEngine } from './dj/djMixerEngine';
+import { RadioDjView } from './ui/dj/RadioDjView';
 import {
   parseIqWavBuffer,
   type SignalDetectiveReport,
@@ -611,6 +613,15 @@ export const App: React.FC = () => {
   const initialMonitor = useMemo(() => loadSavedMonitorState(), []);
 
   const [viewMode, setViewMode] = useState<MainViewMode>('spectrum');
+  const isDjModeRef = useRef(false);
+  isDjModeRef.current = viewMode === 'dj';
+  const djEngineRef = useRef<RadioDjEngine | null>(null);
+  const getDjEngine = useCallback((): RadioDjEngine => {
+    if (!djEngineRef.current) {
+      djEngineRef.current = new RadioDjEngine(audioRef.current?.sampleRate ?? 48_000);
+    }
+    return djEngineRef.current;
+  }, []);
   const [activeTab, setActiveTab] = useState<SidebarTab>('audio');
   const [regionId, setRegionId] = useState<RegionId>(() => loadSavedRegion());
   const regionProfile = useMemo(() => getRegionProfile(regionId), [regionId]);
@@ -1903,7 +1914,16 @@ export const App: React.FC = () => {
           }
           lastLiveDmrSpeakerKeyRef.current = bufKey;
           pushDmrWaveChunk(dmrLiveWaveRef.current, msg.samples);
-          audio.pushStereoSamples(msg.samples, msg.samples);
+          if (isDjModeRef.current && djEngineRef.current) {
+            const curR = radioRef.current;
+            djEngineRef.current.pushLiveRadioSamples(
+              msg.samples,
+              curR.centerFreqHz + curR.vfoOffsetHz,
+              'DMR',
+            );
+          } else {
+            audio.pushStereoSamples(msg.samples, msg.samples);
+          }
         }
       } else if (msg.type === 'dmrCallEnded') {
         const channelKey = msg.channelKey || (msg.fromTrafficTap ? 'f:0' : 'cc');
@@ -1934,7 +1954,18 @@ export const App: React.FC = () => {
       } else if (msg.type === 'dabAudioStatus') {
         setDabAudioStatus(msg.status.playingSid ? msg.status : null);
       } else if (msg.type === 'dabAudio') {
-        audio.pushStereoSamples(msg.left, msg.right);
+        if (isDjModeRef.current && djEngineRef.current) {
+          const mono = new Float32Array(msg.left.length);
+          for (let i = 0; i < mono.length; i++) mono[i] = 0.5 * (msg.left[i] + msg.right[i]);
+          const curR = radioRef.current;
+          djEngineRef.current.pushLiveRadioSamples(
+            mono,
+            curR.centerFreqHz + curR.vfoOffsetHz,
+            'DAB',
+          );
+        } else {
+          audio.pushStereoSamples(msg.left, msg.right);
+        }
       } else if (msg.type === 'burstEvaluated') {
         setBurstLogs((prev) => [msg.diagnostic, ...prev].slice(0, 50));
       } else if (msg.type === 'signalReport') {
@@ -2017,7 +2048,16 @@ export const App: React.FC = () => {
         setParallelMonitorIds(parallelActiveChannelIds ?? []);
       } else if (msg.type === 'audio') {
         if (radioRef.current.demodPlaying) {
-          audio.pushSamples(msg.samples);
+          if (isDjModeRef.current && djEngineRef.current) {
+            const curR = radioRef.current;
+            djEngineRef.current.pushLiveRadioSamples(
+              msg.samples,
+              curR.centerFreqHz + curR.vfoOffsetHz,
+              curR.mode,
+            );
+          } else {
+            audio.pushSamples(msg.samples);
+          }
         }
       } else if (msg.type === 'burst') {
         setBurstsDetected((n) => n + 1);
@@ -3227,16 +3267,37 @@ export const App: React.FC = () => {
     });
   }, [postToDecoder, postToWorker]);
 
+  // Start / suspend Radio DJ 60s tape buffer strictly when entering/leaving Radio DJ view
+  useEffect(() => {
+    if (viewMode === 'dj') {
+      const dj = getDjEngine();
+      audioRef.current?.clearBuffer();
+      dj.setMasterVolume(radioRef.current.volume, radioRef.current.muted);
+      void dj.ensureStarted();
+    } else if (djEngineRef.current) {
+      void djEngineRef.current.suspend();
+    }
+  }, [viewMode, getDjEngine]);
+
+  useEffect(() => {
+    return () => {
+      void djEngineRef.current?.dispose();
+      djEngineRef.current = null;
+    };
+  }, []);
+
   const handleChangeVolume = useCallback((volume: number) => {
     setRadio((prev) => ({ ...prev, volume, muted: false }));
     audioRef.current?.setMuted(false);
     audioRef.current?.setVolume(volume);
+    djEngineRef.current?.setMasterVolume(volume, false);
   }, []);
 
   const handleToggleMute = useCallback(() => {
     setRadio((prev) => {
       const nextMuted = !prev.muted;
       audioRef.current?.setMuted(nextMuted);
+      djEngineRef.current?.setMasterVolume(prev.volume, nextMuted);
       return { ...prev, muted: nextMuted };
     });
   }, []);
@@ -7578,6 +7639,15 @@ export const App: React.FC = () => {
         onAddLabelFromPeak={handleAddLabelFromSweepPeak}
         onAddFavouriteFromPeak={handleAddFavouriteFromSweepPeak}
       />
+    ) : viewMode === 'dj' ? (
+      <RadioDjView
+        engine={getDjEngine()}
+        connected={deviceInfo !== null}
+        demodPlaying={radio.demodPlaying}
+        tunedFreqHz={radio.centerFreqHz + radio.vfoOffsetHz}
+        demodMode={radio.mode}
+        onStartDemodAudio={() => void handleToggleDemodPlay()}
+      />
     ) : viewMode === 'astronomy' ? (
       <AstronomyView
         isConnected={deviceInfo !== null}
@@ -8277,6 +8347,7 @@ export const App: React.FC = () => {
         dmrActive={dmrConfig.enabled && Boolean(dmrState?.active)}
         dmrSpeaking={Boolean(dmrState?.voiceAudioActive)}
         sweepRunning={sweepStatus.running}
+        djActive={viewMode === 'dj'}
         astroScanning={astroScanRecording}
         sampleRateHz={radio.sampleRateHz}
         regionId={regionId}
@@ -8374,7 +8445,7 @@ export const App: React.FC = () => {
         >
           <div
             ref={radarWrapRef}
-            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${viewMode === 'packets' ? 'is-packets' : ''} ${viewMode === 'dmr' ? 'is-dmr' : ''} ${viewMode === 'sweep' ? 'is-sweep' : ''} ${viewMode === 'astronomy' ? 'is-astronomy' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
+            className={`waterfall-flex-wrap ${viewMode === 'radar' ? 'is-radar' : ''} ${viewMode === 'packets' ? 'is-packets' : ''} ${viewMode === 'dmr' ? 'is-dmr' : ''} ${viewMode === 'sweep' ? 'is-sweep' : ''} ${viewMode === 'dj' ? 'is-dj' : ''} ${viewMode === 'astronomy' ? 'is-astronomy' : ''} ${radarHeightPx !== null ? 'has-custom-height' : ''}`}
           >
             {activeMainView}
           </div>
