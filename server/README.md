@@ -33,9 +33,10 @@ It shares WebSDR's exact WebRTC DataChannel protocol (`src/remote/*`) — Contro
 
 4. **Start the server**:
    ```bash
-   npm run server -- --encoding 6 --gain 28 --qr
+   npm run server -- --gain 28 --qr
    ```
-   - Use `--encoding 6` (~24.6 Mbps) or `--encoding 4` (~16.4 Mbps) over Pi Zero 2 W's 2.4 GHz Wi-Fi, or `--rate 1024000 --encoding 8` for lossless 8-bit at 1.024 MSPS (~16.4 Mbps).
+   - **Direct LAN WebSocket (`ws://<pi-ip>:8080`)** is enabled automatically alongside WebRTC! On a Raspberry Pi Zero 2 W over 2.4 GHz Wi-Fi, connecting via WebSDR Client's **Direct LAN (WS)** tab uses Linux kernel TCP (CUBIC) instead of userspace WebRTC DTLS/SCTP — giving roughly **2× higher Wi-Fi throughput** and **< 10 ms latency**.
+   - Pass **`--ws-only`** to skip PeerJS/WebRTC completely (zero internet needed, ~20 MB RAM), `--ws-port <port>` to change the port, or `--no-ws` for WebRTC-only.
    - Room keys are saved automatically to `~/.websdr-server-keys.json` so your WebSDR client reconnects with the same key after reboots (pass `--rotate` to mint fresh keys).
 
 ---

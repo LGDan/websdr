@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { parseLanWsAddress } from '../../remote/lanWsClientSource';
 import {
   DEFAULT_PEERJS_SERVER,
   parseJoinKey,
@@ -9,6 +10,8 @@ import {
   type ManualClientOfferHandle,
 } from '../../remote/webrtcClientSource';
 
+const LAST_LAN_WS_URL_STORAGE = 'websdr.remote.lastLanWsUrl.v1';
+
 interface ClientConnectModalProps {
   initialJoinKey?: string;
   savedJoinKey?: string;
@@ -16,6 +19,7 @@ interface ClientConnectModalProps {
   peerServerConfig: PeerJsServerConfig;
   onChangePeerServerConfig: (cfg: PeerJsServerConfig) => void;
   onConnectPeerJs: (joinKey: string, clientName: string) => Promise<void>;
+  onConnectLanWs: (wsUrl: string, joinKey: string, clientName: string) => Promise<void>;
   onCompleteManualConnect: (
     handle: ManualClientOfferHandle,
     answerBlob: string,
@@ -35,13 +39,27 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
   peerServerConfig,
   onChangePeerServerConfig,
   onConnectPeerJs,
+  onConnectLanWs,
   onCompleteManualConnect,
   progressText,
   error,
   connecting,
   onBackToSplash,
 }) => {
-  const [tab, setTab] = useState<'peerjs' | 'manual'>('peerjs');
+  const [tab, setTab] = useState<'peerjs' | 'lanws' | 'manual'>(() => {
+    try {
+      return localStorage.getItem('websdr.remote.lastTransport.v1') === 'lanws' ? 'lanws' : 'peerjs';
+    } catch {
+      return 'peerjs';
+    }
+  });
+  const [lanWsUrl, setLanWsUrl] = useState(() => {
+    try {
+      return localStorage.getItem(LAST_LAN_WS_URL_STORAGE) || 'ws://192.168.88.35:8080';
+    } catch {
+      return 'ws://192.168.88.35:8080';
+    }
+  });
   const [joinKey, setJoinKey] = useState(() => initialJoinKey || savedJoinKey);
   const [showKey, setShowKey] = useState(false);
   const [clientName, setClientName] = useState(() => {
@@ -77,6 +95,32 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
   }, []);
 
   const parsed = parseJoinKey(joinKey);
+  const parsedLan = parseLanWsAddress(lanWsUrl);
+  const effectiveLanKey = (joinKey.trim() || parsedLan?.embeddedKey || '').trim();
+  const parsedLanKey = parseJoinKey(effectiveLanKey);
+  const isHttpsPage =
+    typeof window !== 'undefined' && window.location.protocol === 'https:';
+
+  const handleLanUrlChange = (val: string) => {
+    const p = parseLanWsAddress(val);
+    if (p?.embeddedKey) {
+      setLanWsUrl(p.url);
+      setJoinKey(p.embeddedKey);
+      return;
+    }
+    setLanWsUrl(val);
+  };
+
+  const handleSubmitLanWs = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!parsedLan || !effectiveLanKey || connecting) return;
+    try {
+      localStorage.setItem(LAST_LAN_WS_URL_STORAGE, parsedLan.url);
+    } catch {
+      // ignore
+    }
+    void onConnectLanWs(parsedLan.url, effectiveLanKey, clientName.trim() || 'WebSDR Client');
+  };
 
   const saveClientName = (val: string) => {
     setClientName(val);
@@ -142,14 +186,22 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
             className={`btn-tiny ${tab === 'peerjs' ? 'btn-play' : ''}`}
             onClick={() => setTab('peerjs')}
           >
-            PeerJS Room Key (Recommended)
+            PeerJS (WebRTC)
+          </button>
+          <button
+            type="button"
+            className={`btn-tiny ${tab === 'lanws' ? 'btn-play' : ''}`}
+            onClick={() => setTab('lanws')}
+            title="Fastest on local Wi-Fi / Pi Zero 2 W — streams directly over kernel TCP WebSocket"
+          >
+            Direct LAN (WS)
           </button>
           <button
             type="button"
             className={`btn-tiny ${tab === 'manual' ? 'btn-play' : ''}`}
             onClick={() => setTab('manual')}
           >
-            Zero-Server Offer / Answer
+            Zero-Server P2P
           </button>
         </div>
 
@@ -296,6 +348,97 @@ export const ClientConnectModal: React.FC<ClientConnectModalProps> = ({
                 disabled={connecting || !parsed}
               >
                 {connecting ? 'Connecting…' : 'Connect to Remote SDR'}
+              </button>
+            </div>
+          </form>
+        ) : tab === 'lanws' ? (
+          <form className="remote-connect-form" onSubmit={handleSubmitLanWs}>
+            <div className="device-meta">
+              Streams directly over LAN TCP WebSocket — bypasses WebRTC DTLS/SCTP for full Wi-Fi
+              throughput and low latency on Raspberry Pi Zero 2 W.
+            </div>
+
+            {isHttpsPage && parsedLan?.url.startsWith('ws://') && (
+              <div className="error-strip">
+                This page is loaded over HTTPS, so browsers block insecure <code>ws://</code>{' '}
+                connections. Open WebSDR on <code>http://localhost</code> locally, or use PeerJS
+                WebRTC.
+              </div>
+            )}
+
+            <label className="remote-opt-field">
+              <span>Server Address (or paste full ws://…#key line from Pi)</span>
+              <input
+                type="text"
+                className="mono"
+                placeholder="ws://192.168.88.35:8080 or radiopi.local:8080"
+                value={lanWsUrl}
+                onChange={(e) => handleLanUrlChange(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+                autoFocus
+              />
+            </label>
+
+            <label className="remote-opt-field">
+              <div className="field-label-row">
+                <span>Room Key (Control or Read-Only)</span>
+                {parsedLanKey && (
+                  <span
+                    className={`sweep-pill ${
+                      parsedLanKey.hintRole === 'control' ? 'emerald' : 'cyan'
+                    }`}
+                  >
+                    {parsedLanKey.hintRole === 'control'
+                      ? 'CONTROL KEY'
+                      : parsedLanKey.hintRole === 'readonly'
+                        ? 'READ-ONLY KEY'
+                        : parsedLanKey.roomId}
+                  </span>
+                )}
+              </div>
+              <div className="remote-key-input-wrap">
+                <input
+                  type={showKey ? 'text' : 'password'}
+                  className="mono"
+                  placeholder="e.g. cobalt-dipole-482:ctrl-..."
+                  value={joinKey}
+                  onChange={(e) => setJoinKey(e.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  className="btn-tiny"
+                  onClick={() => setShowKey((v) => !v)}
+                  title={showKey ? 'Hide key' : 'Reveal key'}
+                >
+                  {showKey ? 'Hide' : 'Show'}
+                </button>
+              </div>
+            </label>
+
+            <label className="remote-opt-field">
+              <span>Your Display Name (shown on host)</span>
+              <input
+                type="text"
+                value={clientName}
+                onChange={(e) => saveClientName(e.target.value)}
+                placeholder="WebSDR Client"
+                maxLength={28}
+              />
+            </label>
+
+            {progressText && <div className="remote-progress-pill mono">{progressText}</div>}
+            {error && <div className="error-strip">{error}</div>}
+
+            <div className="remote-connect-foot">
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={connecting || !parsedLan || !effectiveLanKey}
+              >
+                {connecting ? 'Connecting…' : 'Connect Direct LAN'}
               </button>
             </div>
           </form>

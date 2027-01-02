@@ -99,6 +99,7 @@ import {
   type RemoteHardwareState,
   type RemoteRole,
 } from './remote/remoteProtocol';
+import { LanWsIqSource } from './remote/lanWsClientSource';
 import {
   WebRtcIqSource,
   type ManualClientOfferHandle,
@@ -2674,7 +2675,7 @@ export const App: React.FC = () => {
       }
 
       if (source.info.source === 'webrtc' && remoteInitialHw) {
-        if (source instanceof WebRtcIqSource) {
+        if (source instanceof WebRtcIqSource || source instanceof LanWsIqSource) {
           setRemoteRole(source.role);
           setRemoteRoomId(source.roomId);
           setRemoteListenKey(source.listenKey);
@@ -7558,6 +7559,11 @@ export const App: React.FC = () => {
         });
         await attachAndStartSource(source, hwState);
         persistClientJoinKey(joinKey);
+        try {
+          localStorage.setItem('websdr.remote.lastTransport.v1', 'peerjs');
+        } catch {
+          // ignore
+        }
         setPendingUrlJoinKey('');
         setClientConnectOpen(false);
         setRemoteConnectProgress(null);
@@ -7569,6 +7575,40 @@ export const App: React.FC = () => {
       }
     },
     [attachAndStartSource, makeRemoteClientCallbacks, peerServerConfig, persistClientJoinKey],
+  );
+
+  const handleConnectRemoteLanWs = useCallback(
+    async (wsUrl: string, joinKey: string, clientName: string) => {
+      setIsConnecting(true);
+      setRemoteConnectError(null);
+      setRemoteConnectProgress('Opening Direct LAN WebSocket…');
+      try {
+        const { source, hwState } = await LanWsIqSource.connect({
+          wsUrl,
+          joinKey,
+          clientName,
+          callbacks: makeRemoteClientCallbacks(),
+          onProgress: setRemoteConnectProgress,
+        });
+        await attachAndStartSource(source, hwState);
+        persistClientJoinKey(joinKey);
+        try {
+          localStorage.setItem('websdr.remote.lastLanWsUrl.v1', wsUrl);
+          localStorage.setItem('websdr.remote.lastTransport.v1', 'lanws');
+        } catch {
+          // ignore
+        }
+        setPendingUrlJoinKey('');
+        setClientConnectOpen(false);
+        setRemoteConnectProgress(null);
+      } catch (err) {
+        setRemoteConnectError(err instanceof Error ? err.message : String(err));
+        setRemoteConnectProgress(null);
+      } finally {
+        setIsConnecting(false);
+      }
+    },
+    [attachAndStartSource, makeRemoteClientCallbacks, persistClientJoinKey],
   );
 
   const handleCompleteManualRemote = useCallback(
@@ -7612,17 +7652,25 @@ export const App: React.FC = () => {
     setServerDashboardOpen(false);
     setClientConnectOpen(true);
     let name = 'WebSDR Client';
+    let lastTransport = 'peerjs';
+    let lastLanUrl = '';
     try {
       name = localStorage.getItem('websdr.remote.clientName.v1') || name;
+      lastTransport = localStorage.getItem('websdr.remote.lastTransport.v1') || 'peerjs';
+      lastLanUrl = localStorage.getItem('websdr.remote.lastLanWsUrl.v1') || '';
     } catch {
       // ignore
     }
-    void handleConnectRemotePeerJs(savedClientJoinKey, name);
-  }, [handleConnectRemotePeerJs, savedClientJoinKey, stopHostIfRunning]);
+    if (lastTransport === 'lanws' && lastLanUrl) {
+      void handleConnectRemoteLanWs(lastLanUrl, savedClientJoinKey, name);
+    } else {
+      void handleConnectRemotePeerJs(savedClientJoinKey, name);
+    }
+  }, [handleConnectRemoteLanWs, handleConnectRemotePeerJs, savedClientJoinKey, stopHostIfRunning]);
 
   const handleKickReadersAndRotate = useCallback(async () => {
     const src = sourceRef.current;
-    if (!(src instanceof WebRtcIqSource)) {
+    if (!(src instanceof WebRtcIqSource) && !(src instanceof LanWsIqSource)) {
       throw new Error('No active remote control session.');
     }
     return src.rotateListenKeyAndKickReaders(true);
@@ -8430,6 +8478,7 @@ export const App: React.FC = () => {
             peerServerConfig={peerServerConfig}
             onChangePeerServerConfig={setPeerServerConfig}
             onConnectPeerJs={handleConnectRemotePeerJs}
+            onConnectLanWs={handleConnectRemoteLanWs}
             onCompleteManualConnect={handleCompleteManualRemote}
             progressText={remoteConnectProgress}
             error={remoteConnectError}
@@ -8733,6 +8782,7 @@ export const App: React.FC = () => {
           peerServerConfig={peerServerConfig}
           onChangePeerServerConfig={setPeerServerConfig}
           onConnectPeerJs={handleConnectRemotePeerJs}
+          onConnectLanWs={handleConnectRemoteLanWs}
           onCompleteManualConnect={handleCompleteManualRemote}
           progressText={remoteConnectProgress}
           error={remoteConnectError}

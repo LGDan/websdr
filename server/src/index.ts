@@ -15,6 +15,7 @@ import { WebRtcSdrHost, type WebRtcHostStatus } from '../../src/remote/webrtcHos
 import type { IQSource } from '../../src/sdr/iqSource';
 import { SyntheticIqSource } from '../../src/sdr/sources/syntheticSource';
 import type { DirectSamplingMode } from '../../src/types/sdr';
+import { getLanIpv4Addresses, LanWsSdrHost } from './lanWsHost';
 import { openNodeWebUsbRtlSdr } from './nodeUsbSource';
 import { RtlTcpIqSource } from './rtlTcpSource';
 import { installSystemdService, uninstallSystemdService } from './serviceInstall';
@@ -42,6 +43,9 @@ interface CliOptions {
   fixedRoom?: string;
   appUrl?: string;
   showQr: boolean;
+  wsPort: number | null;
+  wsHost: string;
+  wsOnly: boolean;
   quiet: boolean;
   installService: boolean;
   uninstallService: boolean;
@@ -78,6 +82,10 @@ RF & Stream Options:
   --encoding <8|6|4>     IQ wire bit-depth (default: 8; use 6 or 4 on Pi Zero 2 W Wi-Fi!)
 
 Room & Networking Options:
+  --ws-port <port>       Direct LAN WebSocket port (default: 8080 — fastest on Pi Wi-Fi!)
+  --ws-host <addr>       Bind address for LAN WebSocket server (default: 0.0.0.0)
+  --ws-only              Run ONLY Direct LAN WebSocket (skips PeerJS/WebRTC & internet)
+  --no-ws                Disable Direct LAN WebSocket server (WebRTC/PeerJS only)
   --key-file <path>      Persist Control/Read-Only keys (default: ~/.websdr-server-keys.json)
   --room <phrase>        Override room phrase (e.g. "attic-pi-01")
   --rotate               Generate fresh Control & Read-Only keys on startup
@@ -118,6 +126,9 @@ function parseArgs(argv: string[]): CliOptions {
     keyFile: path.join(os.homedir(), '.websdr-server-keys.json'),
     rotateKeys: false,
     showQr: false,
+    wsPort: 8080,
+    wsHost: '0.0.0.0',
+    wsOnly: false,
     quiet: !process.stdout.isTTY,
     installService: false,
     uninstallService: false,
@@ -226,6 +237,24 @@ function parseArgs(argv: string[]): CliOptions {
         break;
       case '--qr':
         opts.showQr = true;
+        break;
+      case '--ws-port': {
+        const p = Number.parseInt(next(), 10);
+        if (!Number.isFinite(p) || p < 1 || p > 65535) {
+          throw new Error('Invalid --ws-port value (expected 1..65535)');
+        }
+        opts.wsPort = p;
+        break;
+      }
+      case '--ws-host':
+        opts.wsHost = next();
+        break;
+      case '--ws-only':
+        opts.wsOnly = true;
+        if (opts.wsPort === null) opts.wsPort = 8080;
+        break;
+      case '--no-ws':
+        opts.wsPort = null;
         break;
       case '--peerjs-host':
         opts.peerJs.host = next();
@@ -427,7 +456,9 @@ async function main(): Promise<void> {
   const ts = () => new Date().toISOString().slice(11, 19);
   const log = (msg: string) => console.log(`[${ts()}] ${msg}`);
 
-  await installNodeWebRtcPolyfill();
+  if (!opts.wsOnly) {
+    await installNodeWebRtcPolyfill();
+  }
 
   const source = await openSdrSource(opts, log);
   const hwState: RemoteHardwareState = {
@@ -459,104 +490,154 @@ async function main(): Promise<void> {
     await source.setBiasTee(true);
   }
 
-  const credentials = loadOrCreateCredentials(opts);
+  let credentials = loadOrCreateCredentials(opts);
   let lastStatusPrintMs = 0;
+  let activeEncoding: IqWireEncoding = opts.encoding;
+  let webrtcHost: WebRtcSdrHost | null = null;
+  let lanWsHost: LanWsSdrHost | null = null;
 
-  const host = new WebRtcSdrHost(
-    {
+  const executeHwCommand = async (
+    op: RemoteHardwareOp,
+    value: number | boolean,
+    peer: { name: string },
+  ): Promise<number | void> => {
+    let result: number | void;
+    switch (op) {
+      case 'setCenterFreq': {
+        const actual = await source.setCenterFrequency(Number(value));
+        hwState.centerFreqHz = actual;
+        log(`${peer.name} tuned → ${(actual / 1e6).toFixed(4)} MHz`);
+        result = actual;
+        break;
+      }
+      case 'setSampleRate': {
+        const actual = await source.setSampleRate(Number(value));
+        hwState.sampleRateHz = actual;
+        log(`${peer.name} set rate → ${(actual / 1e6).toFixed(3)} MSPS`);
+        result = actual;
+        break;
+      }
+      case 'setGain': {
+        hwState.autoGain = false;
+        await source.setAutoGain(false);
+        const actual = await source.setGain(Number(value));
+        hwState.gainTenthsDb = actual;
+        log(`${peer.name} set gain → ${(actual / 10).toFixed(1)} dB`);
+        result = actual;
+        break;
+      }
+      case 'setAutoGain': {
+        const en = Boolean(value);
+        hwState.autoGain = en;
+        await source.setAutoGain(en);
+        log(`${peer.name} set AGC → ${en ? 'ON' : 'OFF'}`);
+        break;
+      }
+      case 'setPpm': {
+        const ppm = Math.round(Number(value));
+        hwState.ppmCorrection = ppm;
+        await source.setPpmCorrection(ppm);
+        log(`${peer.name} set PPM → ${ppm}`);
+        result = ppm;
+        break;
+      }
+      case 'setDirectSampling': {
+        const m = Number(value) === 1 ? 1 : Number(value) === 2 ? 2 : 0;
+        hwState.directSampling = m;
+        await source.setDirectSampling(m);
+        log(`${peer.name} set direct sampling → ${m}`);
+        result = m;
+        break;
+      }
+      case 'setBiasTee': {
+        const en = Boolean(value);
+        hwState.biasTee = en;
+        await source.setBiasTee(en);
+        log(`${peer.name} set bias-tee → ${en ? 'ON' : 'OFF'}`);
+        break;
+      }
+    }
+    // Keep both WebRTC and LAN WS clients synced on hardware changes
+    webrtcHost?.broadcastHardwareState({ ...hwState });
+    lanWsHost?.broadcastHardwareState({ ...hwState });
+    return result;
+  };
+
+  if (!opts.wsOnly) {
+    webrtcHost = new WebRtcSdrHost(
+      {
+        getDeviceInfo: () => source.info,
+        getHardwareState: () => ({ ...hwState }),
+        onExecuteCommand: executeHwCommand,
+        onStatusChange: (st: WebRtcHostStatus) => {
+          credentials = st.credentials;
+          saveCredentials(opts.keyFile, credentials);
+        },
+        onLog: log,
+      },
+      credentials,
+    );
+    webrtcHost.setEncoding(activeEncoding);
+    await webrtcHost.startSignaling(opts.peerJs);
+  }
+
+  let actualWsPort: number | null = null;
+  if (opts.wsPort !== null) {
+    lanWsHost = new LanWsSdrHost({
       getDeviceInfo: () => source.info,
       getHardwareState: () => ({ ...hwState }),
-      onExecuteCommand: async (op: RemoteHardwareOp, value: number | boolean, peer) => {
-        switch (op) {
-          case 'setCenterFreq': {
-            const actual = await source.setCenterFrequency(Number(value));
-            hwState.centerFreqHz = actual;
-            log(`${peer.name} tuned → ${(actual / 1e6).toFixed(4)} MHz`);
-            return actual;
-          }
-          case 'setSampleRate': {
-            const actual = await source.setSampleRate(Number(value));
-            hwState.sampleRateHz = actual;
-            log(`${peer.name} set rate → ${(actual / 1e6).toFixed(3)} MSPS`);
-            return actual;
-          }
-          case 'setGain': {
-            hwState.autoGain = false;
-            await source.setAutoGain(false);
-            const actual = await source.setGain(Number(value));
-            hwState.gainTenthsDb = actual;
-            log(`${peer.name} set gain → ${(actual / 10).toFixed(1)} dB`);
-            return actual;
-          }
-          case 'setAutoGain': {
-            const en = Boolean(value);
-            hwState.autoGain = en;
-            await source.setAutoGain(en);
-            log(`${peer.name} set AGC → ${en ? 'ON' : 'OFF'}`);
-            return;
-          }
-          case 'setPpm': {
-            const ppm = Math.round(Number(value));
-            hwState.ppmCorrection = ppm;
-            await source.setPpmCorrection(ppm);
-            log(`${peer.name} set PPM → ${ppm}`);
-            return ppm;
-          }
-          case 'setDirectSampling': {
-            const m = Number(value) === 1 ? 1 : Number(value) === 2 ? 2 : 0;
-            hwState.directSampling = m;
-            await source.setDirectSampling(m);
-            log(`${peer.name} set direct sampling → ${m}`);
-            return m;
-          }
-          case 'setBiasTee': {
-            const en = Boolean(value);
-            hwState.biasTee = en;
-            await source.setBiasTee(en);
-            log(`${peer.name} set bias-tee → ${en ? 'ON' : 'OFF'}`);
-            return;
-          }
-        }
+      getCredentials: () => credentials,
+      setCredentials: (next) => {
+        credentials = next;
+        saveCredentials(opts.keyFile, credentials);
       },
-      onStatusChange: (st: WebRtcHostStatus) => {
-        // Persist rotated read-only keys cleanly
-        saveCredentials(opts.keyFile, st.credentials);
-        if (!opts.quiet) {
-          const now = Date.now();
-          if (st.peers.length > 0 && now - lastStatusPrintMs >= 4_500) {
-            lastStatusPrintMs = now;
-            const summary = st.peers
-              .map(
-                (p) =>
-                  `${p.name}[${p.role === 'control' ? 'CTRL' : 'RX'} ${p.mbps.toFixed(1)}Mbps drop=${p.droppedChunks}]`,
-              )
-              .join(', ');
-            log(
-              `TX ${st.totalUploadMbps.toFixed(1)} Mbps (${st.encoding}-bit) | ${(hwState.centerFreqHz / 1e6).toFixed(3)} MHz | ${summary}`,
-            );
-          }
-        }
-      },
+      onExecuteCommand: executeHwCommand,
       onLog: log,
-    },
-    credentials,
-  );
+    });
+    lanWsHost.setEncoding(activeEncoding);
+    actualWsPort = await lanWsHost.listen(opts.wsPort, opts.wsHost);
+  }
 
-  host.setEncoding(opts.encoding);
-  await host.startSignaling(opts.peerJs);
+  // Periodic combined telemetry log (WebRTC + LAN WS)
+  const statusTimer = globalThis.setInterval(() => {
+    if (opts.quiet) return;
+    const now = Date.now();
+    if (now - lastStatusPrintMs < 4_500) return;
+    const allPeers = [
+      ...(webrtcHost?.getStatus().peers ?? []).map((p) => ({ ...p, via: 'RTC' })),
+      ...(lanWsHost?.getPeers() ?? []).map((p) => ({ ...p, via: 'WS' })),
+    ];
+    if (allPeers.length === 0) return;
+    lastStatusPrintMs = now;
+    const totalMbps =
+      (webrtcHost?.getStatus().totalUploadMbps ?? 0) + (lanWsHost?.getUploadMbps() ?? 0);
+    const summary = allPeers
+      .map(
+        (p) =>
+          `${p.name}[${p.via}/${p.role === 'control' ? 'CTRL' : 'RX'} ${p.mbps.toFixed(1)}Mbps drop=${p.droppedChunks}]`,
+      )
+      .join(', ');
+    log(
+      `TX ${totalMbps.toFixed(1)} Mbps (${activeEncoding}-bit) | ${(hwState.centerFreqHz / 1e6).toFixed(3)} MHz | ${summary}`,
+    );
+  }, 1_500);
 
   await source.startStreaming(
     (chunk) => {
-      host.broadcastIq(chunk);
+      webrtcHost?.broadcastIq(chunk);
+      lanWsHost?.broadcastIq(chunk);
     },
     (err) => {
       log(`SDR stream error: ${err.message}`);
     },
   );
 
+  const lanIps = getLanIpv4Addresses();
+  const primaryLanIp = lanIps[0] ?? '127.0.0.1';
+
   const printBanner = () => {
-    const creds = host.getCredentials();
-    const est = estimateMbps(hwState.sampleRateHz, host.getEncoding());
+    const creds = credentials;
+    const est = estimateMbps(hwState.sampleRateHz, activeEncoding);
     console.log('');
     console.log('====================================================================');
     console.log('  WebSDR Headless Server ONLINE');
@@ -566,11 +647,20 @@ async function main(): Promise<void> {
       `  RF Config   : ${(hwState.centerFreqHz / 1e6).toFixed(3)} MHz · ${(hwState.sampleRateHz / 1e6).toFixed(3)} MSPS · ${hwState.autoGain ? 'AGC' : `${(hwState.gainTenthsDb / 10).toFixed(1)} dB`}`,
     );
     console.log(
-      `  IQ Wire     : ${host.getEncoding()}-bit (~${est} Mbps/client) · Signaling: ${opts.peerJs.host}`,
+      `  IQ Wire     : ${activeEncoding}-bit (~${est} Mbps/client)${opts.wsOnly ? ' · Mode: LAN WebSocket ONLY' : ` · Signaling: ${opts.peerJs.host}`}`,
     );
+    if (actualWsPort !== null) {
+      const wsUrls = (lanIps.length > 0 ? lanIps : ['127.0.0.1']).map(
+        (ip) => `ws://${ip}:${actualWsPort}`,
+      );
+      console.log(`  LAN WS URL  : ${wsUrls.join('  |  ')}`);
+    }
     console.log(`  Room ID     : ${creds.roomId}`);
     console.log(`  Control Key : ${creds.controlKey}`);
     console.log(`  Read-Only   : ${creds.listenKey}`);
+    if (actualWsPort !== null) {
+      console.log(`  LAN Control : ws://${primaryLanIp}:${actualWsPort}#${creds.controlKey}`);
+    }
     if (opts.appUrl) {
       console.log(`  Control URL : ${buildJoinTarget(creds.controlKey, opts.appUrl)}`);
       console.log(`  Read URL    : ${buildJoinTarget(creds.listenKey, opts.appUrl)}`);
@@ -587,9 +677,8 @@ async function main(): Promise<void> {
 
   printBanner();
   if (opts.showQr) {
-    const creds = host.getCredentials();
     console.log('  Control Key QR:');
-    console.log(renderTerminalQr(buildJoinTarget(creds.controlKey, opts.appUrl)));
+    console.log(renderTerminalQr(buildJoinTarget(credentials.controlKey, opts.appUrl)));
     console.log('');
   }
 
@@ -598,8 +687,14 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     log(`Shutting down (${reason})…`);
+    globalThis.clearInterval(statusTimer);
     try {
-      host.close();
+      webrtcHost?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      lanWsHost?.close();
     } catch {
       // ignore
     }
@@ -625,24 +720,37 @@ async function main(): Promise<void> {
       if (key.name === 'q') {
         void shutdown('user quit');
       } else if (key.name === '8' || key.name === '6' || key.name === '4') {
-        const enc = Number(key.name) as IqWireEncoding;
-        host.setEncoding(enc);
+        activeEncoding = Number(key.name) as IqWireEncoding;
+        webrtcHost?.setEncoding(activeEncoding);
+        lanWsHost?.setEncoding(activeEncoding);
         log(
-          `IQ wire encoding → ${enc}-bit (~${estimateMbps(hwState.sampleRateHz, enc)} Mbps/client)`,
+          `IQ wire encoding → ${activeEncoding}-bit (~${estimateMbps(hwState.sampleRateHz, activeEncoding)} Mbps/client)`,
         );
       } else if (key.name === 'c') {
-        const creds = host.getCredentials();
-        console.log(`\n  Control Key: ${creds.controlKey}`);
-        console.log(renderTerminalQr(buildJoinTarget(creds.controlKey, opts.appUrl)));
+        console.log(`\n  Control Key: ${credentials.controlKey}`);
+        console.log(renderTerminalQr(buildJoinTarget(credentials.controlKey, opts.appUrl)));
         console.log('');
       } else if (key.name === 'r') {
-        const creds = host.getCredentials();
-        console.log(`\n  Read-Only Key: ${creds.listenKey}`);
-        console.log(renderTerminalQr(buildJoinTarget(creds.listenKey, opts.appUrl)));
+        console.log(`\n  Read-Only Key: ${credentials.listenKey}`);
+        console.log(renderTerminalQr(buildJoinTarget(credentials.listenKey, opts.appUrl)));
         console.log('');
       } else if (key.name === 'k') {
-        const { listenKey, kickedCount } = host.rotateListenKeyOnly(true, 'CLI Host');
-        log(`Rotated Read-Only key (${kickedCount} kicked) → ${listenKey}`);
+        let kickedTotal = 0;
+        if (webrtcHost) {
+          const r = webrtcHost.rotateListenKeyOnly(true, 'CLI Host');
+          credentials = webrtcHost.getCredentials();
+          kickedTotal += r.kickedCount;
+        }
+        if (lanWsHost) {
+          kickedTotal += lanWsHost.kickReadOnlyPeers('Read-Only key rotated by CLI Host');
+          lanWsHost.notifyListenKeyUpdated(
+            credentials.listenKey,
+            credentials.roomId,
+            0,
+          );
+        }
+        saveCredentials(opts.keyFile, credentials);
+        log(`Rotated Read-Only key (${kickedTotal} kicked) → ${credentials.listenKey}`);
       }
     });
   }
