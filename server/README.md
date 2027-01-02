@@ -47,15 +47,21 @@ npm run server -- --sim --qr
 
 ---
 
-## Running on Boot with `systemd`
+## Running on Boot with `systemd` (Automated)
+
+Pass `--install` along with any RF/room flags you want baked into the service — it automatically configures RTL-SDR udev permissions, blacklists `dvb_usb_rtl28xxu`, writes `/etc/systemd/system/websdr-server.service`, and enables/starts it:
+
 ```bash
-npm run build:server
-sudo cp server/websdr-server.service /etc/systemd/system/
-# Edit User= and paths if your username isn't "pi"
-sudo systemctl daemon-reload
-sudo systemctl enable --now websdr-server
+sudo npm run server -- --install --encoding 6 --gain 28
 journalctl -u websdr-server -f
 ```
+
+To stop, disable, and remove the service later:
+
+```bash
+sudo npm run server -- --uninstall
+```
+*(Add `--purge-udev` to also remove the udev and modprobe blacklist files.)*
 
 ---
 

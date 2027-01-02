@@ -17,6 +17,7 @@ import { SyntheticIqSource } from '../../src/sdr/sources/syntheticSource';
 import type { DirectSamplingMode } from '../../src/types/sdr';
 import { openNodeWebUsbRtlSdr } from './nodeUsbSource';
 import { RtlTcpIqSource } from './rtlTcpSource';
+import { installSystemdService, uninstallSystemdService } from './serviceInstall';
 import { renderTerminalQr } from './terminalQr';
 
 type DriverMode = 'auto' | 'usb' | 'rtlsdr' | 'sim';
@@ -42,6 +43,11 @@ interface CliOptions {
   appUrl?: string;
   showQr: boolean;
   quiet: boolean;
+  installService: boolean;
+  uninstallService: boolean;
+  serviceUser?: string;
+  skipUdev: boolean;
+  purgeUdev: boolean;
   peerJs: PeerJsServerConfig;
 }
 
@@ -84,6 +90,13 @@ Room & Networking Options:
   --peerjs-insecure      Use ws:// instead of wss:// for self-hosted LAN PeerJS
   --quiet                Line-oriented logs only (ideal for systemd / journalctl)
   -h, --help             Show this help
+
+Linux / Raspberry Pi Service Management:
+  --install              Install udev/modprobe rules + enable systemd service (pass RF flags too!)
+  --uninstall            Stop, disable, and remove the systemd service
+  --service-user <user>  Linux user to run the systemd service as (default: SUDO_USER / pi)
+  --no-udev              With --install: skip writing udev & dvb_usb_rtl28xxu blacklist rules
+  --purge-udev           With --uninstall: also remove udev & modprobe blacklist files
 `);
 }
 
@@ -106,6 +119,10 @@ function parseArgs(argv: string[]): CliOptions {
     rotateKeys: false,
     showQr: false,
     quiet: !process.stdout.isTTY,
+    installService: false,
+    uninstallService: false,
+    skipUdev: false,
+    purgeUdev: false,
     peerJs: { ...DEFAULT_PEERJS_SERVER },
   };
 
@@ -227,6 +244,21 @@ function parseArgs(argv: string[]): CliOptions {
         break;
       case '--quiet':
         opts.quiet = true;
+        break;
+      case '--install':
+        opts.installService = true;
+        break;
+      case '--uninstall':
+        opts.uninstallService = true;
+        break;
+      case '--service-user':
+        opts.serviceUser = next();
+        break;
+      case '--no-udev':
+        opts.skipUdev = true;
+        break;
+      case '--purge-udev':
+        opts.purgeUdev = true;
         break;
       default:
         throw new Error(`Unknown option: ${a} (run with --help)`);
@@ -373,7 +405,25 @@ function estimateMbps(sampleRateHz: number, encoding: IqWireEncoding): string {
 }
 
 async function main(): Promise<void> {
-  const opts = parseArgs(process.argv.slice(2));
+  const rawArgv = process.argv.slice(2);
+  const opts = parseArgs(rawArgv);
+
+  if (opts.installService && opts.uninstallService) {
+    throw new Error('Cannot pass both --install and --uninstall at the same time.');
+  }
+  if (opts.installService) {
+    installSystemdService({
+      rawArgv,
+      serviceUser: opts.serviceUser,
+      skipUdev: opts.skipUdev,
+    });
+    return;
+  }
+  if (opts.uninstallService) {
+    uninstallSystemdService({ purgeUdev: opts.purgeUdev });
+    return;
+  }
+
   const ts = () => new Date().toISOString().slice(11, 19);
   const log = (msg: string) => console.log(`[${ts()}] ${msg}`);
 
