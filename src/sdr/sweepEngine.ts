@@ -461,6 +461,32 @@ export function sampleSnapshotMaxDbAt(baseline: SweepSnapshot, freqHz: number): 
 }
 
 /**
+ * Estimates the statistical dB offset between the Max-Hold noise grass (`maxDb`)
+ * and the averaged noise floor (`floorDb`). On short dwells (50 ms) this is ~1.5–2 dB;
+ * on long dwells (5s) or multi-pass sweeps Rayleigh extreme-value statistics push pure
+ * noise Max-Hold ~6–7 dB above `floorDb`. Accounting for this offset prevents long-dwell
+ * noise grass from merging neighboring peaks or inflating occupancy %.
+ */
+export function estimateMaxHoldGrassOffsetDb(snapshot: SweepSnapshot): number {
+  const { numBins, maxDb, floorDb } = snapshot;
+  if (numBins <= 0) return 0;
+  const stride = Math.max(1, Math.floor(numBins / 4096));
+  const diffs: number[] = [];
+  for (let i = 0; i < numBins; i += stride) {
+    const m = maxDb[i];
+    const f = floorDb[i];
+    if (Number.isFinite(m) && Number.isFinite(f)) {
+      diffs.push(m - f);
+    }
+  }
+  if (diffs.length < 16) return 0;
+  diffs.sort((a, b) => a - b);
+  // 40th percentile sits squarely on the Max-Hold noise grass even in busy bands
+  const p40 = diffs[Math.floor(diffs.length * 0.4)];
+  return Number.isFinite(p40) && p40 > 0 ? p40 : 0;
+}
+
+/**
  * Extracts merged RF peaks from a SweepSnapshot, tagging each peak with:
  * SNR, occupied bandwidth, burstiness, regional band allocation, RFI warnings, and optional baseline diff.
  */
@@ -478,14 +504,27 @@ export function extractSweepPeaks(
   const { numBins, startFreqHz, binWidthHz, maxDb, avgDb, floorDb, hitCounts, sampleCounts } =
     snapshot;
 
-  const skirtSnrDb = Math.max(4, minSnrDb * 0.55);
+  const maxGrassOffsetDb = estimateMaxHoldGrassOffsetDb(snapshot);
+  // Measure bin prominence above BOTH the average floor AND the Max-Hold noise grass
+  // so 5s-dwell / multi-pass Max-Hold noise (~+6.5 dB) never merges separate transmitters.
+  const skirtPromDb = Math.max(3.5, Math.min(6.0, minSnrDb * 0.5));
+  const minPromDb = Math.min(minSnrDb, Math.max(4.5, minSnrDb * 0.6));
   const peaks: SweepPeak[] = [];
+
+  const binProminence = (idx: number): number => {
+    const m = maxDb[idx];
+    const f = floorDb[idx];
+    if (!Number.isFinite(m) || !Number.isFinite(f)) return Number.NEGATIVE_INFINITY;
+    const maxExcess = m - (f + maxGrassOffsetDb);
+    const a = avgDb[idx];
+    const avgExcess = Number.isFinite(a) ? a - f : Number.NEGATIVE_INFINITY;
+    return maxExcess > avgExcess ? maxExcess : avgExcess;
+  };
 
   let i = 0;
   while (i < numBins) {
-    const m = maxDb[i];
-    const f = floorDb[i];
-    if (!Number.isFinite(m) || !Number.isFinite(f) || m - f < skirtSnrDb) {
+    const promI = binProminence(i);
+    if (promI < skirtPromDb) {
       i++;
       continue;
     }
@@ -494,19 +533,21 @@ export function extractSweepPeaks(
     const regStart = i;
     let regEnd = i;
     let bestBin = i;
-    let bestMax = m;
-    let bestFloor = f;
-    let bestSnr = m - f;
+    let bestMax = maxDb[i];
+    let bestFloor = floorDb[i];
+    let bestSnr = bestMax - bestFloor;
+    let bestProm = promI;
 
     let j = i + 1;
     while (j < numBins) {
-      const mj = maxDb[j];
-      const fj = floorDb[j];
-      const above = Number.isFinite(mj) && Number.isFinite(fj) && mj - fj >= skirtSnrDb;
-      if (above) {
+      const promJ = binProminence(j);
+      if (promJ >= skirtPromDb) {
         regEnd = j;
+        const mj = maxDb[j];
+        const fj = floorDb[j];
         const snrJ = mj - fj;
-        if (snrJ > bestSnr) {
+        if (promJ > bestProm || (promJ === bestProm && snrJ > bestSnr)) {
+          bestProm = promJ;
           bestSnr = snrJ;
           bestMax = mj;
           bestFloor = fj;
@@ -515,9 +556,7 @@ export function extractSweepPeaks(
         j++;
       } else if (
         j + 1 < numBins &&
-        Number.isFinite(maxDb[j + 1]) &&
-        Number.isFinite(floorDb[j + 1]) &&
-        maxDb[j + 1] - floorDb[j + 1] >= skirtSnrDb &&
+        binProminence(j + 1) >= skirtPromDb &&
         j - regStart < 400
       ) {
         // Bridge 1-bin notch inside modulated wideband channel
@@ -527,9 +566,12 @@ export function extractSweepPeaks(
       }
     }
 
-    if (bestSnr >= minSnrDb) {
+    if (bestSnr >= minSnrDb && bestProm >= minPromDb) {
       // Measure -6 dB bandwidth around the local peak inside [regStart, regEnd]
-      const bwThresh = Math.max(bestFloor + 3, bestMax - 6);
+      const bestAvg = Number.isFinite(avgDb[bestBin]) ? avgDb[bestBin] : bestFloor;
+      const isSteady = bestAvg - bestFloor >= bestMax - (bestFloor + maxGrassOffsetDb);
+      const bwFloor = isSteady ? bestFloor + 2.5 : bestFloor + maxGrassOffsetDb + 2.5;
+      const bwThresh = Math.max(bwFloor, bestMax - 6);
       let bwL = bestBin;
       let bwR = bestBin;
       while (bwL > regStart && Number.isFinite(maxDb[bwL - 1]) && maxDb[bwL - 1] >= bwThresh) {
@@ -645,6 +687,7 @@ export function summarizeSweepBands(
   const bands = getVisibleBands(snapshot.startFreqHz, snapshot.endFreqHz, regionId).filter(
     (b) => b.tier === 0 && b.endHz - b.startHz >= 500_000,
   );
+  const maxGrassOffsetDb = estimateMaxHoldGrassOffsetDb(snapshot);
   const summaries: BandMatrixSummary[] = [];
   const sparkLen = 64;
 
@@ -669,11 +712,14 @@ export function summarizeSweepBands(
       let maxSnr = Number.NEGATIVE_INFINITY;
       for (let k = s0; k < s1 && k <= bEnd; k++) {
         const m = snapshot.maxDb[k];
+        const a = snapshot.avgDb[k];
         const fl = snapshot.floorDb[k];
         if (Number.isFinite(m) && Number.isFinite(fl)) {
           measuredBins++;
           const snr = m - fl;
-          if (snr >= 6) activeBins++;
+          const maxExcess = m - (fl + maxGrassOffsetDb);
+          const avgExcess = Number.isFinite(a) ? a - fl : Number.NEGATIVE_INFINITY;
+          if (maxExcess >= 4.5 || avgExcess >= 4.5) activeBins++;
           if (snr > maxSnr) maxSnr = snr;
         }
       }
