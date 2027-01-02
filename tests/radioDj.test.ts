@@ -8,6 +8,7 @@ import {
   findNearestZeroCrossing,
   normalizeSamples,
   reverseSamples,
+  rotateSamplesCircular,
   wsolaTimeStretch,
 } from '../src/dj/djAudioTools';
 import { analyzeCapturedClip, analyzeTapeLookahead } from '../src/dj/djBeatEngine';
@@ -171,5 +172,46 @@ describe('Radio DJ 60s Ring Buffer, Beat Engine & Audio Tools', () => {
     expect(monoWav.byteLength).toBe(44 + 2000);
     const stereoWav = encodeStereoWav(sine.subarray(0, 1000), sine.subarray(0, 1000), sr);
     expect(stereoWav.byteLength).toBe(44 + 4000);
+  });
+
+  it('locks BPM cleanly on dense compressed FM-style audio without beat clustering, and rotates loops circularly', () => {
+    const sr = 12_000;
+    const ring = new DjTapeRingBuffer(sr, 60);
+    const base = synthBeatTrack(128, 24, sr);
+    const fmCompressed = new Float32Array(base.length);
+    const sixteenthSamples = Math.round(((60 / 128) / 4) * sr);
+    for (let i = 0; i < base.length; i++) {
+      // Add dense sustained synth pad + fast 16th hi-hats + broadcast FM limiter compression
+      const pad = 0.28 * Math.sin((2 * Math.PI * 520 * i) / sr) + 0.18 * Math.sin((2 * Math.PI * 780 * i) / sr);
+      const hat = i % sixteenthSamples < 60 ? 0.25 * Math.sin((2 * Math.PI * 4100 * i) / sr) : 0;
+      fmCompressed[i] = Math.tanh((base[i] + pad + hat) * 2.8);
+    }
+
+    for (let off = 0; off < fmCompressed.length; off += 1024) {
+      ring.push(fmCompressed.subarray(off, Math.min(fmCompressed.length, off + 1024)), 98_800_000, 'WFM');
+    }
+
+    const playhead = ring.totalSamplesWritten - 20 * sr;
+    const res = analyzeTapeLookahead(ring, playhead, null);
+    expect(res.confidence).toBeGreaterThan(0.28);
+    expect(Math.abs(res.bpm - 128)).toBeLessThan(1.5);
+    // 20s @ 128 BPM ≈ 42.7 beats; verify no dense double/triple clustering!
+    expect(res.onsetsAbs.length).toBeGreaterThan(34);
+    expect(res.onsetsAbs.length).toBeLessThan(50);
+    for (let i = 1; i < res.onsetsAbs.length; i++) {
+      const gapSec = (res.onsetsAbs[i] - res.onsetsAbs[i - 1]) / sr;
+      expect(gapSec).toBeGreaterThan(0.32);
+    }
+
+    // Circular sample rotation (+0.25 moves last quarter to front; -0.25 moves first quarter to end)
+    const ramp = new Float32Array(4000);
+    for (let i = 0; i < ramp.length; i++) ramp[i] = i / 4000;
+    const rotPos = rotateSamplesCircular(ramp, 0.25);
+    expect(Math.abs(rotPos[500] - ramp[3500])).toBeLessThan(1e-5);
+    expect(Math.abs(rotPos[1500] - ramp[500])).toBeLessThan(1e-5);
+
+    const rotNeg = rotateSamplesCircular(ramp, -0.25);
+    expect(Math.abs(rotNeg[500] - ramp[1500])).toBeLessThan(1e-5);
+    expect(Math.abs(rotNeg[3500] - ramp[500])).toBeLessThan(1e-5);
   });
 });

@@ -11328,9 +11328,92 @@ input[type='checkbox']:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 220px;
+  max-height: 240px;
   overflow: hidden;
   flex-shrink: 0;
+  transition: border-color 110ms ease, box-shadow 110ms ease;
+}
+
+.sweep-saved-drawer.is-drag-over {
+  border-color: #22d3ee;
+  box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.35), 0 0 16px rgba(34, 211, 238, 0.16);
+}
+
+.sweep-import-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.sweep-import-notice.ok {
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #6ee7b7;
+}
+
+.sweep-import-notice.warn {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.sweep-compare-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.1), rgba(245, 158, 11, 0.08));
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.sweep-compare-names,
+.sweep-compare-metrics {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sweep-compare-names strong {
+  color: #f1f5f9;
+  font-size: 11px;
+}
+
+.sweep-cmp-pill {
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+.sweep-cmp-pill.quieter {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+}
+
+.sweep-cmp-pill.louder {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #fda4af;
+}
+
+.sweep-cmp-pill.neutral {
+  background: rgba(30, 41, 59, 0.72);
+  border-color: rgba(71, 85, 105, 0.6);
+  color: #cbd5e1;
 }
 
 .sweep-saved-head {
@@ -12908,6 +12991,8 @@ input[type='checkbox']:focus-visible {
   color: #34d399;
   min-width: 74px;
   text-align: center;
+  cursor: ns-resize;
+  user-select: none;
 }
 
 .dj-bpm-readout small {
@@ -13245,11 +13330,45 @@ input[type='checkbox']:focus-visible {
   background: #0b162a;
 }
 
+.dj-channel-strip.is-recording {
+  border-color: #fb7185;
+  box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.35), 0 0 14px rgba(244, 63, 94, 0.18);
+}
+
 .dj-ch-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
+}
+
+.dj-ch-head-right {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.dj-hold-rec-btn {
+  padding: 2px 6px;
+  font-size: 9.5px;
+  color: #fda4af;
+  border-color: rgba(251, 113, 133, 0.45);
+  background: rgba(136, 19, 55, 0.28);
+  user-select: none;
+  touch-action: none;
+}
+
+.dj-hold-rec-btn:hover:not(:disabled) {
+  background: rgba(190, 18, 60, 0.42);
+  border-color: #fb7185;
+}
+
+.dj-hold-rec-btn.recording {
+  background: #e11d48;
+  border-color: #fda4af;
+  color: #ffffff;
+  font-weight: 700;
 }
 
 .dj-ch-tag {
@@ -13415,11 +13534,142 @@ input[type='checkbox']:focus-visible {
 }
 
 /* Pad Bank + Crossfader + Momentary FX */
+.dj-pad-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.dj-pad-max-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: #070e1c;
+  border: 1px solid #1e2f4f;
+}
+
+.dj-pad-max-bpm {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #6ee7b7;
+}
+
+.dj-pad-max-btn.active {
+  background: rgba(34, 211, 238, 0.2);
+  border-color: rgba(34, 211, 238, 0.72);
+  color: #67e8f9;
+  font-weight: 700;
+}
+
+.dj-pads-card.is-maximized {
+  position: fixed;
+  inset: 10px;
+  z-index: 70;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(9, 16, 30, 0.99);
+  border-color: rgba(34, 211, 238, 0.55);
+  box-shadow: 0 0 0 100vmax rgba(2, 6, 15, 0.86), 0 24px 64px rgba(0, 0, 0, 0.75);
+}
+
+.dj-pads-card.is-maximized .dj-perf-box {
+  display: none;
+}
+
 .dj-pads-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--dj-pad-cols, 4), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--dj-pad-rows, 3), minmax(0, 1fr));
   gap: 6px;
   flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  align-items: stretch;
+  justify-items: stretch;
+}
+
+/* Allow clean scrolling only when unlocked on very tall grids so per-pad controls stay usable */
+.dj-pads-grid.is-dense:not(.is-perf-locked):not(.is-maximized) {
+  grid-template-rows: repeat(var(--dj-pad-rows, 3), minmax(98px, 1fr));
+  overflow-y: auto;
+}
+
+.dj-pads-grid.is-dense {
+  gap: 4px;
+}
+
+.dj-pads-grid.is-dense .dj-pad {
+  padding: 4px 5px;
+  min-height: 0;
+}
+
+.dj-pads-grid.is-dense .dj-pad-name {
+  font-size: 9.5px;
+}
+
+.dj-pads-grid.is-dense .dj-pad-beats-pill,
+.dj-pads-grid.is-dense .dj-pad-sub {
+  font-size: 7.5px;
+}
+
+.dj-pads-grid.is-perf-locked .dj-pad.filled {
+  cursor: pointer;
+}
+
+.dj-pads-grid.is-perf-locked .dj-pad > * {
+  pointer-events: none;
+}
+
+.dj-pads-grid.is-perf-locked .dj-pad-name,
+.dj-pads-grid.is-maximized .dj-pad-name {
+  margin: auto 0;
+}
+
+.dj-pads-grid.is-maximized {
+  gap: 8px;
+}
+
+.dj-pads-grid.is-maximized .dj-pad {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border-width: 1.5px;
+  min-height: 0;
+}
+
+.dj-pads-grid.is-maximized .dj-pad-id {
+  font-size: 12px;
+}
+
+.dj-pads-grid.is-maximized .dj-pad-name {
+  font-size: clamp(12px, 1.55vw, 19px);
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.dj-pads-grid.is-maximized .dj-pad-beats-pill,
+.dj-pads-grid.is-maximized .dj-pad-sub,
+.dj-pads-grid.is-maximized .dj-pad-route-badge {
+  font-size: 10.5px;
+  padding: 2px 6px;
+}
+
+.dj-pads-grid.is-maximized.is-dense {
+  gap: 6px;
+}
+
+.dj-pads-grid.is-maximized.is-dense .dj-pad {
+  padding: 6px 8px;
+}
+
+.dj-pads-grid.is-maximized.is-dense .dj-pad-name {
+  font-size: clamp(10px, 1.1vw, 14px);
+  -webkit-line-clamp: 1;
 }
 
 .dj-pad {
@@ -13654,6 +13904,12 @@ input[type='checkbox']:focus-visible {
   color: #94a3b8;
 }
 
+.dj-btn-grid-7 {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+
 .dj-btn-grid-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -13691,4 +13947,719 @@ input[type='checkbox']:focus-visible {
 
 .dj-bpm-compare strong {
   font-size: 15px;
+}
+
+.dj-warp-pill {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  color: #6ee7b7;
+  font-size: 10px;
+}
+
+.dj-grid-bpm-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dj-grid-bpm-row .btn-tiny {
+  padding: 3px 5px;
+  font-size: 9.5px;
+}
+
+.dj-grid-bpm-input {
+  flex: 1 1 56px;
+  min-width: 54px;
+  text-align: center;
+  background: #050912;
+  border: 1px solid rgba(34, 211, 238, 0.5);
+  border-radius: 5px;
+  color: #67e8f9;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 4px;
+}
+
+/* Headphone Cue Output Popover */
+.dj-cue-anchor {
+  position: relative;
+}
+
+.dj-cue-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: 286px;
+  padding: 12px 13px;
+  border-radius: 10px;
+  background: rgba(11, 19, 35, 0.98);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 11.5px;
+}
+
+.dj-cue-mode-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.dj-cue-devices {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dj-cue-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.dj-cue-field select {
+  width: 100%;
+  background: #050912;
+  border: 1px solid #273c61;
+  border-radius: 6px;
+  color: #f1f5f9;
+  font-size: 11px;
+  padding: 5px 6px;
+}
+
+/* 4-Position Source Audio Routing Switch (None / Mon / Both / Live) */
+.dj-route-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: #050912;
+  border: 1px solid #1c2c4a;
+}
+
+.dj-route-btn {
+  padding: 3px 2px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #64748b;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+  transition: background 90ms ease, color 90ms ease, border-color 90ms ease;
+}
+
+.dj-route-btn:hover {
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.55);
+}
+
+.dj-route-btn.is-none.active {
+  background: rgba(244, 63, 94, 0.2);
+  border-color: rgba(251, 113, 133, 0.6);
+  color: #fda4af;
+}
+
+.dj-route-btn.is-monitor.active {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+}
+
+.dj-route-btn.is-both.active {
+  background: rgba(167, 139, 250, 0.22);
+  border-color: rgba(167, 139, 250, 0.65);
+  color: #ede9fe;
+}
+
+.dj-route-btn.is-live.active {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #6ee7b7;
+}
+
+/* Sample Editor 3-Phase Step Switcher */
+.dj-editor-phase-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.dj-editor-phase-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: #08101f;
+  border: 1px solid #1e2f4f;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.dj-editor-phase-tab small {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 500;
+  color: #64748b;
+}
+
+.dj-editor-phase-tab:hover {
+  border-color: #2f4b7c;
+  color: #e2e8f0;
+}
+
+.dj-editor-phase-tab.active {
+  background: rgba(14, 165, 233, 0.14);
+  border-color: #22d3ee;
+  color: #f8fafc;
+}
+
+.dj-editor-phase-tab.active small {
+  color: #67e8f9;
+}
+
+.dj-phase-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  background: #132038;
+  border: 1px solid #2b426a;
+  color: #cbd5e1;
+  flex-shrink: 0;
+}
+
+.dj-editor-phase-tab.active .dj-phase-num {
+  background: #22d3ee;
+  border-color: #67e8f9;
+  color: #031521;
+}
+
+.dj-editor-phase-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dj-editor-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .dj-editor-two-col,
+  .dj-editor-phase-tabs {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dj-editor-anchor-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: #0d1b30;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+}
+
+.dj-editor-anchor-card > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.dj-editor-anchor-card strong {
+  font-size: 13.5px;
+}
+
+.dj-phase-foot-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid rgba(51, 65, 85, 0.65);
+}
+
+/* Zoomed-In 4s Beat Align Scope */
+.dj-align-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #070e1c;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+
+.dj-align-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dj-align-head-left,
+.dj-align-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dj-align-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #6ee7b7;
+}
+
+.dj-align-canvas {
+  width: 100%;
+  height: 76px;
+  display: block;
+  border-radius: 5px;
+  border: 1px solid #1b2c47;
+  cursor: grab;
+  touch-action: none;
+}
+
+.dj-align-canvas:active {
+  cursor: grabbing;
+}
+
+/* Sample Pad Per-Pad Down/Up Controls, Routing & Beat Count Badges */
+.dj-pad-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.dj-pad-lock-btn.locked {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.72);
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.dj-pad-route-badge {
+  font-size: 7.5px;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 3px;
+  letter-spacing: 0.03em;
+}
+
+.dj-pad-route-badge.is-live {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.dj-pad-route-badge.is-monitor {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+}
+
+.dj-pad-route-badge.is-both {
+  background: rgba(167, 139, 250, 0.22);
+  color: #ddd6fe;
+}
+
+.dj-pad-route-badge.is-none {
+  background: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
+}
+
+.dj-pad-du-tag.out {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+
+/* Sample Pad Configuration Modal */
+.dj-pad-config-modal {
+  width: min(560px, 94vw);
+  max-height: 90vh;
+  overflow-y: auto;
+  background: rgba(13, 22, 39, 0.98);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-radius: 12px;
+  padding: 16px 18px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dj-pad-cfg-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  background: #08101f;
+  border: 1px solid #1e2f4f;
+}
+
+.dj-pad-cfg-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dj-pad-cfg-title-row h4 {
+  margin: 0;
+  font-size: 12px;
+  color: #f1f5f9;
+}
+
+.dj-pad-cfg-presets {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.dj-pad-cfg-presets small {
+  opacity: 0.75;
+}
+
+.dj-pad-cfg-dim-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dj-pad-cfg-dim-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dj-pad-cfg-dim-lbl {
+  width: 38px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+.dj-pad-cfg-num-strip {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+  flex: 1 1 auto;
+}
+
+.dj-cfg-num-btn {
+  padding: 5px 0;
+  border-radius: 5px;
+  border: 1px solid #1e2f4f;
+  background: #050912;
+  color: #94a3b8;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dj-cfg-num-btn:hover {
+  border-color: #324c7a;
+  color: #e2e8f0;
+}
+
+.dj-cfg-num-btn.active {
+  background: rgba(34, 211, 238, 0.2);
+  border-color: #22d3ee;
+  color: #67e8f9;
+}
+
+.dj-pad-cfg-preview-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #050912;
+  border: 1px solid #1b2c47;
+}
+
+.dj-pad-cfg-preview {
+  display: grid;
+  gap: 2px;
+  width: 88px;
+  flex-shrink: 0;
+}
+
+.dj-pad-cfg-cell {
+  aspect-ratio: 1.35 / 1;
+  border-radius: 2px;
+  background: rgba(52, 211, 153, 0.28);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+}
+
+.dj-pad-cfg-def-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dj-pad-cfg-def-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dj-pad-cfg-def-row .dj-pad-du-tag {
+  width: 38px;
+  text-align: center;
+  font-size: 8.5px;
+  padding: 3px 4px;
+}
+
+.dj-pad-cfg-pills {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+}
+
+.dj-cfg-pill {
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid #1e2f4f;
+  background: #050912;
+  color: #94a3b8;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dj-cfg-pill:hover {
+  color: #e2e8f0;
+  border-color: #324c7a;
+}
+
+.dj-cfg-pill.active.down {
+  background: rgba(34, 211, 238, 0.2);
+  border-color: #22d3ee;
+  color: #67e8f9;
+  font-weight: 700;
+}
+
+.dj-cfg-pill.active.up {
+  background: rgba(251, 191, 36, 0.2);
+  border-color: #fbbf24;
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.dj-pad-cfg-route {
+  flex: 1 1 auto;
+}
+
+.dj-pad-cfg-route .dj-route-btn {
+  padding: 4px 6px;
+  font-size: 10px;
+}
+
+.dj-pad-cfg-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(51, 65, 85, 0.55);
+}
+
+.dj-pads-card.is-file-drag-over {
+  border-color: #22d3ee;
+  box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.35), 0 0 18px rgba(34, 211, 238, 0.14);
+}
+
+.dj-pad-drop-banner {
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dj-pad-drop-banner.dragging {
+  background: rgba(34, 211, 238, 0.16);
+  border: 1px dashed rgba(34, 211, 238, 0.7);
+  color: #67e8f9;
+}
+
+.dj-pad-drop-banner.ok {
+  background: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #6ee7b7;
+}
+
+.dj-pad-drop-banner.warn {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.dj-pad.is-file-drop-target {
+  border-style: solid;
+  border-color: #22d3ee !important;
+  background: rgba(34, 211, 238, 0.18) !important;
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.3);
+  opacity: 1;
+}
+
+.dj-pad.is-drag-source {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+.dj-pad.is-pad-reorder-target {
+  border-style: solid;
+  border-color: #a78bfa !important;
+  background: rgba(167, 139, 250, 0.18) !important;
+  box-shadow: 0 0 12px rgba(167, 139, 250, 0.32);
+  opacity: 1;
+}
+
+.dj-pad {
+  touch-action: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  gap: 3px;
+  min-height: 0;
+  height: 100%;
+}
+
+.dj-pad-id {
+  color: #94a3b8;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.dj-pad-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+  cursor: default;
+}
+
+.dj-pad-du-sel {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 2px;
+  border-radius: 4px;
+  background: #050912;
+  border: 1px solid #1c2c4a;
+}
+
+.dj-pad-du-tag {
+  font-size: 7.5px;
+  font-weight: 800;
+  padding: 1px 3px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  letter-spacing: 0.03em;
+}
+
+.dj-pad-du-tag.down {
+  background: rgba(34, 211, 238, 0.16);
+  color: #67e8f9;
+}
+
+.dj-pad-du-tag.up {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+}
+
+.dj-pad-du-sel select {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  color: #e2e8f0;
+  font-family: inherit;
+  font-size: 8.5px;
+  font-weight: 600;
+  padding: 1px 0;
+  cursor: pointer;
+  outline: none;
+}
+
+.dj-pad-du-sel select option {
+  background: #0a1324;
+  color: #f1f5f9;
+}
+
+.dj-pad-route {
+  padding: 1px;
+  gap: 1px;
+  border-radius: 5px;
+}
+
+.dj-pad-route .dj-route-btn {
+  padding: 2px 1px;
+  font-size: 7.5px;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.dj-pad-drag-handle {
+  cursor: grab;
+  color: #64748b;
+  font-size: 10px;
+  padding: 0 2px;
+  user-select: none;
+}
+
+.dj-pad-drag-handle:hover {
+  color: #e2e8f0;
+}
+
+.dj-pad-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.dj-pad-beats-pill {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: #6ee7b7;
+  font-size: 8.5px;
+  font-weight: 700;
 }

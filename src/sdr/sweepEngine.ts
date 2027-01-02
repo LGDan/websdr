@@ -759,6 +759,107 @@ export function serializeSweepPeaksCsv(peaks: readonly SweepPeak[]): string {
   return [header, ...rows].join('\n');
 }
 
+export interface SweepComparisonStats {
+  overlapStartHz: number;
+  overlapEndHz: number;
+  overlapBins: number;
+  avgFloorActiveDb: number;
+  avgFloorBaselineDb: number;
+  /** Negative means Active has a QUIETER noise floor than Baseline! */
+  floorDeltaDb: number;
+  avgPowerActiveDb: number;
+  avgPowerBaselineDb: number;
+  powerDeltaDb: number;
+  /** Percentage of overlapping measured bins where Active avgDb < Baseline avgDb. */
+  quieterBinsPct: number;
+  activePeakCount: number;
+  baselinePeakCount: number;
+}
+
+/**
+ * Quantitatively compares an Active sweep against a Baseline sweep across their
+ * overlapping frequency range (noise floor delta, average power delta, % quieter bins, peak counts).
+ */
+export function compareSweepSnapshots(
+  active: SweepSnapshot,
+  baseline: SweepSnapshot,
+  minSnrDb = 8,
+): SweepComparisonStats | null {
+  const overlapStartHz = Math.max(active.startFreqHz, baseline.startFreqHz);
+  const overlapEndHz = Math.min(active.endFreqHz, baseline.endFreqHz);
+  if (overlapEndHz <= overlapStartHz + 10_000) return null;
+
+  const b0 = Math.max(0, Math.floor((overlapStartHz - active.startFreqHz) / active.binWidthHz));
+  const b1 = Math.min(
+    active.numBins - 1,
+    Math.ceil((overlapEndHz - active.startFreqHz) / active.binWidthHz),
+  );
+  if (b1 < b0) return null;
+
+  const stride = Math.max(1, Math.floor((b1 - b0 + 1) / 8000));
+  let floorSumA = 0;
+  let floorSumB = 0;
+  let floorN = 0;
+  let avgSumA = 0;
+  let avgSumB = 0;
+  let avgN = 0;
+  let quieterN = 0;
+
+  for (let i = b0; i <= b1; i += stride) {
+    const freqHz = active.startFreqHz + (i + 0.5) * active.binWidthHz;
+    const j = Math.floor((freqHz - baseline.startFreqHz) / baseline.binWidthHz);
+    if (j < 0 || j >= baseline.numBins) continue;
+
+    const flA = active.floorDb[i];
+    const flB = baseline.floorDb[j];
+    if (Number.isFinite(flA) && Number.isFinite(flB)) {
+      floorSumA += flA;
+      floorSumB += flB;
+      floorN++;
+    }
+
+    const aA = active.avgDb[i];
+    const aB = baseline.avgDb[j];
+    if (Number.isFinite(aA) && Number.isFinite(aB)) {
+      avgSumA += aA;
+      avgSumB += aB;
+      avgN++;
+      if (aA < aB - 0.5) quieterN++;
+    }
+  }
+
+  if (floorN === 0 && avgN === 0) return null;
+
+  const avgFloorActiveDb = floorN > 0 ? floorSumA / floorN : avgSumA / Math.max(1, avgN);
+  const avgFloorBaselineDb = floorN > 0 ? floorSumB / floorN : avgSumB / Math.max(1, avgN);
+  const avgPowerActiveDb = avgN > 0 ? avgSumA / avgN : avgFloorActiveDb;
+  const avgPowerBaselineDb = avgN > 0 ? avgSumB / avgN : avgFloorBaselineDb;
+
+  const activePeaks = extractSweepPeaks(active, { minSnrDb, maxPeaks: 800 });
+  const basePeaks = extractSweepPeaks(baseline, { minSnrDb, maxPeaks: 800 });
+  const activeInOverlap = activePeaks.filter(
+    (p) => p.freqHz >= overlapStartHz && p.freqHz <= overlapEndHz,
+  ).length;
+  const baseInOverlap = basePeaks.filter(
+    (p) => p.freqHz >= overlapStartHz && p.freqHz <= overlapEndHz,
+  ).length;
+
+  return {
+    overlapStartHz,
+    overlapEndHz,
+    overlapBins: Math.max(floorN, avgN),
+    avgFloorActiveDb,
+    avgFloorBaselineDb,
+    floorDeltaDb: avgFloorActiveDb - avgFloorBaselineDb,
+    avgPowerActiveDb,
+    avgPowerBaselineDb,
+    powerDeltaDb: avgPowerActiveDb - avgPowerBaselineDb,
+    quieterBinsPct: avgN > 0 ? Math.round((quieterN / avgN) * 100) : 0,
+    activePeakCount: activeInOverlap,
+    baselinePeakCount: baseInOverlap,
+  };
+}
+
 /** Exports a SweepSnapshot + peaks as compact portable JSON (rounding dB arrays to 0.1 dB). */
 export function serializeSweepSnapshotJson(
   snapshot: SweepSnapshot,
@@ -794,6 +895,207 @@ export function serializeSweepSnapshotJson(
     avgDb: roundArr(snapshot.avgDb),
     maxDb: roundArr(snapshot.maxDb),
     floorDb: roundArr(snapshot.floorDb),
+    sampleCounts: Array.from(snapshot.sampleCounts),
+    hitCounts: Array.from(snapshot.hitCounts),
     peaks,
   });
+}
+
+const VALID_REGION_IDS: ReadonlySet<string> = new Set([
+  'uk',
+  'eu',
+  'us',
+  'au',
+  'jp',
+  'global',
+]);
+
+/**
+ * Parses and validates an exported WebSDR sweep JSON file back into a full `SweepSnapshot`.
+ * Backwards-compatible with older v1 exports that omitted `sampleCounts` / `hitCounts`.
+ */
+export function deserializeSweepSnapshotJson(
+  rawJson: string,
+  fallbackName?: string,
+): SweepSnapshot {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error('File is not valid JSON.');
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Invalid sweep file format.');
+  }
+  const obj = parsed as Record<string, unknown>;
+  const meta = obj.meta as Record<string, unknown> | undefined;
+  if (!meta || typeof meta !== 'object') {
+    throw new Error('Missing sweep metadata ("meta") — is this a WebSDR sweep JSON export?');
+  }
+
+  const startFreqHz = Number(meta.startFreqHz);
+  const endFreqHz = Number(meta.endFreqHz);
+  const binWidthHz = Number(meta.binWidthHz);
+  const avgRaw = Array.isArray(obj.avgDb) ? obj.avgDb : null;
+  const maxRaw = Array.isArray(obj.maxDb) ? obj.maxDb : null;
+  const floorRaw = Array.isArray(obj.floorDb) ? obj.floorDb : null;
+
+  if (
+    !Number.isFinite(startFreqHz) ||
+    !Number.isFinite(endFreqHz) ||
+    endFreqHz <= startFreqHz ||
+    !Number.isFinite(binWidthHz) ||
+    binWidthHz <= 0 ||
+    (!avgRaw && !maxRaw)
+  ) {
+    throw new Error('Sweep JSON is missing valid frequency range or dB spectrum arrays.');
+  }
+
+  const inferredBins = Math.max(
+    1,
+    Number.isFinite(Number(meta.numBins))
+      ? Math.round(Number(meta.numBins))
+      : (avgRaw?.length ?? maxRaw?.length ?? 0),
+  );
+  if (inferredBins < 1 || inferredBins > 500_000) {
+    throw new Error(`Unsupported sweep bin count (${inferredBins}).`);
+  }
+
+  const toFloat32 = (src: unknown[] | null, fallbackSrc?: unknown[] | null): Float32Array => {
+    const out = new Float32Array(inferredBins);
+    out.fill(Number.NaN);
+    const chosen = src ?? fallbackSrc;
+    if (!chosen) return out;
+    const len = Math.min(inferredBins, chosen.length);
+    for (let i = 0; i < len; i++) {
+      const v = chosen[i];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        out[i] = v;
+      }
+    }
+    return out;
+  };
+
+  const avgDb = toFloat32(avgRaw, maxRaw);
+  const maxDb = toFloat32(maxRaw, avgRaw);
+  const floorDb = toFloat32(floorRaw);
+
+  // If floorDb was omitted or completely empty, estimate a sliding local baseline from avgDb
+  let hasFloor = false;
+  for (let i = 0; i < inferredBins; i++) {
+    if (Number.isFinite(floorDb[i])) {
+      hasFloor = true;
+      break;
+    }
+  }
+  if (!hasFloor) {
+    const halfWin = 24;
+    const scratch: number[] = [];
+    for (let i = 0; i < inferredBins; i++) {
+      if (!Number.isFinite(avgDb[i])) continue;
+      scratch.length = 0;
+      const lo = Math.max(0, i - halfWin);
+      const hi = Math.min(inferredBins - 1, i + halfWin);
+      for (let k = lo; k <= hi; k += 2) {
+        if (Number.isFinite(avgDb[k])) scratch.push(avgDb[k]);
+      }
+      if (scratch.length > 0) {
+        scratch.sort((a, b) => a - b);
+        floorDb[i] = scratch[Math.floor(scratch.length * 0.3)];
+      }
+    }
+  }
+
+  const sampleCounts = new Uint32Array(inferredBins);
+  const rawSampleCounts = Array.isArray(obj.sampleCounts) ? obj.sampleCounts : null;
+  if (rawSampleCounts) {
+    const len = Math.min(inferredBins, rawSampleCounts.length);
+    for (let i = 0; i < len; i++) {
+      const n = Number(rawSampleCounts[i]);
+      sampleCounts[i] = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+    }
+  } else {
+    for (let i = 0; i < inferredBins; i++) {
+      if (Number.isFinite(avgDb[i]) || Number.isFinite(maxDb[i])) {
+        sampleCounts[i] = 1;
+      }
+    }
+  }
+
+  const hitCounts = new Uint16Array(inferredBins);
+  const rawHitCounts = Array.isArray(obj.hitCounts) ? obj.hitCounts : null;
+  if (rawHitCounts) {
+    const len = Math.min(inferredBins, rawHitCounts.length);
+    for (let i = 0; i < len; i++) {
+      const n = Number(rawHitCounts[i]);
+      hitCounts[i] = Number.isFinite(n) && n > 0 ? Math.min(65535, Math.round(n)) : 0;
+    }
+  } else {
+    for (let i = 0; i < inferredBins; i++) {
+      if (
+        Number.isFinite(maxDb[i]) &&
+        Number.isFinite(floorDb[i]) &&
+        maxDb[i] - floorDb[i] >= 6
+      ) {
+        hitCounts[i] = 1;
+      }
+    }
+  }
+
+  const now = Date.now();
+  const cleanFallback = fallbackName?.replace(/\.json$/i, '').trim() || '';
+  const rawName = typeof meta.name === 'string' ? meta.name.trim() : '';
+  const name =
+    rawName ||
+    cleanFallback ||
+    `Imported ${(startFreqHz / 1e6).toFixed(0)}–${(endFreqHz / 1e6).toFixed(0)} MHz`;
+
+  const rawRegion = typeof meta.regionId === 'string' ? meta.regionId : 'uk';
+  const regionId = (VALID_REGION_IDS.has(rawRegion) ? rawRegion : 'uk') as RegionId;
+
+  const passesCompleted = Math.max(
+    1,
+    Number.isFinite(Number(meta.passesCompleted)) ? Math.round(Number(meta.passesCompleted)) : 1,
+  );
+  const totalHops = Math.max(
+    1,
+    Number.isFinite(Number(meta.totalHops)) ? Math.round(Number(meta.totalHops)) : 1,
+  );
+  const hopsCompleted = Math.max(
+    0,
+    Number.isFinite(Number(meta.hopsCompleted)) ? Math.round(Number(meta.hopsCompleted)) : totalHops,
+  );
+
+  return {
+    id:
+      typeof meta.id === 'string' && meta.id.trim()
+        ? meta.id.trim()
+        : `sweep-imp-${now}-${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    createdAtMs: Number.isFinite(Number(meta.createdAtMs)) ? Number(meta.createdAtMs) : now,
+    updatedAtMs: Number.isFinite(Number(meta.updatedAtMs)) ? Number(meta.updatedAtMs) : now,
+    startFreqHz,
+    endFreqHz,
+    binWidthHz,
+    numBins: inferredBins,
+    sampleRateHz:
+      Number.isFinite(Number(meta.sampleRateHz)) && Number(meta.sampleRateHz) > 0
+        ? Number(meta.sampleRateHz)
+        : 2_048_000,
+    dwellMs:
+      Number.isFinite(Number(meta.dwellMs)) && Number(meta.dwellMs) > 0
+        ? Number(meta.dwellMs)
+        : 150,
+    gainTenthsDb: Number.isFinite(Number(meta.gainTenthsDb)) ? Number(meta.gainTenthsDb) : 297,
+    autoGain: Boolean(meta.autoGain),
+    regionId,
+    passesCompleted,
+    hopsCompleted,
+    totalHops,
+    avgDb,
+    maxDb,
+    floorDb,
+    sampleCounts,
+    hitCounts,
+  };
 }

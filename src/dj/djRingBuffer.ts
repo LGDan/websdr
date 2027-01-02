@@ -46,8 +46,9 @@ export class DjTapeRingBuffer {
   private binSumMidSq = 0;
   private binSumHighSq = 0;
 
-  // Lightweight 1-pole 3-band crossover states (~280 Hz low, ~3200 Hz high)
-  private lpState = 0;
+  // Lightweight 2-pole cascaded LP (~220 Hz bass/kick) + 1-pole HP (~3200 Hz highs)
+  private lp1State = 0;
+  private lp2State = 0;
   private hpLpState = 0;
   private readonly lpAlpha: number;
   private readonly hpAlpha: number;
@@ -71,7 +72,7 @@ export class DjTapeRingBuffer {
     this.envMid = new Float32Array(this.capacityBins);
     this.envHigh = new Float32Array(this.capacityBins);
 
-    this.lpAlpha = 1 - Math.exp((-2 * Math.PI * 280) / this.sampleRate);
+    this.lpAlpha = 1 - Math.exp((-2 * Math.PI * 220) / this.sampleRate);
     this.hpAlpha = 1 - Math.exp((-2 * Math.PI * 3200) / this.sampleRate);
   }
 
@@ -120,7 +121,8 @@ export class DjTapeRingBuffer {
     this.binSumLowSq = 0;
     this.binSumMidSq = 0;
     this.binSumHighSq = 0;
-    this.lpState = 0;
+    this.lp1State = 0;
+    this.lp2State = 0;
     this.hpLpState = 0;
     this.stamps = [];
     this.lastStampFreqHz = -1;
@@ -149,7 +151,8 @@ export class DjTapeRingBuffer {
     const pcm = this.pcm;
     const lpA = this.lpAlpha;
     const hpA = this.hpAlpha;
-    let lp = this.lpState;
+    let lp1 = this.lp1State;
+    let lp2 = this.lp2State;
     let hpLp = this.hpLpState;
 
     let writeIdx = this.totalWritten % cap;
@@ -166,12 +169,13 @@ export class DjTapeRingBuffer {
       writeIdx++;
       if (writeIdx >= cap) writeIdx = 0;
 
-      // 3-band split for RGB waveform + onset flux
-      lp += lpA * (s - lp);
+      // 3-band split: 12 dB/oct bass LP isolates kicks cleanly even on compressed FM radio
+      lp1 += lpA * (s - lp1);
+      lp2 += lpA * (lp1 - lp2);
       hpLp += hpA * (s - hpLp);
-      const low = lp;
+      const low = lp2;
       const high = s - hpLp;
-      const mid = hpLp - lp;
+      const mid = hpLp - lp2;
 
       const abs = s < 0 ? -s : s;
       if (abs > maxAbs) maxAbs = abs;
@@ -197,7 +201,8 @@ export class DjTapeRingBuffer {
     }
 
     this.totalWritten += samples.length;
-    this.lpState = lp;
+    this.lp1State = lp1;
+    this.lp2State = lp2;
     this.hpLpState = hpLp;
     this.binAccumCount = accum;
     this.binMaxAbs = maxAbs;

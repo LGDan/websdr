@@ -1,21 +1,22 @@
 /**
  * Real-time Lookahead Beat, Onset & BPM Detection Engine for Radio DJ mode.
  *
- * Operates on the 50 Hz 3-band spectral envelope of the +20s lookahead buffer
- * (or any captured clip) using spectral-flux onset detection + autocorrelation
- * comb filtering across 65..180 BPM with octave-error resistance.
+ * Uses log-compressed 3-band spectral flux (resistant to broadcast FM loudness compression),
+ * zero-mean normalized autocorrelation comb-filtering across 68..178 BPM, and Ellis-style
+ * dynamic-programming beat tracking so lookahead markers land cleanly on true musical beats
+ * rather than clustering on hi-hats or mid-band FM jitter.
  */
 
 import { DJ_ENVELOPE_HZ, type DjTapeRingBuffer } from './djRingBuffer';
 
 export interface DjBeatAnalysis {
-  /** Detected tempo in beats per minute (65..180). */
+  /** Detected tempo in beats per minute (68..178). */
   bpm: number;
-  /** Confidence in [0, 1] — high (>0.35) on rhythmic music, low on speech/noise. */
+  /** Confidence in [0, 1] — high (>=0.28) on rhythmic music, low on speech/noise. */
   confidence: number;
   /** Absolute sample position of a detected beat anchor (for beat-grid projection). */
   anchorSampleAbs: number;
-  /** Absolute sample positions of strong detected onset transients in the analyzed window. */
+  /** Absolute sample positions of tracked beats (when locked) or high-salience onsets. */
   onsetsAbs: number[];
 }
 
@@ -29,8 +30,9 @@ export interface DjClipAnalysis {
 }
 
 /**
- * Computes positive spectral-flux onset strength from 3-band envelope arrays
- * (weighted toward bass kick + mid snare attacks).
+ * Computes log-compressed positive spectral-flux onset strength from 3-band envelopes.
+ * Log compression (`log1p(24 * E)`) prevents FM radio dynamic-range compression from
+ * washing out kick/snare transients against dense sustained backing tracks.
  */
 export function computeOnsetFlux(
   low: Float32Array,
@@ -38,35 +40,61 @@ export function computeOnsetFlux(
   high: Float32Array,
 ): Float32Array {
   const n = low.length;
-  const flux = new Float32Array(n);
-  if (n < 3) return flux;
+  const raw = new Float32Array(n);
+  if (n < 5) return raw;
+
+  const logScale = 24;
+  let prevL = Math.log1p(low[0] * logScale);
+  let prevM = Math.log1p(mid[0] * logScale);
+  let prevH = Math.log1p(high[0] * logScale);
 
   for (let i = 1; i < n; i++) {
-    const dLow = Math.max(0, low[i] - low[i - 1]);
-    const dMid = Math.max(0, mid[i] - mid[i - 1]);
-    const dHigh = Math.max(0, high[i] - high[i - 1]);
-    // Emphasize kick/bass + snare transients
-    flux[i] = dLow * 2.2 + dMid * 1.15 + dHigh * 0.45;
+    const curL = Math.log1p(low[i] * logScale);
+    const curM = Math.log1p(mid[i] * logScale);
+    const curH = Math.log1p(high[i] * logScale);
+
+    const dLow = Math.max(0, curL - prevL);
+    const dMid = Math.max(0, curM - prevM);
+    const dHigh = Math.max(0, curH - prevH);
+    prevL = curL;
+    prevM = curM;
+    prevH = curH;
+
+    // Emphasize low-end kick attacks + snare mid punch; keep hi-hat chatter low
+    raw[i] = dLow * 2.6 + dMid * 1.0 + dHigh * 0.25;
   }
 
-  // Subtract moving local average (~0.4s window) to isolate crisp percussive attacks
-  const halfWin = 10;
+  // 3-tap light smoothing [0.2, 0.6, 0.2] to suppress single-bin FM demod spikes
+  const smooth = new Float32Array(n);
+  for (let i = 1; i < n - 1; i++) {
+    smooth[i] = 0.2 * raw[i - 1] + 0.6 * raw[i] + 0.2 * raw[i + 1];
+  }
+
+  // Subtract moving local average (±0.48s = ±24 bins) + adaptive floor to isolate crisp beats
+  const halfWin = 24;
   const out = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const a = Math.max(0, i - halfWin);
     const b = Math.min(n - 1, i + halfWin);
     let sum = 0;
-    for (let j = a; j <= b; j++) sum += flux[j];
+    for (let j = a; j <= b; j++) sum += smooth[j];
     const mean = sum / (b - a + 1);
-    out[i] = Math.max(0, flux[i] - mean * 1.15);
+    out[i] = Math.max(0, smooth[i] - mean * 1.3);
   }
   return out;
 }
 
-/** Peak-picks strong onset bin indices from a flux curve. */
-export function pickOnsetBins(flux: Float32Array, minGapBins = 5): number[] {
+/**
+ * Peak-picks only high-salience rhythmic transients using mean + k*std adaptive thresholding
+ * and a musical minimum refractory gap (default 15 bins = 300 ms ≈ 200 BPM ceiling).
+ */
+export function pickOnsetBins(
+  flux: Float32Array,
+  minGapBins = 15,
+  stdFactor = 1.85,
+): number[] {
   const n = flux.length;
-  if (n < 5) return [];
+  if (n < 8) return [];
 
   let sum = 0;
   let maxVal = 0;
@@ -74,9 +102,15 @@ export function pickOnsetBins(flux: Float32Array, minGapBins = 5): number[] {
     sum += flux[i];
     if (flux[i] > maxVal) maxVal = flux[i];
   }
-  if (maxVal < 0.004) return [];
+  if (maxVal < 0.015) return [];
   const mean = sum / n;
-  const thresh = Math.max(mean * 2.2, maxVal * 0.22);
+  let varSum = 0;
+  for (let i = 0; i < n; i++) {
+    const d = flux[i] - mean;
+    varSum += d * d;
+  }
+  const std = Math.sqrt(varSum / n);
+  const thresh = Math.max(mean + std * stdFactor, maxVal * 0.34);
 
   const peaks: number[] = [];
   let lastPeak = -minGapBins;
@@ -87,6 +121,7 @@ export function pickOnsetBins(flux: Float32Array, minGapBins = 5): number[] {
         peaks.push(i);
         lastPeak = i;
       } else if (peaks.length > 0 && v > flux[peaks[peaks.length - 1]]) {
+        // Keep only the stronger transient within the refractory window
         peaks[peaks.length - 1] = i;
         lastPeak = i;
       }
@@ -96,8 +131,77 @@ export function pickOnsetBins(flux: Float32Array, minGapBins = 5): number[] {
 }
 
 /**
- * Estimates BPM (65..180) and beat phase bin from a 50 Hz onset flux curve
- * using lag-autocorrelation + multi-harmonic comb scoring.
+ * Ellis-style Dynamic Programming beat tracker: given a locked tempo period (in bins),
+ * selects one clean, musically spaced beat per period aligned to local onset peaks —
+ * eliminating rapid double/triple diamond clusters on dense FM music.
+ */
+export function trackBeatsDp(
+  flux: Float32Array,
+  periodBins: number,
+): number[] {
+  const n = flux.length;
+  const p = Math.max(12, periodBins);
+  if (n < p * 2) return pickOnsetBins(flux, Math.round(p * 0.72), 1.9);
+
+  // Normalize flux to ~[0, 1] for stable DP transition weighting
+  let maxF = 0;
+  for (let i = 0; i < n; i++) if (flux[i] > maxF) maxF = flux[i];
+  if (maxF < 1e-4) return [];
+
+  const normF = new Float32Array(n);
+  const invMax = 1 / maxF;
+  for (let i = 0; i < n; i++) normF[i] = flux[i] * invMax;
+
+  const score = new Float32Array(n);
+  const backlink = new Int32Array(n);
+  backlink.fill(-1);
+
+  const dMin = Math.max(8, Math.round(p * 0.78));
+  const dMax = Math.max(dMin + 2, Math.round(p * 1.24));
+  const tightness = 3.2; // Penalizes straying far from the locked BPM period
+
+  for (let t = 0; t < n; t++) {
+    let bestPrevScore = 0;
+    let bestPrevIdx = -1;
+    const lo = Math.max(0, t - dMax);
+    const hi = t - dMin;
+    for (let prev = lo; prev <= hi; prev++) {
+      const ratio = (t - prev) / p;
+      const logErr = Math.log(ratio);
+      const cand = score[prev] - tightness * logErr * logErr;
+      if (cand > bestPrevScore) {
+        bestPrevScore = cand;
+        bestPrevIdx = prev;
+      }
+    }
+    score[t] = normF[t] + bestPrevScore;
+    backlink[t] = bestPrevIdx;
+  }
+
+  // Pick strongest ending beat in the last ~1.5 beat periods
+  let bestEnd = n - 1;
+  let bestEndScore = -Infinity;
+  const tailStart = Math.max(0, n - Math.round(p * 1.5));
+  for (let t = tailStart; t < n; t++) {
+    if (score[t] > bestEndScore) {
+      bestEndScore = score[t];
+      bestEnd = t;
+    }
+  }
+
+  const beats: number[] = [];
+  let cur = bestEnd;
+  while (cur >= 0) {
+    beats.push(cur);
+    cur = backlink[cur];
+  }
+  beats.reverse();
+  return beats;
+}
+
+/**
+ * Estimates BPM (68..178) and beat phase bin from a 50 Hz onset flux curve
+ * using zero-mean normalized autocorrelation + multi-harmonic comb scoring.
  */
 export function estimateTempoFromFlux(
   flux: Float32Array,
@@ -109,16 +213,26 @@ export function estimateTempoFromFlux(
     return { bpm: prevBpm ?? 120, confidence: 0, phaseBin: 0 };
   }
 
-  // Energy check
-  let energy = 0;
-  for (let i = 0; i < n; i++) energy += flux[i] * flux[i];
-  if (energy < 1e-5) {
+  // Zero-mean standardization removes the compressed-FM DC floor that otherwise ruins ACF
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += flux[i];
+  mean /= n;
+
+  let varSum = 0;
+  const z = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const v = flux[i] - mean;
+    z[i] = v;
+    varSum += v * v;
+  }
+  if (varSum < 1e-5) {
     return { bpm: prevBpm ?? 120, confidence: 0, phaseBin: 0 };
   }
+  const invVar = n / varSum;
 
-  // Normalized autocorrelation across lags covering 65..180 BPM (plus 2x sub-harmonic lags)
+  // Normalized autocorrelation across lags covering 65..185 BPM (and 2x sub-harmonic lags)
   const minLag = Math.max(8, Math.floor((envRateHz * 60) / 185));
-  const maxLag = Math.min(Math.floor(n * 0.48), Math.ceil((envRateHz * 60) / 62));
+  const maxLag = Math.min(Math.floor(n * 0.52), Math.ceil((envRateHz * 60) / 60));
   if (maxLag <= minLag + 2) {
     return { bpm: prevBpm ?? 120, confidence: 0, phaseBin: 0 };
   }
@@ -128,17 +242,11 @@ export function estimateTempoFromFlux(
     let acc = 0;
     const limit = n - lag;
     for (let i = 0; i < limit; i++) {
-      acc += flux[i] * flux[i + lag];
+      acc += z[i] * z[i + lag];
     }
-    acf[lag] = acc / limit;
+    // Normalized Pearson-style correlation in [-1, 1]
+    acf[lag] = (acc / limit) * invVar;
   }
-
-  // Score candidate BPMs on 0.5 BPM grid using harmonic comb (1x + 0.55*2x + 0.25*0.5x)
-  // with gentle Gaussian tempo prior centered at 122 BPM to prevent half/double-time jumps.
-  let bestBpm = prevBpm ?? 120;
-  let bestScore = 0;
-  let scoreSum = 0;
-  let scoreCount = 0;
 
   const sampleAcf = (lagF: number): number => {
     const idx = Math.floor(lagF);
@@ -147,50 +255,56 @@ export function estimateTempoFromFlux(
     return acf[idx] * (1 - frac) + acf[idx + 1] * frac;
   };
 
-  for (let bpm = 68; bpm <= 176; bpm += 0.5) {
-    const lag = (envRateHz * 60) / bpm;
-    let sc = sampleAcf(lag);
-    if (lag * 2 <= maxLag) sc += 0.55 * sampleAcf(lag * 2);
-    if (lag * 0.5 >= minLag) sc += 0.2 * sampleAcf(lag * 0.5);
+  let bestBpm = prevBpm ?? 120;
+  let bestScore = -Infinity;
+  let bestRawCorr = 0;
 
-    // Subtle perceptual prior around 120 BPM (wide sigma = 40 BPM)
-    const dPrior = (bpm - 120) / 40;
-    const prior = 0.82 + 0.18 * Math.exp(-0.5 * dPrior * dPrior);
-    sc *= prior;
+  for (let bpm = 68; bpm <= 178; bpm += 0.5) {
+    const lag = (envRateHz * 60) / bpm;
+    const c1 = sampleAcf(lag);
+    const c2 = lag * 2 <= maxLag ? sampleAcf(lag * 2) : c1 * 0.6;
+    const cHalf = lag * 0.5 >= minLag ? sampleAcf(lag * 0.5) : 0;
+    const cOff = lag * 1.5 <= maxLag ? sampleAcf(lag * 1.5) : 0;
+
+    // Harmonic comb: rewards 1x & 2x periodicity, penalizes off-beat 1.5x correlation
+    let rawCorr = c1 + 0.6 * Math.max(0, c2) + 0.22 * Math.max(0, cHalf) - 0.16 * Math.max(0, cOff);
+    let sc = rawCorr;
+
+    // Perceptual tempo prior centered around 120 BPM (wide sigma = 38 BPM) to avoid octave flips
+    const dPrior = (bpm - 120) / 38;
+    const prior = 0.8 + 0.2 * Math.exp(-0.5 * dPrior * dPrior);
+    if (sc > 0) sc *= prior;
 
     // Gentle continuity bias toward previous locked BPM (±3 BPM) to prevent flicker
-    if (prevBpm && Math.abs(bpm - prevBpm) < 3.5) {
-      sc *= 1.08;
+    if (prevBpm && Math.abs(bpm - prevBpm) < 3.0 && sc > 0) {
+      sc *= 1.07;
     }
 
-    scoreSum += sc;
-    scoreCount++;
     if (sc > bestScore) {
       bestScore = sc;
+      bestRawCorr = Math.max(0, c1) * 0.65 + Math.max(0, c2) * 0.35;
       bestBpm = bpm;
     }
   }
 
-  const meanScore = scoreCount > 0 ? scoreSum / scoreCount : 0;
-  const peakRatio = meanScore > 1e-9 ? bestScore / meanScore : 0;
-  // Normalize confidence to [0, 1] (ratio ~1.8 is weak, ~4.5+ is rock-solid four-on-the-floor)
-  const confidence = Math.max(0, Math.min(1, (peakRatio - 1.55) / 3.2));
+  // Direct periodicity confidence in [0, 1]:
+  // ~0.10 = speech/noise, ~0.22 = compressed FM pop, ~0.45+ = punchy four-on-the-floor
+  const confidence = Math.max(0, Math.min(1, (bestRawCorr - 0.08) / 0.38));
 
-  // Round to neat 0.1 BPM
   const periodBins = (envRateHz * 60) / bestBpm;
   const bpmRounded = Math.round(bestBpm * 10) / 10;
 
-  // Find optimal phase offset in [0, periodBins) by summing flux along the beat comb
+  // Optimal beat phase in [0, periodBins)
   let bestPhase = 0;
   let bestPhaseScore = -1;
-  const phaseSteps = Math.max(12, Math.round(periodBins));
+  const phaseSteps = Math.max(16, Math.round(periodBins * 2));
   for (let p = 0; p < phaseSteps; p++) {
     const phase = (p / phaseSteps) * periodBins;
     let acc = 0;
     let cnt = 0;
     for (let pos = phase; pos < n - 1; pos += periodBins) {
       const idx = Math.round(pos);
-      acc += flux[idx] + 0.5 * (flux[Math.max(0, idx - 1)] + flux[Math.min(n - 1, idx + 1)]);
+      acc += flux[idx] + 0.45 * (flux[Math.max(0, idx - 1)] + flux[Math.min(n - 1, idx + 1)]);
       cnt++;
     }
     const avg = cnt > 0 ? acc / cnt : 0;
@@ -220,7 +334,6 @@ export function analyzeTapeLookahead(
   const playheadBin = Math.floor(playheadSampleAbs / ring.samplesPerBin);
   const lookaheadBins = Math.max(0, newestBin - playheadBin);
 
-  // Need at least ~5s of lookahead to run a solid tempo estimate; use up to 20s
   const winBins = Math.min(ring.envelopeRateHz * 20, Math.max(lookaheadBins, 0));
   if (winBins < ring.envelopeRateHz * 4) {
     return {
@@ -239,9 +352,20 @@ export function analyzeTapeLookahead(
     ring.envelopeRateHz,
     prevBpm,
   );
-  const onsetBins = pickOnsetBins(flux, 6);
-  const onsetsAbs = onsetBins.map((b) => (startBin + b) * ring.samplesPerBin);
-  const anchorSampleAbs = Math.round((startBin + phaseBin) * ring.samplesPerBin);
+
+  // When rhythmically locked, show clean DP-tracked beats (1 per beat, never clustered!);
+  // on non-rhythmic speech/AM, show only sparse high-salience transients.
+  const periodBins = (ring.envelopeRateHz * 60) / bpm;
+  const beatBins =
+    confidence >= 0.28
+      ? trackBeatsDp(flux, periodBins)
+      : pickOnsetBins(flux, 18, 2.2);
+
+  const onsetsAbs = beatBins.map((b) => (startBin + b) * ring.samplesPerBin);
+  const anchorSampleAbs =
+    beatBins.length > 0 && confidence >= 0.28
+      ? (startBin + beatBins[beatBins.length - 1]) * ring.samplesPerBin
+      : Math.round((startBin + phaseBin) * ring.samplesPerBin);
 
   return {
     bpm,
@@ -275,9 +399,10 @@ export function analyzeCapturedClip(
   const mid = new Float32Array(numBins);
   const high = new Float32Array(numBins);
 
-  const lpA = 1 - Math.exp((-2 * Math.PI * 280) / sampleRate);
+  const lpA = 1 - Math.exp((-2 * Math.PI * 220) / sampleRate);
   const hpA = 1 - Math.exp((-2 * Math.PI * 3200) / sampleRate);
-  let lp = 0;
+  let lp1 = 0;
+  let lp2 = 0;
   let hpLp = 0;
 
   for (let b = 0; b < numBins; b++) {
@@ -287,11 +412,12 @@ export function analyzeCapturedClip(
     const base = b * spb;
     for (let i = 0; i < spb; i++) {
       const s = samples[base + i];
-      lp += lpA * (s - lp);
+      lp1 += lpA * (s - lp1);
+      lp2 += lpA * (lp1 - lp2);
       hpLp += hpA * (s - hpLp);
-      const l = lp;
+      const l = lp2;
       const h = s - hpLp;
-      const m = hpLp - lp;
+      const m = hpLp - lp2;
       sLow += l * l;
       sMid += m * m;
       sHigh += h * h;
@@ -304,7 +430,7 @@ export function analyzeCapturedClip(
 
   const flux = computeOnsetFlux(low, mid, high);
   const { bpm, confidence, phaseBin } = estimateTempoFromFlux(flux, DJ_ENVELOPE_HZ, hintBpm);
-  const onsetBins = pickOnsetBins(flux, 5);
+  const onsetBins = pickOnsetBins(flux, 12, 1.75);
   const transientSamples = onsetBins.map((b) => b * spb);
   const firstBeatSample =
     transientSamples.length > 0 && transientSamples[0] < sampleRate * 1.2

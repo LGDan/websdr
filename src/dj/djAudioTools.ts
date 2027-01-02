@@ -70,6 +70,45 @@ export function reverseSamples(samples: Float32Array): Float32Array {
 }
 
 /**
+ * Circularly rotates a loop buffer by `rotationNorm` in [-0.5, +0.5] (wraps head & tail).
+ * - Positive rotation shifts audio LATER (wraps tail samples onto the beginning).
+ * - Negative rotation shifts audio EARLIER (wraps beginning samples onto the tail).
+ * Applies a tiny de-click micro-fade around the wrap seam so live rotation never pops.
+ */
+export function rotateSamplesCircular(
+  samples: Float32Array,
+  rotationNorm: number,
+): Float32Array {
+  const n = samples.length;
+  const out = new Float32Array(n);
+  if (n === 0) return out;
+  const norm = ((rotationNorm % 1) + 1) % 1;
+  const shift = Math.round(norm * n) % n;
+  if (shift === 0) {
+    out.set(samples);
+    return out;
+  }
+  // Last `shift` samples move to front; remaining `n - shift` samples shift right
+  const split = n - shift;
+  out.set(samples.subarray(split), 0);
+  out.set(samples.subarray(0, split), shift);
+
+  // Tiny 64-sample (~1.3 ms @ 48 kHz) seam smooth at index 0 & wrap boundary
+  const smooth = Math.min(64, Math.floor(n / 16));
+  if (smooth >= 4) {
+    const endA = out[n - 1];
+    const startB = out[0];
+    const diff = startB - endA;
+    for (let i = 0; i < smooth; i++) {
+      const t = (smooth - i) / smooth;
+      out[i] -= diff * 0.5 * t;
+      out[n - 1 - i] += diff * 0.5 * t;
+    }
+  }
+  return out;
+}
+
+/**
  * Applies a smooth equal-power seam crossfade at the end of a loop so wrap-around
  * from end -> start is completely click-free.
  * If `tailOverlap` is provided (audio immediately following the loop end), blends it

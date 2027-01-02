@@ -16,6 +16,9 @@ interface DjTimelineCanvasProps {
   tapeFrozen: boolean;
   viewSpanSec: 60 | 30 | 15;
   selection: TapeSelection | null;
+  liveRecording?: { deckIdx: number; startSampleAbs: number } | null;
+  hoverGrabBeats?: number | null;
+  targetDeckIdx?: number;
   onChangeSelection: (sel: TapeSelection | null) => void;
   onSendSelectionToDeck: (deckIdx: number) => void;
   onSendSelectionToPad: () => void;
@@ -32,6 +35,9 @@ export const DjTimelineCanvas: React.FC<DjTimelineCanvasProps> = ({
   tapeFrozen,
   viewSpanSec,
   selection,
+  liveRecording = null,
+  hoverGrabBeats = null,
+  targetDeckIdx = 0,
   onChangeSelection,
   onSendSelectionToDeck,
   onSendSelectionToPad,
@@ -48,6 +54,9 @@ export const DjTimelineCanvas: React.FC<DjTimelineCanvasProps> = ({
     activeDelaySeconds,
     viewSpanSec,
     selection,
+    liveRecording,
+    hoverGrabBeats,
+    targetDeckIdx,
   });
   propsRef.current = {
     engine,
@@ -55,6 +64,9 @@ export const DjTimelineCanvas: React.FC<DjTimelineCanvasProps> = ({
     activeDelaySeconds,
     viewSpanSec,
     selection,
+    liveRecording,
+    hoverGrabBeats,
+    targetDeckIdx,
   };
 
   // Helper: map visible time window relative to playhead (0s):
@@ -93,7 +105,15 @@ export const DjTimelineCanvas: React.FC<DjTimelineCanvasProps> = ({
     const binTmp = { peak: 0, low: 0, mid: 0, high: 0 };
 
     const draw = () => {
-      const { engine: eng, masterBpm: bpm, viewSpanSec: span, selection: sel } = propsRef.current;
+      const {
+        engine: eng,
+        masterBpm: bpm,
+        viewSpanSec: span,
+        selection: sel,
+        liveRecording: liveRec,
+        hoverGrabBeats: grabBeats,
+        targetDeckIdx: deckIdx,
+      } = propsRef.current;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
       const w = Math.max(1, Math.round(rect.width * dpr));
@@ -145,10 +165,10 @@ export const DjTimelineCanvas: React.FC<DjTimelineCanvasProps> = ({
         ctx.fillStyle = lookGrad;
         ctx.fillRect(playheadX, 0, w - playheadX, waveBot);
 
-        // Beat grid lines projected from lookahead beat anchor across entire tape
+        // Beat grid lines projected from PERSISTENT non-jumping Bar-1.1 anchor!
         const analysis = eng.lastAnalysis;
-        const spb = (60 / Math.max(60, bpm)) * sr;
-        const anchor = analysis.anchorSampleAbs || playhead;
+        const spb = (60 / Math.max(45, bpm)) * sr;
+        const anchor = eng.tapeGridAnchorSampleAbs;
         const firstBeatIdx = Math.ceil((leftSample - anchor) / spb);
         const lastBeatIdx = Math.floor((rightSample - anchor) / spb);
         for (let b = firstBeatIdx; b <= lastBeatIdx; b++) {
@@ -157,12 +177,12 @@ export const DjTimelineCanvas: React.FC<DjTimelineCanvasProps> = ({
           const isFuture = bx >= playheadX;
           ctx.strokeStyle = isBar
             ? isFuture
-              ? 'rgba(34, 211, 238, 0.34)'
-              : 'rgba(100, 116, 139, 0.30)'
+              ? 'rgba(52, 211, 153, 0.48)'
+              : 'rgba(148, 163, 184, 0.34)'
             : isFuture
-              ? 'rgba(34, 211, 238, 0.12)'
+              ? 'rgba(34, 211, 238, 0.14)'
               : 'rgba(51, 65, 85, 0.18)';
-          ctx.lineWidth = isBar ? Math.max(1, 1.2 * dpr) : Math.max(1, 0.7 * dpr);
+          ctx.lineWidth = isBar ? Math.max(1, 1.4 * dpr) : Math.max(1, 0.7 * dpr);
           ctx.beginPath();
           ctx.moveTo(bx, waveTop);
           ctx.lineTo(bx, waveBot);
@@ -286,6 +306,56 @@ export const DjTimelineCanvas: React.FC<DjTimelineCanvasProps> = ({
           }
         }
 
+        // Hover Preview Overlay for Instant Beat Grab buttons (shows exact region that will be grabbed!)
+        if (grabBeats && grabBeats > 0) {
+          const { startSampleAbs, endSampleAbs } = eng.getInstantGrabWindow(grabBeats);
+          const gx0 = Math.max(0, sampleToX(startSampleAbs));
+          const gx1 = Math.min(w, sampleToX(endSampleAbs));
+          if (gx1 > gx0 + 2) {
+            ctx.fillStyle = 'rgba(52, 211, 153, 0.22)';
+            ctx.fillRect(gx0, waveTop, gx1 - gx0, waveH);
+            ctx.strokeStyle = '#34d399';
+            ctx.lineWidth = Math.max(1.5, 2 * dpr);
+            ctx.setLineDash([5 * dpr, 3 * dpr]);
+            ctx.strokeRect(gx0, waveTop, gx1 - gx0, waveH);
+            ctx.setLineDash([]);
+
+            const grabLabel =
+              grabBeats >= 4
+                ? `⚡ GRAB ${grabBeats / 4} BAR${grabBeats === 4 ? '' : 'S'} → D${deckIdx + 1}`
+                : `⚡ GRAB ${grabBeats} BEAT → D${deckIdx + 1}`;
+            ctx.font = `800 ${Math.round(9.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+            const tw = ctx.measureText(grabLabel).width + 12 * dpr;
+            const lx = Math.max(4 * dpr, Math.min(w - tw - 4 * dpr, (gx0 + gx1) * 0.5 - tw * 0.5));
+            const ly = waveBot - 22 * dpr;
+            ctx.fillStyle = 'rgba(6, 46, 36, 0.94)';
+            ctx.fillRect(lx, ly, tw, 17 * dpr);
+            ctx.strokeStyle = '#34d399';
+            ctx.lineWidth = Math.max(1, dpr);
+            ctx.strokeRect(lx, ly, tw, 17 * dpr);
+            ctx.fillStyle = '#6ee7b7';
+            ctx.textAlign = 'left';
+            ctx.fillText(grabLabel, lx + 6 * dpr, ly + 12 * dpr);
+          }
+        }
+
+        // Active Hold-to-Record Deck Overlay (grows live behind playhead)
+        if (liveRec) {
+          const rx0 = Math.max(0, sampleToX(liveRec.startSampleAbs));
+          const rx1 = Math.min(w, playheadX);
+          if (rx1 > rx0 + 1) {
+            ctx.fillStyle = 'rgba(244, 63, 94, 0.24)';
+            ctx.fillRect(rx0, waveTop, rx1 - rx0, waveH);
+            ctx.strokeStyle = '#fb7185';
+            ctx.lineWidth = Math.max(1.5, 2 * dpr);
+            ctx.strokeRect(rx0, waveTop, rx1 - rx0, waveH);
+            ctx.fillStyle = '#fda4af';
+            ctx.font = `700 ${Math.round(9 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+            ctx.textAlign = 'left';
+            ctx.fillText(`● REC D${liveRec.deckIdx + 1}`, rx0 + 5 * dpr, waveBot - 8 * dpr);
+          }
+        }
+
         // Live RF Ingest Edge Marker (at totalSamplesWritten)
         const liveX = sampleToX(newestWritten);
         if (liveX >= 0 && liveX <= w + 2) {
@@ -325,8 +395,8 @@ export const DjTimelineCanvas: React.FC<DjTimelineCanvasProps> = ({
 
         ctx.fillStyle = '#67e8f9';
         ctx.fillText(
-          analysis.confidence >= 0.34
-            ? `COMING UP (+${Math.round(futureSec)}s LOOKAHEAD · ${analysis.bpm.toFixed(1)} BPM LOCKED)`
+          analysis.confidence >= 0.28
+            ? `COMING UP (+${Math.round(futureSec)}s LOOKAHEAD · ${analysis.bpm.toFixed(1)} BPM LOCKED · ${Math.round(analysis.confidence * 100)}%)`
             : `COMING UP (+${Math.round(futureSec)}s LOOKAHEAD)`,
           playheadX + 10 * dpr,
           14 * dpr,
@@ -365,9 +435,9 @@ export const DjTimelineCanvas: React.FC<DjTimelineCanvasProps> = ({
     e.currentTarget.setPointerCapture(e.pointerId);
     let sample = clientXToSampleAbs(e.clientX);
     // Optional beat snap unless Shift is held
-    if (!e.shiftKey && engine.lastAnalysis.confidence >= 0.3) {
+    if (!e.shiftKey) {
       const spb = (60 / masterBpm) * engine.sampleRate;
-      const anchor = engine.lastAnalysis.anchorSampleAbs;
+      const anchor = engine.tapeGridAnchorSampleAbs;
       sample = Math.round(anchor + Math.round((sample - anchor) / spb) * spb);
     }
     dragRef.current = { anchorSampleAbs: sample, active: true };
@@ -380,9 +450,9 @@ export const DjTimelineCanvas: React.FC<DjTimelineCanvasProps> = ({
     if (!dragRef.current?.active) return;
 
     let endS = sample;
-    if (!e.shiftKey && engine.lastAnalysis.confidence >= 0.3) {
+    if (!e.shiftKey) {
       const spb = (60 / masterBpm) * engine.sampleRate;
-      const anchor = engine.lastAnalysis.anchorSampleAbs;
+      const anchor = engine.tapeGridAnchorSampleAbs;
       endS = Math.round(anchor + Math.round((sample - anchor) / spb) * spb);
     }
     onChangeSelection({

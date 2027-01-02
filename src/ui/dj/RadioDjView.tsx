@@ -1,11 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type {
+  DjAudioOutputDevice,
+  DjAudioRoute,
   DjClipData,
+  DjCueMode,
   DjEngineSnapshot,
   DjFxType,
   DjLaunchQuantise,
+  DjPadDownMode,
+  DjPadUpMode,
   RadioDjEngine,
 } from '../../dj/djMixerEngine';
+import { DjBeatAlignScope } from './DjBeatAlignScope';
+import { DjPadConfigModal } from './DjPadConfigModal';
 import { DjSampleEditorModal } from './DjSampleEditorModal';
 import { DjTimelineCanvas, type TapeSelection } from './DjTimelineCanvas';
 
@@ -33,6 +40,41 @@ const FX_BUTTONS: Array<{ id: DjFxType; label: string; hint: string }> = [
   { id: 'wash', label: 'HPF Wash', hint: 'Hold for resonant high-pass build-up wash' },
 ];
 
+const ROUTE_OPTIONS: Array<{ id: DjAudioRoute; label: string; title: string }> = [
+  { id: 'none', label: 'None', title: 'Mute source (neither Monitor nor Live)' },
+  { id: 'monitor', label: 'Mon', title: 'Monitor / Headphones Cue output only (silent on Live)' },
+  { id: 'both', label: 'Both', title: 'Send to both Monitor Headphones and Live Main speakers' },
+  { id: 'live', label: 'Live', title: 'Live Main speakers only (silent in Monitor)' },
+];
+
+const PAD_DOWN_OPTIONS: Array<{ id: DjPadDownMode; label: string; title: string }> = [
+  { id: 'retrigger', label: 'Retrig', title: 'Press restarts cleanly from beginning' },
+  { id: 'oneshot', label: '1-Shot', title: 'Press layers overlapping one-shot hits' },
+  { id: 'toggle', label: 'Toggle', title: 'Press toggles playback start/stop' },
+  { id: 'loop', label: 'Loop', title: 'Press starts looping from beginning' },
+  { id: 'loop_toggle', label: 'Loop Tgl', title: 'Press toggles continuous loop on/off' },
+];
+
+const PAD_UP_OPTIONS: Array<{ id: DjPadUpMode; label: string; title: string }> = [
+  { id: 'continue', label: 'Continue', title: 'Release does nothing (plays/loops on)' },
+  { id: 'stop', label: 'Gate Stop', title: 'Release immediately stops with smooth fade' },
+  { id: 'finish', label: 'Finish Loop', title: 'Release exits loop and plays cleanly to sample end' },
+];
+
+function formatPadBeats(clip: DjClipData, masterBpm: number): string {
+  if (clip.targetBeats && clip.targetBeats > 0) {
+    const bt = Number.isInteger(clip.targetBeats)
+      ? String(clip.targetBeats)
+      : clip.targetBeats.toFixed(1);
+    return clip.targetBeats >= 4 && clip.targetBeats % 4 === 0
+      ? `${clip.targetBeats / 4}b · ${bt}bt`
+      : `${bt} bt`;
+  }
+  const durSec = clip.renderedSamples.length / clip.sampleRate / clip.playbackRate;
+  const estBeats = (durSec * Math.max(45, masterBpm)) / 60;
+  return `~${estBeats < 10 ? estBeats.toFixed(1) : Math.round(estBeats)} bt`;
+}
+
 function formatFilterLabel(norm: number): string {
   if (Math.abs(norm) < 0.04) return 'FLAT';
   if (norm < 0) {
@@ -43,6 +85,17 @@ function formatFilterLabel(norm: number): string {
   const t = Math.min(1, (norm - 0.04) / 0.96);
   const hz = 40 * Math.pow(6500 / 40, t);
   return hz >= 1000 ? `HPF ${(hz / 1000).toFixed(1)}k` : `HPF ${Math.round(hz)}`;
+}
+
+function formatRotationLabel(clip: DjClipData): string {
+  if (Math.abs(clip.rotationNorm) < 0.004) return '0';
+  const sign = clip.rotationNorm > 0 ? '+' : '';
+  if (clip.targetBeats && clip.targetBeats > 0) {
+    const beats = clip.rotationNorm * clip.targetBeats;
+    return `${sign}${beats.toFixed(2)}bt`;
+  }
+  const ms = Math.round(clip.rotationNorm * (clip.renderedSamples.length / clip.sampleRate) * 1000);
+  return `${sign}${ms}ms`;
 }
 
 function formatDb(vol: number): string {
@@ -61,6 +114,7 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
 }) => {
   const [snap, setSnap] = useState<DjEngineSnapshot>(() => engine.getSnapshot());
   const [viewSpanSec, setViewSpanSec] = useState<60 | 30 | 15>(60);
+  const [showBeatAlign, setShowBeatAlign] = useState<boolean>(true);
   const [targetDeckIdx, setTargetDeckIdx] = useState<number>(0);
   const [autoLoopGrab, setAutoLoopGrab] = useState<boolean>(true);
   const [selection, setSelection] = useState<TapeSelection | null>(null);
@@ -68,6 +122,63 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
     null,
   );
   const [draggedPadIdx, setDraggedPadIdx] = useState<number | null>(null);
+  const [padReorderTargetIdx, setPadReorderTargetIdx] = useState<number | null>(null);
+  const [padPerformLock, setPadPerformLock] = useState(false);
+  const [padMaximized, setPadMaximized] = useState(false);
+  const [padConfigOpen, setPadConfigOpen] = useState(false);
+  const [bankFileDragOver, setBankFileDragOver] = useState(false);
+  const [dropPadIdx, setDropPadIdx] = useState<number | null>(null);
+  const [padImportNotice, setPadImportNotice] = useState<{
+    text: string;
+    kind: 'ok' | 'warn';
+  } | null>(null);
+  const padFileInputRef = useRef<HTMLInputElement | null>(null);
+  const padNoticeTimerRef = useRef<number | null>(null);
+  const [holdRec, setHoldRec] = useState<{ deckIdx: number; startSampleAbs: number } | null>(null);
+  const [hoverGrabBeats, setHoverGrabBeats] = useState<number | null>(null);
+  const [cueMenuOpen, setCueMenuOpen] = useState(false);
+  const [outputDevices, setOutputDevices] = useState<DjAudioOutputDevice[]>([]);
+  const [loadingDevices, setLoadingDevices] = useState(false);
+  const bpmWheelRef = useRef<HTMLDivElement | null>(null);
+  const masterBpmRef = useRef(snap.masterBpm);
+  masterBpmRef.current = snap.masterBpm;
+
+  useEffect(() => {
+    const el = bpmWheelRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) < 0.01) return;
+      e.preventDefault();
+      const step = e.shiftKey ? 1 : 0.1;
+      const dir = e.deltaY < 0 ? 1 : -1;
+      engine.setAutoBpm(false);
+      engine.setMasterBpm(masterBpmRef.current + dir * step);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [engine]);
+
+  const refreshOutputDevices = async (requestPermission = false) => {
+    setLoadingDevices(true);
+    try {
+      const list = await engine.listAudioOutputDevices(requestPermission);
+      setOutputDevices(list);
+      // Auto-select first non-default output if user hasn't picked one yet
+      if (list.length > 1 && !snap.cueDeviceId) {
+        const second = list.find((d) => d.deviceId !== 'default') ?? list[0];
+        if (second) await engine.setCueOutputDevice(second.deviceId);
+      }
+    } finally {
+      setLoadingDevices(false);
+    }
+  };
+
+  useEffect(() => {
+    if (cueMenuOpen) {
+      void refreshOutputDevices(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cueMenuOpen]);
 
   // Subscribe to engine state changes + 15 fps smooth VU & playhead refresh
   useEffect(() => {
@@ -89,7 +200,17 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
       ) {
         return;
       }
-      if (editingClipRef) return;
+      if (e.key === 'Escape') {
+        if (padConfigOpen) {
+          setPadConfigOpen(false);
+          return;
+        }
+        if (padMaximized && !editingClipRef) {
+          setPadMaximized(false);
+          return;
+        }
+      }
+      if (editingClipRef || padConfigOpen) return;
       if (e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4') {
         const idx = Number(e.key) - 1;
         setTargetDeckIdx(idx);
@@ -104,7 +225,7 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [engine, autoLoopGrab, editingClipRef]);
+  }, [engine, autoLoopGrab, editingClipRef, padConfigOpen, padMaximized]);
 
   const handleInstantGrab = (beats: number) => {
     void engine.ensureStarted().then(() => {
@@ -166,6 +287,97 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
     });
   };
 
+  useEffect(() => {
+    return () => {
+      if (padNoticeTimerRef.current !== null) {
+        window.clearTimeout(padNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showPadNotice = (text: string, kind: 'ok' | 'warn' = 'ok') => {
+    setPadImportNotice({ text, kind });
+    if (padNoticeTimerRef.current !== null) {
+      window.clearTimeout(padNoticeTimerRef.current);
+    }
+    padNoticeTimerRef.current = window.setTimeout(() => {
+      setPadImportNotice(null);
+      padNoticeTimerRef.current = null;
+    }, 3400);
+  };
+
+  const hasDraggedFiles = (dt: DataTransfer | null): boolean => {
+    if (!dt || draggedPadIdx !== null) return false;
+    return Array.from(dt.types || []).includes('Files');
+  };
+
+  const handleImportPadFiles = async (fileList: FileList | File[], targetPadIdx?: number) => {
+    const all = Array.from(fileList);
+    if (all.length === 0) return;
+    const audioFiles = all.filter(
+      (f) =>
+        f.type.startsWith('audio/') ||
+        /\.(wav|wave|mp3|ogg|flac|m4a|aac|aif|aiff|webm)$/i.test(f.name),
+    );
+    if (audioFiles.length === 0) {
+      showPadNotice('Drop WAV or audio files only', 'warn');
+      return;
+    }
+    const res = await engine.importAudioFilesToPads(audioFiles, targetPadIdx);
+    if (res.loaded.length > 0 && res.failed.length === 0 && res.skippedFull === 0) {
+      const msg =
+        res.loaded.length === 1
+          ? `Loaded ${res.loaded[0].clipName} → ${res.loaded[0].padLabel}`
+          : `Loaded ${res.loaded.length} samples (${res.loaded[0].padLabel}–${res.loaded[res.loaded.length - 1].padLabel})`;
+      showPadNotice(msg, 'ok');
+    } else {
+      const parts: string[] = [];
+      if (res.loaded.length > 0) parts.push(`${res.loaded.length} loaded`);
+      if (res.skippedFull > 0) parts.push(`${res.skippedFull} skipped (bank full)`);
+      if (res.failed.length > 0) parts.push(`${res.failed.length} failed to decode`);
+      showPadNotice(parts.join(' · ') || 'No samples loaded', res.loaded.length > 0 ? 'warn' : 'warn');
+    }
+  };
+
+  const handleStartDeckHoldRec = (deckIdx: number, e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setTargetDeckIdx(deckIdx);
+    void engine.ensureStarted();
+    setHoldRec({ deckIdx, startSampleAbs: engine.playheadSampleAbs });
+  };
+
+  const handleFinishDeckHoldRec = (deckIdx: number, e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (!holdRec || holdRec.deckIdx !== deckIdx) return;
+    const startAbs = holdRec.startSampleAbs;
+    const endAbs = engine.playheadSampleAbs;
+    setHoldRec(null);
+
+    const durSec = (endAbs - startAbs) / engine.sampleRate;
+    if (durSec < 0.12) return; // Ignore accidental brief clicks
+
+    const estBeats = (durSec * snap.masterBpm) / 60;
+    const snapOpts = [1, 2, 4, 8, 16, 32];
+    const closest = snapOpts.reduce((best, cur) =>
+      Math.abs(cur - estBeats) < Math.abs(best - estBeats) ? cur : best,
+    );
+    const targetBeats =
+      Math.abs(closest - estBeats) / Math.max(0.5, estBeats) < 0.18 ? closest : null;
+
+    const clip = engine.captureSliceFromTape({
+      startSampleAbs: startAbs,
+      endSampleAbs: endAbs,
+      targetBeats,
+    });
+    if (clip) {
+      engine.loadClipToDeck(deckIdx, clip, autoLoopGrab);
+    }
+  };
+
   const handleToggleRecMix = () => {
     void engine.ensureStarted().then(() => {
       const wav = engine.toggleMixRecording();
@@ -195,31 +407,57 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
         <div className="dj-topbar-left">
           <span className="dj-badge">RADIO DJ</span>
           <div className="dj-clock-box">
-            <div className="dj-bpm-group">
+            <div
+              ref={bpmWheelRef}
+              className="dj-bpm-group"
+              title="Master Clock BPM — scroll mouse wheel up/down for ±0.1 BPM (Shift+Wheel for ±1.0)"
+            >
               <button
                 type="button"
-                className="btn-tiny"
+                className="btn-tiny mono"
                 onClick={() => {
                   engine.setAutoBpm(false);
-                  engine.setMasterBpm(snap.masterBpm - 0.5);
+                  engine.setMasterBpm(snap.masterBpm - 1);
                 }}
-                title="Decrease Master BPM by 0.5"
+                title="Decrease Master BPM by 1.0"
               >
-                −
+                −1
+              </button>
+              <button
+                type="button"
+                className="btn-tiny mono"
+                onClick={() => {
+                  engine.setAutoBpm(false);
+                  engine.setMasterBpm(snap.masterBpm - 0.1);
+                }}
+                title="Fine decrease Master BPM by 0.1"
+              >
+                −.1
               </button>
               <span className="dj-bpm-readout mono" title="Master Clock BPM">
                 {snap.masterBpm.toFixed(1)} <small>BPM</small>
               </span>
               <button
                 type="button"
-                className="btn-tiny"
+                className="btn-tiny mono"
                 onClick={() => {
                   engine.setAutoBpm(false);
-                  engine.setMasterBpm(snap.masterBpm + 0.5);
+                  engine.setMasterBpm(snap.masterBpm + 0.1);
                 }}
-                title="Increase Master BPM by 0.5"
+                title="Fine increase Master BPM by 0.1"
               >
-                +
+                +.1
+              </button>
+              <button
+                type="button"
+                className="btn-tiny mono"
+                onClick={() => {
+                  engine.setAutoBpm(false);
+                  engine.setMasterBpm(snap.masterBpm + 1);
+                }}
+                title="Increase Master BPM by 1.0"
+              >
+                +1
               </button>
             </div>
 
@@ -253,6 +491,28 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
               title="Tap repeatedly to set Master BPM (T)"
             >
               TAP
+            </button>
+            <button
+              type="button"
+              className="btn-tiny mono"
+              onClick={() => {
+                engine.setAutoBpm(false);
+                engine.setMasterBpm(snap.masterBpm / 2);
+              }}
+              title="Halve Master BPM (÷2)"
+            >
+              ÷2
+            </button>
+            <button
+              type="button"
+              className="btn-tiny mono"
+              onClick={() => {
+                engine.setAutoBpm(false);
+                engine.setMasterBpm(snap.masterBpm * 2);
+              }}
+              title="Double Master BPM (×2)"
+            >
+              ×2
             </button>
           </div>
 
@@ -297,6 +557,168 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
             Tape {snap.bufferedSeconds.toFixed(0)}s/60s · −{snap.activeDelaySeconds.toFixed(0)}s
           </span>
 
+          {/* Headphone Cue Monitoring Output Selector Popover */}
+          <div className="dj-cue-anchor">
+            <button
+              type="button"
+              className={`btn-tiny ${snap.cueMode !== 'off' ? 'btn-play' : ''}`}
+              onClick={() => setCueMenuOpen((v) => !v)}
+              title="Configure Headphone Cue monitoring (2nd Audio Output via setSinkId or Split L/R cable)"
+            >
+              🎧{' '}
+              {snap.cueMode === 'device'
+                ? 'Cue Out'
+                : snap.cueMode === 'split'
+                  ? 'Split L/R'
+                  : 'Cue'}
+            </button>
+
+            {cueMenuOpen && (
+              <div className="dj-cue-popover" role="dialog" aria-label="Headphone Cue Monitoring">
+                <div className="field-label-row">
+                  <strong>🎧 Headphone Cue Monitor</strong>
+                  <button
+                    type="button"
+                    className="btn-tiny"
+                    onClick={() => setCueMenuOpen(false)}
+                    aria-label="Close Cue settings"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="dj-cue-mode-seg">
+                  {(
+                    [
+                      { id: 'off', label: 'Off' },
+                      { id: 'device', label: '2nd Output' },
+                      { id: 'split', label: 'Split L/R' },
+                    ] as Array<{ id: DjCueMode; label: string }>
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`btn-tiny ${snap.cueMode === m.id ? 'btn-play' : ''}`}
+                      disabled={m.id === 'device' && !snap.supportsSetSinkId}
+                      onClick={() => void engine.setCueMode(m.id)}
+                      title={
+                        m.id === 'device'
+                          ? 'Route Cue Bus to a separate OS audio device (USB DAC, Headphones, etc.) via setSinkId'
+                          : m.id === 'split'
+                            ? 'Mono Master on Left channel, Mono Cue Headphones on Right channel (for DJ splitter cables)'
+                            : 'Disable Cue monitoring'
+                      }
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {snap.cueMode === 'device' && (
+                  <div className="dj-cue-devices">
+                    <label className="dj-cue-field">
+                      <span>Headphones (Cue Output)</span>
+                      <select
+                        value={snap.cueDeviceId}
+                        onChange={(e) => void engine.setCueOutputDevice(e.target.value)}
+                      >
+                        <option value="">System Default Output</option>
+                        {outputDevices.map((dev) => (
+                          <option key={dev.deviceId} value={dev.deviceId}>
+                            {dev.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {snap.supportsMasterSinkId && (
+                      <label className="dj-cue-field">
+                        <span>Main Speakers (Master)</span>
+                        <select
+                          value={snap.masterDeviceId}
+                          onChange={(e) => void engine.setMasterOutputDevice(e.target.value)}
+                        >
+                          <option value="">System Default Output</option>
+                          {outputDevices.map((dev) => (
+                            <option key={dev.deviceId} value={dev.deviceId}>
+                              {dev.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    <button
+                      type="button"
+                      className="btn-tiny"
+                      disabled={loadingDevices}
+                      onClick={() => void refreshOutputDevices(true)}
+                      title="Browser requires a one-time audio permission to reveal all output device names"
+                    >
+                      {loadingDevices ? 'Scanning…' : '🔓 Unlock / Refresh Output Devices'}
+                    </button>
+                  </div>
+                )}
+
+                {snap.cueMode === 'split' && (
+                  <p className="device-meta" style={{ margin: 0 }}>
+                    <strong>Left = Mono Master (Speakers)</strong> ·{' '}
+                    <strong>Right = Mono Cue (Headphones)</strong>. Ideal with a 3.5 mm DJ splitter
+                    cable.
+                  </p>
+                )}
+
+                {snap.cueMode !== 'off' && (
+                  <>
+                    <label className="dj-slider-field">
+                      <div className="field-label-row mono">
+                        <span>Cue Level</span>
+                        <span>{Math.round(snap.cueVolume * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1.2}
+                        step={0.02}
+                        value={snap.cueVolume}
+                        onChange={(e) => engine.setCueVolume(Number(e.target.value))}
+                      />
+                    </label>
+
+                    <label className="dj-slider-field">
+                      <div className="field-label-row mono">
+                        <span>Cue ↔ Master Blend</span>
+                        <span>
+                          {snap.cueMix < 0.05
+                            ? 'CUE ONLY'
+                            : snap.cueMix > 0.95
+                              ? 'MASTER'
+                              : `${Math.round((1 - snap.cueMix) * 100)}/${Math.round(snap.cueMix * 100)}`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={snap.cueMix}
+                        onChange={(e) => engine.setCueMix(Number(e.target.value))}
+                        onDoubleClick={() => engine.setCueMix(0)}
+                      />
+                    </label>
+
+                    <p className="device-meta" style={{ margin: 0 }}>
+                      Use the <strong>None · Mon · Both · Live</strong> switch on Radio and Decks to
+                      route each source cleanly. Sample Editor Audition routes privately to Monitor.
+                    </p>
+                  </>
+                )}
+
+                {snap.cueError && <div className="error-strip">{snap.cueError}</div>}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             className={`btn-tiny ${snap.recordingMix ? 'btn-rec-active' : 'btn-danger'}`}
@@ -339,6 +761,14 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
           </div>
 
           <div className="dj-tape-ctrl-row">
+            <button
+              type="button"
+              className={`btn-tiny ${showBeatAlign ? 'btn-play' : ''}`}
+              onClick={() => setShowBeatAlign((v) => !v)}
+              title="Toggle zoomed-in 4-second raw-PCM Beat Align Scope for dialing in exact BPM & Beat 1 phase"
+            >
+              🎯 Beat Zoom
+            </button>
             {snap.activeDelaySeconds < 19.5 && (
               <button
                 type="button"
@@ -389,12 +819,25 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
           tapeFrozen={snap.tapeFrozen}
           viewSpanSec={viewSpanSec}
           selection={selection}
+          liveRecording={holdRec}
+          hoverGrabBeats={hoverGrabBeats}
+          targetDeckIdx={targetDeckIdx}
           onChangeSelection={setSelection}
           onSendSelectionToDeck={handleSendSelectionToDeck}
           onSendSelectionToPad={handleSendSelectionToPad}
           onEditSelection={handleEditSelection}
           onStartMonitoringEarly={() => engine.startMonitoringEarly()}
         />
+
+        {/* Zoomed-In Raw-PCM Beat-Align Scope for surgical BPM & Phase lock */}
+        {showBeatAlign && (
+          <DjBeatAlignScope
+            engine={engine}
+            masterBpm={snap.masterBpm}
+            autoBpm={snap.autoBpm}
+            hoverGrabBeats={hoverGrabBeats}
+          />
+        )}
 
         {/* Instant Beat-Quantised Grab Strip */}
         <div className="dj-grab-strip">
@@ -404,10 +847,14 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
               <button
                 key={item.label}
                 type="button"
-                className="btn-tiny mono"
+                className={`btn-tiny mono ${hoverGrabBeats === item.beats ? 'btn-play' : ''}`}
                 disabled={snap.bufferedSeconds < 1}
+                onMouseEnter={() => setHoverGrabBeats(item.beats)}
+                onMouseLeave={() => setHoverGrabBeats((cur) => (cur === item.beats ? null : cur))}
+                onFocus={() => setHoverGrabBeats(item.beats)}
+                onBlur={() => setHoverGrabBeats((cur) => (cur === item.beats ? null : cur))}
                 onClick={() => handleInstantGrab(item.beats)}
-                title={`Grab ${item.label} behind the playhead onto Deck ${targetDeckIdx + 1}`}
+                title={`Grab ${item.label} behind the playhead (snapped to beat grid) onto Deck ${targetDeckIdx + 1}`}
               >
                 {item.label}
               </button>
@@ -477,7 +924,15 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
                   />
                 </div>
                 <span className="mono device-meta">
-                  {snap.tapeFrozen ? 'TAPE FROZEN' : snap.tapeMonitor ? 'ON AIR' : 'MUTED'}
+                  {snap.tapeFrozen
+                    ? 'TAPE FROZEN'
+                    : !snap.tapeMonitor || snap.radioRoute === 'none'
+                      ? 'SILENT'
+                      : snap.radioRoute === 'monitor'
+                        ? 'MONITOR ONLY'
+                        : snap.radioRoute === 'both'
+                          ? 'MON + LIVE'
+                          : 'LIVE ON AIR'}
                 </span>
               </div>
 
@@ -498,14 +953,25 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
                 />
               </div>
 
-              <div className="dj-ch-btn-row">
-                <button
-                  type="button"
-                  className={`btn-tiny ${snap.radioMuted ? 'btn-danger' : 'btn-play'}`}
-                  onClick={() => engine.setRadioMuted(!snap.radioMuted)}
-                >
-                  {snap.radioMuted ? 'Muted' : 'On Air'}
-                </button>
+              <div className="dj-route-seg mono" role="radiogroup" aria-label="Radio audio routing">
+                {ROUTE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={snap.radioRoute === opt.id}
+                    className={`dj-route-btn is-${opt.id} ${snap.radioRoute === opt.id ? 'active' : ''}`}
+                    onClick={() => {
+                      engine.setRadioRoute(opt.id);
+                      if ((opt.id === 'monitor' || opt.id === 'both') && snap.cueMode === 'off') {
+                        setCueMenuOpen(true);
+                      }
+                    }}
+                    title={opt.title}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
 
               <div className="dj-fader-wrap">
@@ -533,10 +999,14 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
             {snap.decks.map((deck) => {
               const clip = deck.clip;
               const vu = snap.vuLevels.decks[deck.index] ?? 0;
+              const isRecordingThis = holdRec?.deckIdx === deck.index;
+              const recSec = isRecordingThis
+                ? Math.max(0, (engine.playheadSampleAbs - holdRec.startSampleAbs) / engine.sampleRate)
+                : 0;
               return (
                 <div
                   key={deck.index}
-                  className={`dj-channel-strip ${deck.playing ? 'is-playing' : ''} ${deck.armed ? 'is-armed' : ''} ${targetDeckIdx === deck.index ? 'is-target' : ''}`}
+                  className={`dj-channel-strip ${isRecordingThis ? 'is-recording' : ''} ${deck.playing ? 'is-playing' : ''} ${deck.armed ? 'is-armed' : ''} ${targetDeckIdx === deck.index ? 'is-target' : ''}`}
                   onClick={() => setTargetDeckIdx(deck.index)}
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={() => {
@@ -552,25 +1022,39 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
                       className="dj-ch-tag mono"
                       style={clip ? { borderColor: clip.color, color: clip.color } : undefined}
                     >
-                      DECK {deck.index + 1}
+                      D{deck.index + 1}
                     </span>
-                    {deck.armed ? (
-                      <span className="dj-armed-pill mono">
-                        ⏳ {deck.armed === 'start' ? 'NEXT' : 'STOP'}
-                      </span>
-                    ) : clip ? (
+                    <div className="dj-ch-head-right">
                       <button
                         type="button"
-                        className="fav-icon-btn danger"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          engine.clearDeck(deck.index);
-                        }}
-                        title="Clear deck"
+                        className={`btn-tiny mono dj-hold-rec-btn ${isRecordingThis ? 'recording' : ''}`}
+                        disabled={snap.bufferedSeconds < 0.2 || snap.tapeFrozen}
+                        onPointerDown={(e) => handleStartDeckHoldRec(deck.index, e)}
+                        onPointerUp={(e) => handleFinishDeckHoldRec(deck.index, e)}
+                        onPointerCancel={(e) => handleFinishDeckHoldRec(deck.index, e)}
+                        onClick={(e) => e.stopPropagation()}
+                        title="Hold to record live from the playhead directly into this deck; release to capture & loop"
                       >
-                        ×
+                        {isRecordingThis ? `● ${recSec.toFixed(1)}s` : '● Hold Rec'}
                       </button>
-                    ) : null}
+                      {deck.armed ? (
+                        <span className="dj-armed-pill mono">
+                          ⏳
+                        </span>
+                      ) : clip ? (
+                        <button
+                          type="button"
+                          className="fav-icon-btn danger"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            engine.clearDeck(deck.index);
+                          }}
+                          title="Clear deck"
+                        >
+                          ×
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
 
                   {clip ? (
@@ -617,13 +1101,32 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
                       <div className="dj-ch-btn-row">
                         <button
                           type="button"
-                          className={`btn-tiny ${deck.playing ? 'btn-play' : deck.armed ? 'btn-warn' : ''}`}
+                          className={`btn-tiny ${deck.armed ? 'btn-warn' : deck.playing ? 'btn-play' : ''}`}
                           onClick={(e) => {
                             e.stopPropagation();
                             engine.toggleDeckPlay(deck.index);
                           }}
+                          title={
+                            deck.armed === 'stop'
+                              ? 'Finishing sample to end — click again to stop immediately'
+                              : deck.armed === 'start'
+                                ? 'Armed to launch on next beat/bar — click to cancel'
+                                : deck.playing
+                                  ? deck.quantise && snap.launchQuantise !== 'free'
+                                    ? 'Stop cleanly at end of sample (click twice for instant stop)'
+                                    : 'Stop immediately'
+                                  : deck.quantise && snap.launchQuantise !== 'free'
+                                    ? 'Arm quantised launch on next beat/bar'
+                                    : 'Play immediately'
+                          }
                         >
-                          {deck.playing ? '■ Stop' : deck.armed ? '⏳ Arm' : '▶ Play'}
+                          {deck.armed === 'stop'
+                            ? '⏳ End'
+                            : deck.armed === 'start'
+                              ? '⏳ Arm'
+                              : deck.playing
+                                ? '■ Stop'
+                                : '▶ Play'}
                         </button>
                         <button
                           type="button"
@@ -654,6 +1157,26 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
 
                       <div className="dj-filter-box">
                         <div className="field-label-row mono">
+                          <span>ROT</span>
+                          <span>{formatRotationLabel(clip)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-0.5}
+                          max={0.5}
+                          step={0.005}
+                          value={clip.rotationNorm}
+                          onChange={(e) =>
+                            engine.setClipRotation(clip.id, Number(e.target.value))
+                          }
+                          onDoubleClick={() => engine.setClipRotation(clip.id, 0)}
+                          onClick={(e) => e.stopPropagation()}
+                          title="Rotate / wrap loop start & end to slip phase into sync with other decks (Double-click to reset)"
+                        />
+                      </div>
+
+                      <div className="dj-filter-box">
+                        <div className="field-label-row mono">
                           <span>FLT</span>
                           <span>{formatFilterLabel(deck.filterNorm)}</span>
                         </div>
@@ -670,17 +1193,36 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
                         />
                       </div>
 
+                      <div
+                        className="dj-route-seg mono"
+                        role="radiogroup"
+                        aria-label={`Deck ${deck.index + 1} audio routing`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {ROUTE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={deck.route === opt.id}
+                            className={`dj-route-btn is-${opt.id} ${deck.route === opt.id ? 'active' : ''}`}
+                            onClick={() => {
+                              engine.setDeckRoute(deck.index, opt.id);
+                              if (
+                                (opt.id === 'monitor' || opt.id === 'both') &&
+                                snap.cueMode === 'off'
+                              ) {
+                                setCueMenuOpen(true);
+                              }
+                            }}
+                            title={opt.title}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
                       <div className="dj-ch-btn-row mono">
-                        <button
-                          type="button"
-                          className={`btn-tiny ${deck.muted ? 'btn-danger' : ''}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            engine.setDeckMuted(deck.index, !deck.muted);
-                          }}
-                        >
-                          M
-                        </button>
                         <button
                           type="button"
                           className={`btn-tiny ${deck.solo ? 'btn-warn' : ''}`}
@@ -688,8 +1230,24 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
                             e.stopPropagation();
                             engine.setDeckSolo(deck.index, !deck.solo);
                           }}
+                          title="Solo this deck on Live output"
                         >
-                          S
+                          Solo
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn-tiny ${deck.quantise ? 'btn-play' : ''}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            engine.setDeckQuantise(deck.index, !deck.quantise);
+                          }}
+                          title={
+                            deck.quantise
+                              ? 'Quantised Start/Stop ON (starts on bar/beat, finishes to sample end) — click for instant Free start/stop'
+                              : 'Quantised Start/Stop OFF (instant Play/Stop on this deck) — click to re-enable'
+                          }
+                        >
+                          Q
                         </button>
                         <button
                           type="button"
@@ -698,6 +1256,7 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
                             e.stopPropagation();
                             engine.setDeckSync(deck.index, !deck.sync);
                           }}
+                          title="Sync tempo to Master BPM"
                         >
                           Sync
                         </button>
@@ -733,70 +1292,400 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
           </div>
         </section>
 
-        {/* RIGHT: 12-PAD CLIP BANK + CROSSFADER + MOMENTARY FX */}
-        <section className="dj-pads-card">
+        {/* RIGHT: DYNAMIC SAMPLE PAD BANK + CROSSFADER + FX */}
+        <section
+          className={`dj-pads-card ${bankFileDragOver ? 'is-file-drag-over' : ''} ${padMaximized ? 'is-maximized' : ''}`}
+          onDragEnter={(e) => {
+            if (!hasDraggedFiles(e.dataTransfer)) return;
+            e.preventDefault();
+            setBankFileDragOver(true);
+          }}
+          onDragOver={(e) => {
+            if (!hasDraggedFiles(e.dataTransfer)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            if (!bankFileDragOver) setBankFileDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setBankFileDragOver(false);
+              setDropPadIdx(null);
+              setPadReorderTargetIdx(null);
+            }
+          }}
+          onDrop={(e) => {
+            if (!hasDraggedFiles(e.dataTransfer)) return;
+            e.preventDefault();
+            setBankFileDragOver(false);
+            setDropPadIdx(null);
+            if (e.dataTransfer.files.length > 0) {
+              void handleImportPadFiles(e.dataTransfer.files);
+            }
+          }}
+        >
           <div className="dj-section-head">
-            <h3>Sample Pad Bank (Click = Fire · Drag → Deck)</h3>
-            <span className="mono device-meta">
-              {snap.pads.filter((p) => p.clip).length}/12
-            </span>
+            <div className="dj-pad-head-left">
+              <h3>
+                Sample Pad Bank ({snap.pads.filter((p) => p.clip).length}/{snap.pads.length})
+              </h3>
+              {padMaximized && (
+                <div className="dj-pad-max-clock mono">
+                  <span className="dj-pad-max-bpm">{snap.masterBpm.toFixed(1)} BPM</span>
+                  <div className="dj-beat-leds" aria-label={`Beat ${snap.beatIndex + 1} of 4`}>
+                    {[0, 1, 2, 3].map((b) => (
+                      <span
+                        key={b}
+                        className={`dj-beat-led ${snap.beatIndex === b ? 'on' : ''} ${b === 0 ? 'downbeat' : ''}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="dj-pad-head-actions mono">
+              <button
+                type="button"
+                className={`btn-tiny dj-pad-lock-btn ${padPerformLock ? 'locked' : ''}`}
+                onClick={() => setPadPerformLock((v) => !v)}
+                aria-pressed={padPerformLock}
+                title={
+                  padPerformLock
+                    ? 'Performance Lock ON (pad controls hidden so taps only trigger samples) — click to show edit/routing controls'
+                    : 'Performance Lock OFF — click to hide all per-pad controls for distraction-free live finger-drumming'
+                }
+              >
+                {padPerformLock ? '🔒 Perf' : '🔓 Edit'}
+              </button>
+              <button
+                type="button"
+                className="btn-tiny"
+                onClick={() => setPadConfigOpen(true)}
+                title={`Configure Sample Pad grid size (currently ${snap.padRows}×${snap.padCols}, up to 8×8) & defaults for newly added samples`}
+              >
+                ⚙ {snap.padRows}×{snap.padCols}
+              </button>
+              <input
+                ref={padFileInputRef}
+                type="file"
+                accept=".wav,audio/wav,audio/*"
+                multiple
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    void handleImportPadFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                className="btn-tiny"
+                onClick={() => padFileInputRef.current?.click()}
+                title="Load one or more WAV/audio files into empty sample pads (or drag & drop files onto any pad)"
+              >
+                + WAV
+              </button>
+              <button
+                type="button"
+                className={`btn-tiny ${snap.padQuantise ? 'btn-play' : ''}`}
+                onClick={() => engine.setPadQuantise(!snap.padQuantise)}
+                title={
+                  snap.padQuantise
+                    ? 'Pad Quantise ON (waits for Master beat/bar) — click for instant finger-drumming'
+                    : 'Pad Quantise OFF (instant zero-latency press/release) — click to sync pads to Master Clock'
+                }
+              >
+                Pad Q {snap.padQuantise ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                className="btn-tiny"
+                onClick={() => engine.stopAllPads()}
+                disabled={!snap.pads.some((p) => p.playing || p.armed)}
+                title="Stop all playing pads"
+              >
+                ■ Stop
+              </button>
+              <button
+                type="button"
+                className={`btn-tiny dj-pad-max-btn ${padMaximized ? 'active' : ''}`}
+                onClick={() => setPadMaximized((v) => !v)}
+                aria-pressed={padMaximized}
+                title={
+                  padMaximized
+                    ? 'Exit full-screen touchscreen pad view (Esc)'
+                    : 'Maximize Sample Pad Bank full-screen for multi-touch playing'
+                }
+              >
+                {padMaximized ? '⤡ Restore' : '⛶ Max'}
+              </button>
+            </div>
           </div>
 
-          <div className="dj-pads-grid">
+          {(bankFileDragOver || padImportNotice) && (
+            <div
+              className={`dj-pad-drop-banner mono ${
+                bankFileDragOver
+                  ? 'dragging'
+                  : padImportNotice?.kind === 'warn'
+                    ? 'warn'
+                    : 'ok'
+              }`}
+            >
+              {bankFileDragOver
+                ? dropPadIdx !== null
+                  ? `Drop WAV onto Pad ${snap.pads[dropPadIdx]?.label ?? ''} to load`
+                  : 'Drop WAV file(s) onto any pad or here to fill empty slots'
+                : padImportNotice?.text}
+            </div>
+          )}
+
+          <div
+            className={`dj-pads-grid ${padPerformLock ? 'is-perf-locked' : ''} ${snap.padCols >= 5 || snap.padRows >= 5 ? 'is-dense' : ''} ${padMaximized ? 'is-maximized' : ''}`}
+            style={
+              {
+                '--dj-pad-cols': snap.padCols,
+                '--dj-pad-rows': snap.padRows,
+              } as React.CSSProperties
+            }
+          >
             {snap.pads.map((pad) => {
               const c = pad.clip;
+              const isDropTarget = bankFileDragOver && dropPadIdx === pad.index;
+              const isDragSource = draggedPadIdx === pad.index;
+              const isReorderTarget =
+                !padPerformLock &&
+                draggedPadIdx !== null &&
+                draggedPadIdx !== pad.index &&
+                padReorderTargetIdx === pad.index;
               return (
                 <div
                   key={pad.index}
-                  className={`dj-pad ${c ? 'filled' : 'empty'} ${pad.playing ? 'playing' : ''} ${pad.armed ? 'armed' : ''}`}
-                  style={c ? { borderColor: c.color } : undefined}
-                  draggable={Boolean(c)}
-                  onDragStart={() => setDraggedPadIdx(pad.index)}
-                  onDragEnd={() => setDraggedPadIdx(null)}
-                  onClick={() => {
-                    if (c) engine.triggerPad(pad.index);
+                  className={`dj-pad ${c ? 'filled' : 'empty'} ${pad.playing ? 'playing' : ''} ${pad.armed ? 'armed' : ''} ${isDropTarget ? 'is-file-drop-target' : ''} ${isDragSource ? 'is-drag-source' : ''} ${isReorderTarget ? 'is-pad-reorder-target' : ''}`}
+                  style={c && !isDropTarget && !isReorderTarget ? { borderColor: c.color } : undefined}
+                  onContextMenu={(e) => e.preventDefault()}
+                  onDragOver={(e) => {
+                    if (!padPerformLock && draggedPadIdx !== null) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (draggedPadIdx !== pad.index && padReorderTargetIdx !== pad.index) {
+                        setPadReorderTargetIdx(pad.index);
+                      }
+                      return;
+                    }
+                    if (!hasDraggedFiles(e.dataTransfer)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = 'copy';
+                    if (!bankFileDragOver) setBankFileDragOver(true);
+                    if (dropPadIdx !== pad.index) setDropPadIdx(pad.index);
+                  }}
+                  onDrop={(e) => {
+                    if (!padPerformLock && draggedPadIdx !== null) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (draggedPadIdx !== pad.index) {
+                        engine.moveOrSwapPad(draggedPadIdx, pad.index);
+                      }
+                      setDraggedPadIdx(null);
+                      setPadReorderTargetIdx(null);
+                      return;
+                    }
+                    if (!hasDraggedFiles(e.dataTransfer)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setBankFileDragOver(false);
+                    setDropPadIdx(null);
+                    if (e.dataTransfer.files.length > 0) {
+                      void handleImportPadFiles(e.dataTransfer.files, pad.index);
+                    }
+                  }}
+                  onPointerDown={(e) => {
+                    if (!c) return;
+                    // When unlocked, ignore interactions with utility icons, Down/Up selects, or routing buttons
+                    if (
+                      !padPerformLock &&
+                      (e.target as HTMLElement).closest(
+                        'button, select, label, .dj-pad-drag-handle, .dj-pad-controls',
+                      )
+                    ) {
+                      return;
+                    }
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    engine.padPointerDown(pad.index);
+                  }}
+                  onPointerUp={(e) => {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    engine.padPointerUp(pad.index);
+                  }}
+                  onPointerCancel={(e) => {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    engine.padPointerUp(pad.index);
                   }}
                 >
                   <div className="dj-pad-top mono">
-                    <span>{pad.label}</span>
-                    {c && (
-                      <div className="dj-pad-mini-actions">
-                        <button
-                          type="button"
-                          className="dj-pad-icon"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setEditingClipRef({ clipId: c.id, label: `PAD ${pad.label}` });
-                          }}
-                          title="Edit pad clip"
-                        >
-                          ✎
-                        </button>
-                        <button
-                          type="button"
-                          className="dj-pad-icon"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            engine.clearPad(pad.index);
-                          }}
-                          title="Clear pad"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    )}
+                    <span className="dj-pad-id">{pad.label}</span>
+                    {c &&
+                      (padPerformLock ? (
+                        <span className={`dj-pad-route-badge is-${pad.route}`}>
+                          {pad.route === 'none'
+                            ? 'MUTE'
+                            : pad.route === 'monitor'
+                              ? 'MON'
+                              : pad.route === 'both'
+                                ? 'BOTH'
+                                : 'LIVE'}
+                        </span>
+                      ) : (
+                        <div className="dj-pad-mini-actions">
+                          <span
+                            className="dj-pad-drag-handle"
+                            draggable
+                            onDragStart={(e) => {
+                              e.stopPropagation();
+                              e.dataTransfer.effectAllowed = 'copyMove';
+                              e.dataTransfer.setData('text/plain', String(pad.index));
+                              setDraggedPadIdx(pad.index);
+                            }}
+                            onDragEnd={() => {
+                              setDraggedPadIdx(null);
+                              setPadReorderTargetIdx(null);
+                            }}
+                            title="Drag to move/swap pad or load onto Deck 1–4"
+                          >
+                            ⋮⋮
+                          </span>
+                          <button
+                            type="button"
+                            className="dj-pad-icon"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingClipRef({ clipId: c.id, label: `PAD ${pad.label}` });
+                            }}
+                            title="Edit pad clip"
+                          >
+                            ✎
+                          </button>
+                          <button
+                            type="button"
+                            className="dj-pad-icon"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              engine.clearPad(pad.index);
+                            }}
+                            title="Clear pad"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
                   </div>
                   {c ? (
                     <>
-                      <div className="dj-pad-name">{c.name}</div>
-                      <div className="dj-pad-sub mono">
-                        {pad.armed
-                          ? '⏳ ARMED'
-                          : `${(c.renderedSamples.length / c.sampleRate).toFixed(2)}s`}
+                      <div className="dj-pad-name" title={c.name}>
+                        {c.name}
                       </div>
+                      <div className="dj-pad-meta-row mono">
+                        <span className="dj-pad-beats-pill">
+                          {formatPadBeats(c, snap.masterBpm)}
+                        </span>
+                        <span className="dj-pad-sub">
+                          {pad.armed
+                            ? '⏳ ARM'
+                            : `${(c.renderedSamples.length / c.sampleRate / c.playbackRate).toFixed(1)}s`}
+                        </span>
+                      </div>
+
+                      {!padPerformLock && (
+                        <div
+                          className="dj-pad-controls mono"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <label
+                            className="dj-pad-du-sel down"
+                            title={`Pad ${pad.label} Down (Press): ${PAD_DOWN_OPTIONS.find((o) => o.id === pad.downMode)?.title ?? ''}`}
+                          >
+                            <span className="dj-pad-du-tag down">DN</span>
+                            <select
+                              aria-label={`Pad ${pad.label} down mode`}
+                              value={pad.downMode}
+                              onChange={(e) =>
+                                engine.setPadModes(pad.index, {
+                                  downMode: e.target.value as DjPadDownMode,
+                                })
+                              }
+                            >
+                              {PAD_DOWN_OPTIONS.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label
+                            className="dj-pad-du-sel up"
+                            title={`Pad ${pad.label} Up (Release): ${PAD_UP_OPTIONS.find((o) => o.id === pad.upMode)?.title ?? ''}`}
+                          >
+                            <span className="dj-pad-du-tag up">UP</span>
+                            <select
+                              aria-label={`Pad ${pad.label} up mode`}
+                              value={pad.upMode}
+                              onChange={(e) =>
+                                engine.setPadModes(pad.index, {
+                                  upMode: e.target.value as DjPadUpMode,
+                                })
+                              }
+                            >
+                              {PAD_UP_OPTIONS.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <div
+                            className="dj-route-seg dj-pad-route"
+                            role="radiogroup"
+                            aria-label={`Pad ${pad.label} audio routing`}
+                          >
+                            {ROUTE_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={pad.route === opt.id}
+                                className={`dj-route-btn is-${opt.id} ${pad.route === opt.id ? 'active' : ''}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  engine.setPadRoute(pad.index, opt.id);
+                                  if (
+                                    (opt.id === 'monitor' || opt.id === 'both') &&
+                                    snap.cueMode === 'off'
+                                  ) {
+                                    setCueMenuOpen(true);
+                                  }
+                                }}
+                                title={`Pad ${pad.label}: ${opt.title}`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </>
                   ) : (
-                    <div className="dj-pad-empty-txt mono">Empty</div>
+                    <div className="dj-pad-empty-txt mono">
+                      {isDropTarget ? 'Drop WAV' : isReorderTarget ? 'Move here' : 'Empty'}
+                    </div>
                   )}
                 </div>
               );
@@ -854,12 +1743,34 @@ export const RadioDjView: React.FC<RadioDjViewProps> = ({
         </section>
       </div>
 
+      {/* Sample Pad Bank Configuration Modal */}
+      {padConfigOpen && (
+        <DjPadConfigModal
+          padRows={snap.padRows}
+          padCols={snap.padCols}
+          loadedCount={snap.pads.filter((p) => p.clip).length}
+          defaults={snap.padDefaults}
+          onChangeGridSize={(rows, cols) => engine.setPadGridSize(rows, cols)}
+          onChangeDefaults={(partial, applyToExisting) => {
+            engine.setPadDefaults(partial, applyToExisting);
+            if (
+              (partial.route === 'monitor' || partial.route === 'both') &&
+              snap.cueMode === 'off'
+            ) {
+              setCueMenuOpen(true);
+            }
+          }}
+          onClose={() => setPadConfigOpen(false)}
+        />
+      )}
+
       {/* Sample Trim / Crop / Quantise / Beat Slicer Modal */}
       {editingClip && editingClipRef && (
         <DjSampleEditorModal
           clip={editingClip}
           deckLabel={editingClipRef.label}
           masterBpm={snap.masterBpm}
+          cueActive={snap.cueMode !== 'off'}
           engine={engine}
           onClose={() => setEditingClipRef(null)}
         />
