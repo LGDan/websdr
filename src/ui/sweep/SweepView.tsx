@@ -10,6 +10,7 @@ import {
   RTL_MIN_FREQ_HZ,
   SWEEP_DWELL_PRESETS_MS,
   SWEEP_RANGE_PRESETS,
+  compareSweepSnapshots,
   computeSweepBinWidthHz,
   estimateSweepDurationMs,
   extractSweepPeaks,
@@ -89,6 +90,12 @@ export interface SweepViewProps {
   onSelectBaseline: (id: string | null) => void;
   onRenameSavedSweep: (id: string, name: string) => void;
   onDeleteSavedSweep: (id: string) => void;
+  onImportSweepFiles: (
+    files: File[],
+    target?: 'load' | 'baseline',
+  ) => Promise<{ imported: SweepSnapshot[]; failed: Array<{ name: string; reason: string }> }>;
+  onExportSavedSweep: (id: string) => void;
+  onSwapWithBaseline: () => void;
   onTuneToPeak: (freqHz: number, peak?: SweepPeak) => void;
   iqRecording: boolean;
   iqRecordElapsedSec: number;
@@ -168,6 +175,9 @@ export const SweepView: React.FC<SweepViewProps> = ({
   onSelectBaseline,
   onRenameSavedSweep,
   onDeleteSavedSweep,
+  onImportSweepFiles,
+  onExportSavedSweep,
+  onSwapWithBaseline,
   onTuneToPeak,
   iqRecording,
   iqRecordElapsedSec,
@@ -206,6 +216,60 @@ export const SweepView: React.FC<SweepViewProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [exportPngSignal, setExportPngSignal] = useState(0);
+  const [importNotice, setImportNotice] = useState<{ text: string; kind: 'ok' | 'warn' } | null>(
+    null,
+  );
+  const [drawerDragOver, setDrawerDragOver] = useState(false);
+  const importTargetRef = useRef<'load' | 'baseline'>('load');
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const importNoticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (importNoticeTimerRef.current !== null) {
+        window.clearTimeout(importNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showImportNotice = useCallback((text: string, kind: 'ok' | 'warn' = 'ok') => {
+    setImportNotice({ text, kind });
+    if (importNoticeTimerRef.current !== null) {
+      window.clearTimeout(importNoticeTimerRef.current);
+    }
+    importNoticeTimerRef.current = window.setTimeout(() => {
+      setImportNotice(null);
+      importNoticeTimerRef.current = null;
+    }, 5200);
+  }, []);
+
+  const triggerImportPicker = (target: 'load' | 'baseline') => {
+    importTargetRef.current = target;
+    importInputRef.current?.click();
+  };
+
+  const handleImportFiles = async (fileList: FileList | File[], target: 'load' | 'baseline') => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    const res = await onImportSweepFiles(files, target);
+    if (res.imported.length >= 2) {
+      showImportNotice(
+        `✓ Imported ${res.imported.length} scans — comparing "${res.imported[0].name}" (Active) vs "${res.imported[1].name}" (Baseline)${res.failed.length > 0 ? ` · ${res.failed.length} failed` : ''}`,
+        res.failed.length > 0 ? 'warn' : 'ok',
+      );
+    } else if (res.imported.length === 1) {
+      const role = target === 'baseline' ? 'as Baseline comparison' : 'as Active scan';
+      showImportNotice(
+        `✓ Imported "${res.imported[0].name}" ${role}${res.failed.length > 0 ? ` · ${res.failed.length} failed` : ''}`,
+        res.failed.length > 0 ? 'warn' : 'ok',
+      );
+    } else if (res.failed.length > 0) {
+      showImportNotice(
+        `Could not import ${res.failed[0].name}: ${res.failed[0].reason}`,
+        'warn',
+      );
+    }
+  };
 
   // Editable MHz inputs synced with range props
   const [startInput, setStartInput] = useState(() => (startFreqHz / 1e6).toFixed(1));
@@ -324,6 +388,12 @@ export const SweepView: React.FC<SweepViewProps> = ({
     return summarizeSweepBands(snapshot, allPeaks, regionId);
   }, [snapshot, snapshotRevision, allPeaks, regionId]);
 
+  const comparisonStats = useMemo(() => {
+    void snapshotRevision;
+    if (!snapshot || !baseline) return null;
+    return compareSweepSnapshots(snapshot, baseline, minSnrDb);
+  }, [snapshot, baseline, snapshotRevision, minSnrDb]);
+
   const filteredPeaks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = allPeaks.filter((p) => {
@@ -415,9 +485,14 @@ export const SweepView: React.FC<SweepViewProps> = ({
     const json = serializeSweepSnapshotJson(snapshot, allPeaks);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
+    const safeName = snapshot.name
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `websdr-sweep-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
+    a.download = `websdr-sweep-${safeName || 'scan'}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -652,25 +727,91 @@ export const SweepView: React.FC<SweepViewProps> = ({
         </div>
       )}
 
+      {/* Hidden JSON Sweep Importer */}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".json,application/json"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void handleImportFiles(e.target.files, importTargetRef.current);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {importNotice && (
+        <div className={`sweep-import-notice mono ${importNotice.kind}`}>
+          <span>{importNotice.text}</span>
+          <button
+            type="button"
+            className="btn-tiny"
+            onClick={() => setImportNotice(null)}
+            aria-label="Dismiss import notice"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {/* Saved Sweeps & Baseline Diff Drawer */}
       {savedDrawerOpen && (
-        <div className="sweep-saved-drawer">
+        <div
+          className={`sweep-saved-drawer ${drawerDragOver ? 'is-drag-over' : ''}`}
+          onDragOver={(e) => {
+            if (!Array.from(e.dataTransfer.types || []).includes('Files')) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            if (!drawerDragOver) setDrawerDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setDrawerDragOver(false);
+            }
+          }}
+          onDrop={(e) => {
+            if (!Array.from(e.dataTransfer.types || []).includes('Files')) return;
+            e.preventDefault();
+            setDrawerDragOver(false);
+            if (e.dataTransfer.files.length > 0) {
+              void handleImportFiles(e.dataTransfer.files, 'load');
+            }
+          }}
+        >
           <div className="sweep-saved-head">
             <div>
-              <strong>Saved Sweeps &amp; Baseline RFI Subtraction (IndexedDB)</strong>
+              <strong>Saved Sweeps &amp; Scan Comparison (IndexedDB + JSON Import/Export)</strong>
               <span className="device-meta">
-                Tip: Take a sweep with your antenna disconnected / 50 Ω load, set it as Baseline,
-                and local PC/USB/HDMI spurs will auto-flag as Baseline RFI.
+                Import 1 scan to load it, or drop/select 2 exported sweep JSONs at once to compare
+                Active vs Baseline side-by-side.
               </span>
             </div>
             <div className="header-actions">
+              <button
+                type="button"
+                className="btn-tiny btn-primary"
+                onClick={() => triggerImportPicker('load')}
+                title="Import one or two exported WebSDR sweep JSON files (selecting 2 automatically compares them)"
+              >
+                ⬆ Import Scan(s)
+              </button>
+              <button
+                type="button"
+                className="btn-tiny"
+                onClick={() => triggerImportPicker('baseline')}
+                title="Import an exported WebSDR sweep JSON directly as the Baseline comparison overlay"
+              >
+                ⬆ Import Baseline
+              </button>
               {snapshot && (
                 <button
                   type="button"
-                  className="btn-tiny btn-primary"
+                  className="btn-tiny"
                   onClick={() => onSaveSnapshot()}
                 >
-                  Save Current Snapshot
+                  Save Current
                 </button>
               )}
               {baseline && (
@@ -679,7 +820,7 @@ export const SweepView: React.FC<SweepViewProps> = ({
                   className="btn-tiny btn-warn"
                   onClick={() => onSelectBaseline(null)}
                 >
-                  Clear Baseline ({baseline.name}) ×
+                  Clear Baseline ×
                 </button>
               )}
               <button
@@ -694,7 +835,8 @@ export const SweepView: React.FC<SweepViewProps> = ({
 
           {savedSweeps.length === 0 ? (
             <div className="sweep-saved-empty">
-              No saved sweeps yet — completed sweeps are automatically persisted to IndexedDB.
+              No saved sweeps yet — run a sweep or drag &amp; drop exported <code>.json</code> sweep
+              files here to compare scans.
             </div>
           ) : (
             <div className="sweep-saved-list">
@@ -763,9 +905,17 @@ export const SweepView: React.FC<SweepViewProps> = ({
                         type="button"
                         className={`btn-tiny ${isBase ? 'btn-warn' : ''}`}
                         onClick={() => onSelectBaseline(isBase ? null : s.id)}
-                        title="Use this sweep as Baseline to highlight new signals and subtract local RFI"
+                        title="Use this sweep as Baseline to compare noise floor, overlay traces, and flag local RFI"
                       >
                         {isBase ? 'Unset Base' : '⚡ Set Baseline'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-tiny"
+                        onClick={() => onExportSavedSweep(s.id)}
+                        title="Download this saved scan as a portable JSON file for comparing on another device"
+                      >
+                        ⬇ JSON
                       </button>
                       <button
                         type="button"
@@ -792,6 +942,76 @@ export const SweepView: React.FC<SweepViewProps> = ({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Side-by-Side Comparison Summary Bar (shown whenever Active + Baseline are both set) */}
+      {snapshot && baseline && (
+        <div className="sweep-compare-bar mono">
+          <div className="sweep-compare-names">
+            <span className="sweep-pill cyan">ACTIVE</span>
+            <strong>{snapshot.name}</strong>
+            <span className="device-meta">vs</span>
+            <span className="sweep-pill amber">BASE</span>
+            <strong>{baseline.name}</strong>
+          </div>
+          {comparisonStats ? (
+            <div className="sweep-compare-metrics">
+              <span
+                className={`sweep-cmp-pill ${
+                  comparisonStats.floorDeltaDb <= -1
+                    ? 'quieter'
+                    : comparisonStats.floorDeltaDb >= 1
+                      ? 'louder'
+                      : 'neutral'
+                }`}
+                title={`Overlap ${(comparisonStats.overlapStartHz / 1e6).toFixed(1)}–${(comparisonStats.overlapEndHz / 1e6).toFixed(1)} MHz: Active median floor ${comparisonStats.avgFloorActiveDb.toFixed(1)} dB vs Baseline ${comparisonStats.avgFloorBaselineDb.toFixed(1)} dB`}
+              >
+                Floor {comparisonStats.floorDeltaDb >= 0 ? '+' : ''}
+                {comparisonStats.floorDeltaDb.toFixed(1)} dB (
+                {comparisonStats.floorDeltaDb <= -0.5
+                  ? 'quieter'
+                  : comparisonStats.floorDeltaDb >= 0.5
+                    ? 'louder'
+                    : 'similar'}
+                )
+              </span>
+              <span
+                className="sweep-cmp-pill neutral"
+                title="Percentage of overlapping spectrum bins where Active avg dB is at least 0.5 dB lower than Baseline"
+              >
+                {comparisonStats.quieterBinsPct}% bins quieter
+              </span>
+              <span
+                className="sweep-cmp-pill neutral"
+                title="Discovered peaks (at current Min SNR) within the overlapping range"
+              >
+                Peaks: {comparisonStats.activePeakCount} vs {comparisonStats.baselinePeakCount}
+              </span>
+            </div>
+          ) : (
+            <span className="device-meta">
+              No overlapping frequency range between Active and Baseline scans
+            </span>
+          )}
+          <div className="header-actions">
+            <button
+              type="button"
+              className="btn-tiny"
+              onClick={onSwapWithBaseline}
+              title="Swap Active and Baseline scans"
+            >
+              ⇄ Swap A/B
+            </button>
+            <button
+              type="button"
+              className="btn-tiny"
+              onClick={() => onSelectBaseline(null)}
+              title="Clear Baseline comparison"
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
 
@@ -1068,9 +1288,17 @@ export const SweepView: React.FC<SweepViewProps> = ({
               className="btn-tiny"
               disabled={!snapshot}
               onClick={handleExportJson}
-              title="Export full sweep spectrum + peaks as JSON"
+              title="Export full sweep spectrum + peaks as portable JSON"
             >
-              JSON
+              ⬇ JSON
+            </button>
+            <button
+              type="button"
+              className="btn-tiny"
+              onClick={() => triggerImportPicker('load')}
+              title="Import 1 or 2 exported sweep JSON files (selecting 2 automatically compares Active vs Baseline)"
+            >
+              ⬆ Import
             </button>
           </div>
         </div>

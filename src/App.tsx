@@ -214,8 +214,10 @@ import {
   RTL_MAX_FREQ_HZ,
   RTL_MIN_FREQ_HZ,
   createSweepSnapshot,
+  deserializeSweepSnapshotJson,
   extractSweepPeaks,
   planSweepHops,
+  serializeSweepSnapshotJson,
   stitchHopIntoSnapshot,
   type SweepPeak,
   type SweepSnapshot,
@@ -6816,6 +6818,115 @@ export const App: React.FC = () => {
     setSavedSweeps(list);
   }, []);
 
+  const handleImportSweepFiles = useCallback(
+    async (
+      files: File[],
+      target: 'load' | 'baseline' = 'load',
+    ): Promise<{ imported: SweepSnapshot[]; failed: Array<{ name: string; reason: string }> }> => {
+      const existing = await listSavedSweeps();
+      const usedIds = new Set(existing.map((s) => s.id));
+      const imported: SweepSnapshot[] = [];
+      const failed: Array<{ name: string; reason: string }> = [];
+
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        try {
+          const text = await file.text();
+          const snap = deserializeSweepSnapshotJson(text, file.name);
+          if (usedIds.has(snap.id)) {
+            snap.id = `${snap.id}-imp-${Date.now()}-${i}`;
+          }
+          usedIds.add(snap.id);
+          const peaks = extractSweepPeaks(snap, { minSnrDb: 8, maxPeaks: 800 });
+          await saveSweepToDb(snap, peaks.length);
+          imported.push(snap);
+        } catch (err) {
+          failed.push({
+            name: file.name,
+            reason: err instanceof Error ? err.message : 'Invalid sweep JSON',
+          });
+        }
+      }
+
+      if (imported.length > 0) {
+        const refreshed = await listSavedSweeps();
+        setSavedSweeps(refreshed);
+
+        const activateSnapshot = (snap: SweepSnapshot) => {
+          if (sweepRunningRef.current) handleStopSweep();
+          sweepBulkIdRunningRef.current = false;
+          sweepIdTokenRef.current += 1;
+          if (sweepIdReportResolverRef.current) {
+            const r = sweepIdReportResolverRef.current;
+            sweepIdReportResolverRef.current = null;
+            r(null);
+          }
+          setSweepBulkIdStatus({
+            running: false,
+            completed: 0,
+            total: 0,
+            currentFreqHz: null,
+            etaMs: 0,
+          });
+          setSweepIdPeakId(null);
+          setSweepIdTuning(false);
+          sweepSnapshotRef.current = snap;
+          setSweepSnapshot(snap);
+          setSweepSnapshotRev((v) => v + 1);
+          setSweepIdentifiedReports({});
+          setSweepIdModalPeakId(null);
+        };
+
+        if (imported.length >= 2) {
+          // Two or more scans imported at once: load #1 as Active and #2 as Baseline for instant comparison!
+          activateSnapshot(imported[0]);
+          setSweepBaseline(imported[1]);
+        } else if (target === 'baseline') {
+          setSweepBaseline(imported[0]);
+        } else {
+          activateSnapshot(imported[0]);
+        }
+      }
+
+      return { imported, failed };
+    },
+    [handleStopSweep],
+  );
+
+  const handleExportSavedSweep = useCallback(async (id: string) => {
+    const snap =
+      sweepSnapshotRef.current?.id === id ? sweepSnapshotRef.current : await loadSavedSweep(id);
+    if (!snap) return;
+    const peaks = extractSweepPeaks(snap, { minSnrDb: 8, maxPeaks: 800 });
+    const json = serializeSweepSnapshotJson(snap, peaks);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const safeName = snap.name
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `websdr-sweep-${safeName || 'scan'}-${new Date(snap.updatedAtMs).toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const handleSwapSweepWithBaseline = useCallback(() => {
+    const curActive = sweepSnapshotRef.current;
+    if (!curActive || !sweepBaseline) return;
+    if (sweepRunningRef.current) handleStopSweep();
+    const nextActive = sweepBaseline;
+    const nextBase = curActive;
+    sweepSnapshotRef.current = nextActive;
+    setSweepSnapshot(nextActive);
+    setSweepSnapshotRev((v) => v + 1);
+    setSweepBaseline(nextBase);
+    setSweepIdentifiedReports({});
+    setSweepIdModalPeakId(null);
+  }, [sweepBaseline, handleStopSweep]);
+
   const handleTuneToSweepPeak = useCallback(
     async (freqHz: number, peak?: SweepPeak) => {
       if (sweepRunningRef.current) {
@@ -7617,6 +7728,9 @@ export const App: React.FC = () => {
         onSelectBaseline={(id) => void handleSelectSweepBaseline(id)}
         onRenameSavedSweep={(id, name) => void handleRenameSavedSweep(id, name)}
         onDeleteSavedSweep={(id) => void handleDeleteSavedSweep(id)}
+        onImportSweepFiles={handleImportSweepFiles}
+        onExportSavedSweep={(id) => void handleExportSavedSweep(id)}
+        onSwapWithBaseline={handleSwapSweepWithBaseline}
         onTuneToPeak={(f, pk) => void handleTuneToSweepPeak(f, pk)}
         iqRecording={iqRecording}
         iqRecordElapsedSec={iqRecordElapsedSec}
