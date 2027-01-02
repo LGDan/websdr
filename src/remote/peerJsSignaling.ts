@@ -44,8 +44,8 @@ export class PeerJsSignalingClient {
   private readonly callbacks: PeerJsSignalingCallbacks;
   private readonly token: string;
   private ws: WebSocket | null = null;
-  private heartbeatTimer: number | null = null;
-  private reconnectTimer: number | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private openResolve: (() => void) | null = null;
   private openReject: ((err: Error) => void) | null = null;
@@ -191,7 +191,7 @@ export class PeerJsSignalingClient {
       }
       if (autoReconnect) {
         this.callbacks.onStateChange?.('connecting', 'Reconnecting to PeerJS…');
-        this.reconnectTimer = window.setTimeout(() => {
+        this.reconnectTimer = globalThis.setTimeout(() => {
           this.openSocket(true);
         }, 3_000);
       } else {
@@ -202,14 +202,14 @@ export class PeerJsSignalingClient {
 
   private startHeartbeat(): void {
     this.stopHeartbeat();
-    this.heartbeatTimer = window.setInterval(() => {
+    this.heartbeatTimer = globalThis.setInterval(() => {
       this.sendRaw({ type: 'HEARTBEAT' });
     }, 20_000);
   }
 
   private stopHeartbeat(): void {
     if (this.heartbeatTimer !== null) {
-      window.clearInterval(this.heartbeatTimer);
+      globalThis.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
   }
@@ -217,7 +217,7 @@ export class PeerJsSignalingClient {
   private cleanupSocket(): void {
     this.stopHeartbeat();
     if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
+      globalThis.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     if (this.ws) {

@@ -93,7 +93,7 @@ export class WebRtcSdrHost {
   private encoding: IqWireEncoding = 8;
   private peers = new Map<string, ManagedPeer>();
   private seq = 0;
-  private statsTimer: number | null = null;
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
   private lastStatsMs = performance.now();
   private totalUploadMbps = 0;
   private wakeLockSentinel: { release: () => Promise<void> } | null = null;
@@ -266,7 +266,7 @@ export class WebRtcSdrHost {
     const peer = this.peers.get(peerId);
     if (!peer) return;
     this.sendCtrl(peer, { type: 'kicked', reason });
-    window.setTimeout(() => {
+    globalThis.setTimeout(() => {
       this.removePeer(peerId);
     }, 80);
   }
@@ -297,10 +297,10 @@ export class WebRtcSdrHost {
         resolve();
         return;
       }
-      const timer = window.setTimeout(resolve, 3_500);
+      const timer = globalThis.setTimeout(resolve, 3_500);
       peer.pc.onicegatheringstatechange = () => {
         if (peer.pc.iceGatheringState === 'complete') {
-          window.clearTimeout(timer);
+          globalThis.clearTimeout(timer);
           resolve();
         }
       };
@@ -378,8 +378,10 @@ export class WebRtcSdrHost {
     if (useSignalingTrickle) {
       pc.onicecandidate = (ev) => {
         if (ev.candidate && this.signaling) {
+          const candObj =
+            typeof ev.candidate.toJSON === 'function' ? ev.candidate.toJSON() : ev.candidate;
           this.signaling.sendCandidate(peerId, {
-            candidate: ev.candidate.toJSON(),
+            candidate: candObj,
             type: 'data',
             connectionId,
           });
@@ -427,17 +429,26 @@ export class WebRtcSdrHost {
   ): Promise<void> {
     try {
       const peer = this.createPeerRecord(fromPeerId, payload.connectionId, true);
-      await peer.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+      const remoteDesc =
+        typeof RTCSessionDescription !== 'undefined'
+          ? new RTCSessionDescription(payload.sdp)
+          : payload.sdp;
+      await peer.pc.setRemoteDescription(remoteDesc);
       peer.remoteDescSet = true;
       for (const cand of peer.pendingCandidates) {
-        await peer.pc.addIceCandidate(new RTCIceCandidate(cand));
+        const c = typeof RTCIceCandidate !== 'undefined' ? new RTCIceCandidate(cand) : cand;
+        await peer.pc.addIceCandidate(c);
       }
       peer.pendingCandidates = [];
 
       const answer = await peer.pc.createAnswer();
       await peer.pc.setLocalDescription(answer);
+      const answerSdp: RTCSessionDescriptionInit = {
+        type: answer.type,
+        sdp: peer.pc.localDescription?.sdp ?? answer.sdp,
+      };
       this.signaling?.sendAnswer(fromPeerId, {
-        sdp: answer,
+        sdp: answerSdp,
         type: 'data',
         connectionId: payload.connectionId,
       });
@@ -458,7 +469,11 @@ export class WebRtcSdrHost {
     if (!peer || !payload.candidate) return;
     try {
       if (peer.remoteDescSet) {
-        await peer.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        const c =
+          typeof RTCIceCandidate !== 'undefined'
+            ? new RTCIceCandidate(payload.candidate)
+            : payload.candidate;
+        await peer.pc.addIceCandidate(c);
       } else {
         peer.pendingCandidates.push(payload.candidate);
       }
@@ -480,7 +495,7 @@ export class WebRtcSdrHost {
       if (!role) {
         this.sendCtrl(peer, { type: 'authError', reason: 'Invalid Control or Read-Only Key.' });
         this.callbacks.onLog?.(`Rejected invalid key from ${peer.id.slice(-6)}`);
-        window.setTimeout(() => this.removePeer(peer.id), 150);
+        globalThis.setTimeout(() => this.removePeer(peer.id), 150);
         return;
       }
       const dev = this.callbacks.getDeviceInfo();
@@ -489,7 +504,7 @@ export class WebRtcSdrHost {
           type: 'authError',
           reason: 'Host has no SDR or Simulator connected yet.',
         });
-        window.setTimeout(() => this.removePeer(peer.id), 150);
+        globalThis.setTimeout(() => this.removePeer(peer.id), 150);
         return;
       }
       peer.authenticated = true;
@@ -616,7 +631,7 @@ export class WebRtcSdrHost {
   private startStatsLoop(): void {
     if (this.statsTimer !== null) return;
     this.lastStatsMs = performance.now();
-    this.statsTimer = window.setInterval(() => {
+    this.statsTimer = globalThis.setInterval(() => {
       const now = performance.now();
       const dtSec = Math.max(0.25, (now - this.lastStatsMs) / 1000);
       this.lastStatsMs = now;
@@ -663,6 +678,7 @@ export class WebRtcSdrHost {
 
   private async acquireWakeLock(): Promise<void> {
     try {
+      if (typeof navigator === 'undefined') return;
       const nav = navigator as Navigator & {
         wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
       };
@@ -691,7 +707,7 @@ export class WebRtcSdrHost {
   close(): void {
     this.stopSignalingOnly();
     if (this.statsTimer !== null) {
-      window.clearInterval(this.statsTimer);
+      globalThis.clearInterval(this.statsTimer);
       this.statsTimer = null;
     }
     for (const id of Array.from(this.peers.keys())) {

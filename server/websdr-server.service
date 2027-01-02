@@ -1,0 +1,17 @@
+[Unit]
+Description=WebSDR Headless WebRTC RTL-SDR Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/websdr
+# Uses server/run.mjs so Node 20 (Debian Trixie) automatically enables --experimental-websocket
+ExecStart=/usr/bin/node /home/pi/websdr/server/run.mjs --encoding 6 --gain 28 --quiet
+Restart=always
+RestartSec=4
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target
